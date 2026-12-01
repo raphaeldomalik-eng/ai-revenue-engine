@@ -628,7 +628,9 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
     const candidateName = headingSpace(section.name, doc.url);
     const strongName = /\b(?:hall|room|suite|studio|theatre|auditorium|vault|ballroom)\b/i.test(section.name ?? "");
     const nearbyCapacity = /\b(?:capacity|standing|seated|up to)\b/i.test(section.body.slice(0, 160));
-    const space = candidateName && (strongName || nearbyCapacity) ? candidateName : (!candidateName && nearbyCapacity ? pageSpace : null);
+    const space = candidateName && (strongName || nearbyCapacity || candidateName === pageSpace)
+      ? candidateName
+      : (!candidateName && nearbyCapacity ? pageSpace : null);
     if (space) addFact(out, doc, "spaces", space, 0.85);
     const patterns = [
       /\b(banquet|reception|theatre|theater|standing|seated|seating|classroom|cabaret|dinner|conference|boardroom)\s*(?:style\s*)?(?:capacity\s*)?(?:is\s+|of\s+)?[:\-]?\s*(?:up\s+to\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})\b/gi,
@@ -649,6 +651,18 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
         const count = Number(value.replaceAll(",", ""));
         if (count < 2 || count > 100000) continue;
         addFact(out, doc, "capacity", { space, layout: layout.toLowerCase(), count, statement: match[0].trim() }, 0.9);
+      }
+      consumed.push([match.index ?? 0, (match.index ?? 0) + match[0].length]);
+    }
+    // "up to 700 guests standing 400 theatre style": the count precedes its layout, so a layout-first
+    // reading would pair "standing" with 400. Read count-first and consume the span.
+    for (const match of section.body.matchAll(/\bup\s+to\s+(\d{1,3}(?:,\d{3})+|\d{1,5})\s+(?:guests?|people)\s+(standing|seated)\b(?:\s*(?:,|and|&)?\s*(\d{1,3}(?:,\d{3})+|\d{1,5})\s+(theatre|theater|cabaret|banquet|classroom|boardroom|reception|dinner|seated|standing)(?:[- ]style)?\b)?/gi)) {
+      const pairs: Array<[string, string]> = [[match[2]!, match[1]!]];
+      if (match[3] && match[4]) pairs.push([match[4], match[3]]);
+      for (const [layout, value] of pairs) {
+        const count = Number(value.replaceAll(",", ""));
+        if (count < 2 || count > 100000) continue;
+        addFact(out, doc, "capacity", { space, layout: layout.toLowerCase().replace("theater", "theatre"), count, statement: match[0].trim() }, 0.9);
       }
       consumed.push([match.index ?? 0, (match.index ?? 0) + match[0].length]);
     }

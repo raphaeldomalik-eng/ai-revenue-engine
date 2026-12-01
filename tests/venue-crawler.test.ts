@@ -384,3 +384,12 @@ test("a figure labelled with a non-layout term is not an event capacity", () => 
     .venueFacts.filter((f) => f.fieldName === "capacity").map(({ value }) => (value as { count: number }).count);
   assert.deepEqual(counts, [90]);
 });
+
+test("'up to 700 guests standing 400 theatre style' reads count-first and binds to the page's own room", () => {
+  const values = extractFromFetchedDocuments([page("/private-hire/the-sports-bar",
+    "<h1>The Sports Bar</h1><p>A flexible setting for private hire with its own private entrance and bar.</p><p>Key Features: Capacity for up to 700 guests standing 400 theatre style. Full AV support available.</p>")], ["VENUE_FACTS"])
+    .venueFacts.filter((f) => f.fieldName === "capacity").map(({ value }) => value as { space: string; layout: string; count: number });
+  assert.deepEqual(values.map(({ space, layout, count }) => [space, layout, count]), [
+    ["The Sports Bar", "standing", 700], ["The Sports Bar", "theatre", 400],
+  ]);
+});
