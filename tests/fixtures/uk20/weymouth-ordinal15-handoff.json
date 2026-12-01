@@ -1,0 +1,59 @@
+{
+  "description": {
+    "text": "Make Memories at Weymouth Pavilion, hire a room for your wedding or event! We can accommodate large or small events all year round.",
+    "sourceUrl": "https://weymouthpavilion.com/",
+    "observedAt": "2026-11-20T13:27:02.925Z",
+    "pageSha256": "47624cfcf21e33a482e0cece65b4fd36c5a246c4c1ced9698d1a02060333df72",
+    "evidenceRef": "source:47624cfcf21e33a482e0cece65b4fd36c5a246c4c1ced9698d1a02060333df72:identity:d804c62601dac03e"
+  },
+  "spaces": [
+    {
+      "name": "Ocean Room",
+      "sourceUrl": "https://weymouthpavilion.com/weddings-events/ocean-room/",
+      "observedAt": "2026-11-20T13:27:06.954Z",
+      "pageSha256": "e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2",
+      "evidenceRef": "source:e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2:venue:c37a4e4cfa500031"
+    }
+  ],
+  "capacities": [
+    {
+      "space": "Ocean Room",
+      "layout": "seated",
+      "count": 350,
+      "statement": "The capacity for a fully seated event in the Ocean Room is approximately 350 or for a standing non-seated event 600.",
+      "sourceUrl": "https://weymouthpavilion.com/weddings-events/ocean-room/",
+      "observedAt": "2026-11-20T13:27:06.954Z",
+      "pageSha256": "e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2",
+      "evidenceRef": "source:e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2:venue:e3a35ac4fe947004"
+    },
+    {
+      "space": "Ocean Room",
+      "layout": "standing",
+      "count": 600,
+      "statement": "The capacity for a fully seated event in the Ocean Room is approximately 350 or for a standing non-seated event 600.",
+      "sourceUrl": "https://weymouthpavilion.com/weddings-events/ocean-room/",
+      "observedAt": "2026-11-20T13:27:06.954Z",
+      "pageSha256": "e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2",
+      "evidenceRef": "source:e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2:venue:17e37b9f5c24944e"
+    }
+  ],
+  "facilities": [
+    {
+      "fieldName": "staging",
+      "value": "raised stage area with full lighting and a small sound system for general every day use",
+      "sourceUrl": "https://weymouthpavilion.com/weddings-events/ocean-room/",
+      "observedAt": "2026-11-20T13:27:06.954Z",
+      "pageSha256": "e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2",
+      "evidenceRef": "source:e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2:venue:c8a712f4ff8ccd99"
+    },
+    {
+      "fieldName": "sound",
+      "value": "sound system for general every day use",
+      "sourceUrl": "https://weymouthpavilion.com/weddings-events/ocean-room/",
+      "observedAt": "2026-11-20T13:27:06.954Z",
+      "pageSha256": "e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2",
+      "evidenceRef": "source:e3e7866dfbd5ff65d22d6b669b6fa04ac7edcc597bff7f8a465aab00dd2313c2:venue:ab5956ab249e9788"
+    }
+  ],
+  "heldContacts": []
+}
