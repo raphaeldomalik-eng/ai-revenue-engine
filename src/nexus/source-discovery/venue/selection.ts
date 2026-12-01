@@ -1,3 +1,4 @@
+import { VENUE_ACCESS_DETAIL } from "./page-tier.ts";
 import { canonicalHttpsUrl } from "../network.ts";
 import { isPdfUrl, pathWords, planableUrl } from "../planner.ts";
 
@@ -18,7 +19,8 @@ const CONTACT = /\b(?:contact|faq(?:s)?|enquir\w*|inquir\w*|bookings?|hire|priva
 const SPACES = /\b(?:spaces?|rooms?|venues|halls?|suites?|studios?|auditor(?:ium|ia)|ballrooms?|floor[- ]?plans?|our[- ]venue|function[- ]spaces?)\b/i;
 const HIRE = /\b(?:special[- ]events?|corporate[- ]events?|events?[- ](?:hire|enquir\w*|spaces?|venues|team|packages?|and[- ]functions?)|(?:group|large)[- ](?:group[- ])?bookings?|venue[- ]hire|private[- ](?:hire|events?|dining|parties|experiences?|functions?|rooms?|spaces?|venues?)|functions?|hire|weddings?|conferenc\w*|meetings?|corporate|exhibitions?|banquets?|parties|celebrations?|filming|photo[- ]shoots?)\b/i;
 const CAPACITY = /\b(?:capacit\w*|specifications?|tech(?:nical)?[- ]specs?|floor[- ]?plans?|dimensions|seating|layouts?|brochures?|venue[- ]packs?|fact[- ]?sheets?)\b/i;
-const PRACTICAL = /\b(?:facilit\w*|amenit\w*|accessib\w*|parking|getting[- ]here|directions|how[- ]to[- ](?:get|find)|catering|bars?|licen[cs]ing|audio[- ]?visual|\bav\b|staging|load[- ]?in|accommodation|cloakroom|toilets?|curfew|wifi|wi-fi)\b/i;
+const ACCESS_ROUTE = /\b(?:parking|getting[- ]here|directions)\b/i;
+const PRACTICAL = /\b(?:facilit\w*|amenit\w*|how[- ]to[- ](?:get|find)|catering|bars?|licen[cs]ing|audio[- ]?visual|\bav\b|staging|load[- ]?in|accommodation|cloakroom|toilets?|curfew|wifi|wi-fi)\b/i;
 const IMAGES = /\b(?:galler(?:y|ies)|photos?|images|pictures|virtual[- ]tour|media)\b/i;
 const ABOUT = /\b(?:about|our[- ]story|the[- ]venue|visit|location|history)\b/i;
 const PDF_USEFUL = /\b(?:venue|hire|wedding|conferenc\w*|capacity|floor|plan|technical|spec|brochure|pack|access|room|space)\b/i;
@@ -49,9 +51,11 @@ export function assessVenueLink(url: string, label = ""): VenueLinkAssessment | 
   if (inNavigation) reasons.push("primary-navigation");
   if (CONTACT.test(text)) { VENUE_DIMENSIONS.contact.forEach((dim) => dims.add(dim)); reasons.push("contact-route"); }
   if (SPACES.test(text) || HIRE.test(text)) { VENUE_DIMENSIONS.spaces.forEach((dim) => dims.add(dim)); reasons.push("space-or-hire"); }
+  const path = new URL(url).pathname;
   if (CAPACITY.test(text) || pdf) { VENUE_DIMENSIONS.capacity.forEach((dim) => dims.add(dim)); reasons.push(pdf ? "venue-pdf" : "capacity-or-specification"); }
-  if (PRACTICAL.test(text)) {
-    if (/\b(?:accessib\w*|parking|getting[- ]here|directions)\b/i.test(text)) dims.add("VENUE_FACTS:ACCESSIBILITY");
+  const accessRoute = VENUE_ACCESS_DETAIL.test(text) || ACCESS_ROUTE.test(text);
+  if (PRACTICAL.test(text) || accessRoute) {
+    if (accessRoute) dims.add("VENUE_FACTS:ACCESSIBILITY");
     dims.add("VENUE_FACTS:FACILITIES");
     reasons.push("practical-detail");
   }
@@ -63,9 +67,9 @@ export function assessVenueLink(url: string, label = ""): VenueLinkAssessment | 
   }
   if (HIRE.test(text)) { dims.add("VENUE_DESCRIPTION:CHARACTER"); reasons.push("event-use"); }
   if (!dims.size) return null;
-  const depth = new URL(url).pathname.split("/").filter(Boolean).length;
+  const depth = path.split("/").filter(Boolean).length;
   const explicitFaq = /\bfaq(?:s)?\b/i.test(text);
-  const namedSpacePage = /\/(?:spaces|rooms)\/[^/]+\/?$/i.test(new URL(url).pathname);
+  const namedSpacePage = /\/(?:spaces|rooms)\/[^/]+\/?$/i.test(path);
   const strength = (inNavigation ? 4 : 0) + Math.min(reasons.length, 4) * 2 + (pdf ? 3 : 0) + (explicitFaq ? 3 : 0) + (namedSpacePage ? 5 : 0) - Math.min(depth, 4);
   return { url, dims: [...dims], strength: Math.max(strength, 1), reason: reasons.join("+") };
 }

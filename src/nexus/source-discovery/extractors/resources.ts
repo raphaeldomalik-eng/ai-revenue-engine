@@ -632,6 +632,17 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
       /\b(?:host|hosts|cater\s+for|caters\s+for|seat|seats|hold|holds)\s+(?:up\s+to\s+|between\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})(?:\s*(?:[-–—]|to|and)\s*(\d{1,3}(?:,\d{3})+|\d{1,5}))?\s+(?:guests?|people|delegates|persons|pax)\b/gi,
     ];
     const consumed: Array<[number, number]> = [];
+    if (space) for (const match of section.body.matchAll(/\bcapacity\s+for\s+(?:a\s+)?(?:fully\s+)?(seated|standing)\s+events?(?:\s+in\s+(?:the\s+)?([^.!?;]{1,55}?))?\s+(?:is\s+)?(?:approximately\s+|about\s+|up\s+to\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})\s+(?:or|and)\s+for\s+(?:a\s+)?(seated|standing)\s+(?:non[- ]seated\s+)?events?\s+(?:is\s+)?(?:approximately\s+|about\s+|up\s+to\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})\b/gi)) {
+      const [, firstLayout, namedSpace, firstCount, secondLayout, secondCount] = match;
+      if (namedSpace && clean(namedSpace)?.toLowerCase() !== space.replace(/^the\s+/i, "").toLowerCase()) continue;
+      if (firstLayout!.toLowerCase() === secondLayout!.toLowerCase()) continue;
+      for (const [layout, value] of [[firstLayout!, firstCount!], [secondLayout!, secondCount!]]) {
+        const count = Number(value.replaceAll(",", ""));
+        if (count < 2 || count > 100000) continue;
+        addFact(out, doc, "capacity", { space, layout: layout.toLowerCase(), count, statement: match[0].trim() }, 0.9);
+      }
+      consumed.push([match.index ?? 0, (match.index ?? 0) + match[0].length]);
+    }
     for (const match of section.body.matchAll(/\b(?:[Cc]apacit(?:y|ies)|CAPACIT(?:Y|IES))\s*[:\-–]?\s*((?:[A-Z][A-Za-z'&]*\s+){0,3}[A-Z][A-Za-z'&]*)\s*[:\-–]\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b/g)) {
       const name = spaceName(match[1]!); const count = Number(match[2]!.replaceAll(",", ""));
       if (!name || /^(?:max(?:imum)?|total|approx(?:imately)?|up)$/i.test(name) || count < 2 || count > 100000) continue;

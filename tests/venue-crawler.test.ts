@@ -1,3 +1,4 @@
+import { venuePageTier } from "../src/nexus/source-discovery/venue/page-tier.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -335,4 +336,26 @@ test("an oversized venue PDF and a cross-site PDF redirect stay refused", async 
   assert.equal(requested.some((url) => url.includes("files.example")), false);
   assert.ok(result.crawl?.stats.warnings.some((warning) => /venue-hire-pack\.pdf/.test(warning) && /size limit/i.test(warning)));
   assert.ok(result.crawl?.observability?.blockedPages.some((item) => item.reason === "REDIRECT_CROSS_SITE"));
+});
+
+test("venue access guides and subpages serve accessibility under the venue crawl budget", () => {
+  const guide = `${origin}/your-visit/venue-access-guide/`;
+  const detail = `${guide}about-the-venue/`;
+  assert.equal(venuePageTier(guide), 2);
+  assert.ok(assessVenueLink(detail)?.dims.includes("VENUE_FACTS:ACCESSIBILITY"));
+  assert.ok(assessVenueLink(detail)?.dims.includes("VENUE_FACTS:FACILITIES"));
+  assert.equal(venuePageTier(`${guide}preorder-drinks/`), 4);
+  assert.equal(assessVenueLink(`${origin}/account/access-guide/`), null);
+});
+
+test("paired seated and standing figures bind to the named room in the source section", () => {
+  const capacity = (text: string) => extractFromFetchedDocuments(
+    [page("/venue-hire/", `<h2>Banqueting Hall</h2><p>${text}</p>`)], ["VENUE_FACTS"],
+  ).venueFacts.filter((fact) => fact.fieldName === "capacity").map(({ value }) => value as { space: string; layout: string; count: number });
+  const evidence = capacity("The capacity for a fully seated event in the Banqueting Hall is approximately 210 or for a standing non-seated event 425.");
+  assert.deepEqual(evidence.map(({ space, layout, count }) => [space, layout, count]), [
+    ["Banqueting Hall", "seated", 210],
+    ["Banqueting Hall", "standing", 425],
+  ]);
+  assert.deepEqual(capacity("The capacity for a seated event in the Studio is about 210 or for a standing event 425."), []);
 });

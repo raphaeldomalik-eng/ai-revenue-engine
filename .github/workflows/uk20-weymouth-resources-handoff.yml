@@ -17,7 +17,11 @@ concurrency:
 
 jobs:
   weymouth-ordinal15-handoff:
+    # Held: further hosted writes wait for the restricted Resources Test writer
+    # role (no shared owner connection). Re-enable only by setting the
+    # repository variable once that writer is deployed and reviewed.
     if: >-
+      vars.UK20_HOSTED_HANDOFF_ENABLED == 'true' &&
       github.repository_id == 1338856106 &&
       github.event.pull_request.head.repo.id == 1338856106 &&
       github.head_ref == 'feat/uk20-weymouth-resources-handoff'
