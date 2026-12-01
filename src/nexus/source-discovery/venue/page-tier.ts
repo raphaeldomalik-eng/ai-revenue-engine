@@ -5,7 +5,7 @@ import { propertyLinkStrength } from "../extractors/profiles.ts";
  * Venue information value of a page, decided before it is fetched (product-owner strategy, 2026-11-11).
  *
  *  1  Mandatory: homepage, property identity, contact, enquiry, location
- *  2  High value: private hire, events and functions, weddings, corporate, spaces, rooms, capacity, facilities
+ *  2  High value: private hire, events and functions, weddings, corporate, spaces, rooms, capacity, facilities and accessibility
  *  3  Supporting: photographs, galleries, floor plans, brochures, specifications
  *  4  Low value: menus, prices, blog, news, promotions, ecommerce, ticketing, duplicate variants
  *
@@ -19,6 +19,7 @@ const IDENTITY = /\b(?:about(?:[- ]us)?|our[- ]story|the[- ]venue|who[- ]we[- ]a
 const MENU = /\b(?:menus?|food|drinks?|wine[- ]list|wines|cocktails?|brunch|lunch|dinner|breakfast|a[- ]la[- ]carte|set[- ]menus?|tasting|prices?|pricing|tariffs?)\b/i;
 const COMMERCE = /\b(?:shop|store|cart|basket|checkout|products?|collections?|merch\w*|gift[- ]?(?:cards?|vouchers?)|vouchers?|offers?|deals?|promotions?|promo|specials?(?![- ]events?)|sale|discounts?|memberships?|subscriptions?|whats?[- ]?on|tickets?|box[- ]?office|programme|reviews?|testimonials?|competitions?)\b/i;
 const HIRE = /\b(?:venue[- ]hire|private[- ](?:hire|events?|dining|parties|experiences?|functions?|rooms?|spaces?|venues?)|hire|functions?|events?|weddings?|celebrations?|parties|party|birthdays?|corporate|conferences?|conferencing|meetings?|spaces?|rooms?|venues|halls?|suites?|studios?|ballrooms?|auditor(?:ium|ia)|facilit\w*|amenit\w*|capacit\w*|accessib\w*|packages|exhibitions?|filming|accommodation|catering|christmas|team[- ]building)\b/i;
+export const VENUE_ACCESS_DETAIL = /\b(?:accessib\w*|access[- ]guide|disabled[- ]access|step[- ]free)\b/i;
 const SUPPORTING = /\b(?:galler(?:y|ies)|photos?|images|pictures|virtual[- ]tour|floor[- ]?plans?|brochures?|downloads?|spec(?:ification)?s?|tech(?:nical)?[- ]specs?|media|fact[- ]?sheets?|layouts?)\b/i;
 
 /**
@@ -47,7 +48,7 @@ export function venuePageTier(url: string, label = "", venueName = ""): VenuePag
   if (MENU.test(text) || COMMERCE.test(text) || articleLikePath(url)) return 4;
   const finalPath = parsed.pathname.split("/").filter(Boolean).at(-1)?.replace(/[\/_.-]+/g, " ") ?? "";
   if (IDENTITY.test(`${finalPath} ${label}`)) return 1;
-  if (HIRE.test(text)) return 2;
+  if (HIRE.test(text) || VENUE_ACCESS_DETAIL.test(text)) return 2;
   if (SUPPORTING.test(text)) return 3;
   // A property landing page on a group site ("/bar/aberdeen/") is the venue's own identity page.
   if (venueName && propertyLandingStrength(venueName, url, label) > 0) return 1;

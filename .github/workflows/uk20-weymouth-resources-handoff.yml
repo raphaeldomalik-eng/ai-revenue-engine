@@ -1,0 +1,48 @@
+name: UK-20 Weymouth Resources handoff (isolated Test)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/uk20-weymouth-resources-handoff.yml
+      - scripts/uk20/**
+      - tests/fixtures/uk20/**
+      - tests/uk20-weymouth-handoff.test.ts
+
+permissions: {}
+
+concurrency:
+  group: uk20-weymouth-resources-handoff
+  cancel-in-progress: false
+
+jobs:
+  weymouth-ordinal15-handoff:
+    # Held: further hosted writes wait for the restricted Resources Test writer
+    # role (no shared owner connection). Re-enable only by setting the
+    # repository variable once that writer is deployed and reviewed.
+    if: >-
+      vars.UK20_HOSTED_HANDOFF_ENABLED == 'true' &&
+      github.repository_id == 1338856106 &&
+      github.event.pull_request.head.repo.id == 1338856106 &&
+      github.head_ref == 'feat/uk20-weymouth-resources-handoff'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Verify the signed retained-source handoff
+        run: node --test --experimental-strip-types tests/uk20-weymouth-handoff.test.ts
+
+      - name: OIDC handoff -> Staging Resources draft writer -> private page -> replay
+        env:
+          WEYMOUTH_PREVIEW_ORIGIN: https://event-project-public-next-preview-lez0qc0dy-event-suite-team.vercel.app
+        run: node scripts/uk20/run-weymouth-resources-handoff.mjs

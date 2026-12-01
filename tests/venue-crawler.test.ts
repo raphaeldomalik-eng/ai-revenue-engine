@@ -1,3 +1,4 @@
+import { venuePageTier } from "../src/nexus/source-discovery/venue/page-tier.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
@@ -335,4 +336,51 @@ test("an oversized venue PDF and a cross-site PDF redirect stay refused", async 
   assert.equal(requested.some((url) => url.includes("files.example")), false);
   assert.ok(result.crawl?.stats.warnings.some((warning) => /venue-hire-pack\.pdf/.test(warning) && /size limit/i.test(warning)));
   assert.ok(result.crawl?.observability?.blockedPages.some((item) => item.reason === "REDIRECT_CROSS_SITE"));
+});
+
+test("venue access guides and subpages serve accessibility under the venue crawl budget", () => {
+  const guide = `${origin}/your-visit/venue-access-guide/`;
+  const detail = `${guide}about-the-venue/`;
+  assert.equal(venuePageTier(guide), 2);
+  assert.ok(assessVenueLink(detail)?.dims.includes("VENUE_FACTS:ACCESSIBILITY"));
+  assert.ok(assessVenueLink(detail)?.dims.includes("VENUE_FACTS:FACILITIES"));
+  assert.equal(venuePageTier(`${guide}preorder-drinks/`), 4);
+  assert.equal(assessVenueLink(`${origin}/account/access-guide/`), null);
+});
+
+test("paired seated and standing figures bind to the named room in the source section", () => {
+  const capacity = (text: string) => extractFromFetchedDocuments(
+    [page("/venue-hire/", `<h2>Banqueting Hall</h2><p>${text}</p>`)], ["VENUE_FACTS"],
+  ).venueFacts.filter((fact) => fact.fieldName === "capacity").map(({ value }) => value as { space: string; layout: string; count: number });
+  const evidence = capacity("The capacity for a fully seated event in the Banqueting Hall is approximately 210 or for a standing non-seated event 425.");
+  assert.deepEqual(evidence.map(({ space, layout, count }) => [space, layout, count]), [
+    ["Banqueting Hall", "seated", 210],
+    ["Banqueting Hall", "standing", 425],
+  ]);
+  assert.deepEqual(capacity("The capacity for a seated event in the Studio is about 210 or for a standing event 425."), []);
+});
+
+test("a single-room page binds its generic 'Space Details' layouts to the room named by its H1 and URL", () => {
+  const facts = (path: string, html: string) => extractFromFetchedDocuments([page(path, html)], ["VENUE_FACTS"]).venueFacts;
+  const room = facts("/conferencing/spaces/zodiac-gallery/",
+    "<h1>Zodiac Gallery</h1><p>Located on the first floor, the Zodiac Gallery is perfect as an exhibition, meeting or dining space.</p>" +
+    "<h3>Space Details</h3><p>Reception : Up to 200 people Theatre: Up to 90 people Dinner: Up to 80 people Cabaret: Up to 56 people</p>");
+  const capacities = room.filter((f) => f.fieldName === "capacity").map(({ value }) => value as { space: string; layout: string; count: number });
+  assert.deepEqual(capacities.map(({ space, layout, count }) => [space, layout, count]), [
+    ["Zodiac Gallery", "reception", 200], ["Zodiac Gallery", "theatre", 90], ["Zodiac Gallery", "dinner", 80], ["Zodiac Gallery", "cabaret", 56],
+  ]);
+  assert.ok(!room.some((f) => f.fieldName === "spaces" && f.value === "Space Details"));
+  // A landing page whose H1 does not match its URL never lends its title to figures.
+  const landing = facts("/conferencing/", "<h1>Zodiac Gallery</h1><h3>Space Details</h3><p>Theatre: Up to 90 people</p>")
+    .filter((f) => f.fieldName === "capacity").map(({ value }) => (value as { space: string | null }).space);
+  assert.deepEqual(landing, [null]);
+  const junk = facts("/room-hire/information/", "<h2>Room Hire Information Needed On Email</h2><p>Up to 60 guests</p>");
+  assert.ok(!junk.some((f) => f.fieldName === "spaces"));
+});
+
+test("a figure labelled with a non-layout term is not an event capacity", () => {
+  const counts = extractFromFetchedDocuments([page("/conferencing/spaces/zodiac-gallery/",
+    "<h1>Zodiac Gallery</h1><h3>Space Details</h3><p>Theatre: Up to 90 people Exhibition: Up to 15 people</p>")], ["VENUE_FACTS"])
+    .venueFacts.filter((f) => f.fieldName === "capacity").map(({ value }) => (value as { count: number }).count);
+  assert.deepEqual(counts, [90]);
 });
