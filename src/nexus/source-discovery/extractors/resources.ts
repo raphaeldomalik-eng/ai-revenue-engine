@@ -470,8 +470,9 @@ function headingSpace(heading: string | null, docUrl: string): string | null {
   if (!heading) return null;
   const candidate = heading.replace(/\s+(?:hire|facilities)$/i, "");
   const named = /^[\p{L}]/u.test(heading)
-    && !/^(?:ideal for|capacities|capacity|our spaces|venue spaces|the space|rooms|facilities|venue|contact|home|gallery|events|newsletter|more at|venue hire|menu|navigation|contents|search|feedback)/i.test(heading)
-    && !/\b(?:where|included|signup|follow|blog|homepage|experience|everything|enquiry|opening hours|opening times)\b/i.test(heading)
+    && !/^(?:ideal for|capacities|capacity|our spaces|venue spaces|the space|spaces?$|rooms|facilities|venue|contact|home|gallery|events|newsletter|more at|venue hire|menu|navigation|contents|search|feedback)/i.test(heading)
+    && !/^(?:space|room|venue)\s+(?:details|information|info|specifications?|features|overview)$/i.test(heading.trim())
+    && !/\b(?:where|included|signup|follow|blog|homepage|experience|everything|enquiry|opening hours|opening times|information|needed|email|details)\b/i.test(heading)
     && !/^(?:private|private hire|hire)$/i.test(heading.trim())
     && !/\b(?:access(?:ible|ibility)?|step[- ]free|wheelchair|tickets?|booking|parking|toilets?|companions?|assistance|performances?)\b/i.test(heading)
     && !/\b(?:event|capacity)\b/i.test(heading)
@@ -615,14 +616,22 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
   }
   const headings = [...html.matchAll(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi)];
   const sections = headings.length ? headings.map((match, index) => ({ name: clean(visibleText(match[2]!)), body: visibleText(html.slice((match.index ?? 0) + match[0].length, headings[index + 1]?.index ?? html.length)) })) : [{ name: null, body: visibleText(html) }];
+  // A single-room page ("/spaces/zodiac-gallery/" titled "Zodiac Gallery") names the room its generic
+  // sections ("Space Details") describe. Only an H1 that is a valid room name and matches the URL's last
+  // slug qualifies, so listing and landing pages never lend their title to unrelated figures.
+  const h1 = headings.find((match) => match[1] === "1");
+  const h1Name = h1 ? headingSpace(clean(visibleText(h1[2]!)), doc.url) : null;
+  const lastSlug = new URL(doc.url).pathname.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
+  const slugOf = (value: string) => value.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const pageSpace = h1Name && lastSlug && (slugOf(h1Name) === lastSlug || slugOf(h1Name.replace(/^the\s+/i, "")) === lastSlug.replace(/^the-/, "")) ? h1Name : null;
   for (const section of sections) {
     const candidateName = headingSpace(section.name, doc.url);
     const strongName = /\b(?:hall|room|suite|studio|theatre|auditorium|vault|ballroom)\b/i.test(section.name ?? "");
     const nearbyCapacity = /\b(?:capacity|standing|seated|up to)\b/i.test(section.body.slice(0, 160));
-    const space = candidateName && (strongName || nearbyCapacity) ? candidateName : null;
+    const space = candidateName && (strongName || nearbyCapacity) ? candidateName : (!candidateName && nearbyCapacity ? pageSpace : null);
     if (space) addFact(out, doc, "spaces", space, 0.85);
     const patterns = [
-      /\b(banquet|reception|theatre|theater|standing|seated|seating|classroom|cabaret|dinner|conference|boardroom)\s+(?:style\s*)?(?:capacity\s*)?(?:is\s+|of\s+)?[:\-]?\s*(\d{1,3}(?:,\d{3})+|\d{1,5})\b/gi,
+      /\b(banquet|reception|theatre|theater|standing|seated|seating|classroom|cabaret|dinner|conference|boardroom)\s*(?:style\s*)?(?:capacity\s*)?(?:is\s+|of\s+)?[:\-]?\s*(?:up\s+to\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})\b/gi,
       /\bcapacity\s*(?:of|is|:|-)?\s*(\d{1,3}(?:,\d{3})+|\d{1,5})\s*(banquet|reception|theatre|theater|standing|seated|classroom|cabaret|dinner|conference|boardroom)?\b/gi,
       /\bup to\s*(\d{1,3}(?:,\d{3})+|\d{1,5})\s*(standing|seated|guests?|people)\b/gi,
       /\b(\d{1,3}(?:,\d{3})+|\d{1,5})\s*(standing|seated)\b/gi,
@@ -659,6 +668,11 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
       const start = match.index ?? 0; const end = start + match[0].length;
       if (!hosting && consumed.some(([from, to]) => start < to && end > from)) continue;
       if (/^\s*x\b/i.test(text.slice(end, end + 4))) continue;
+      // "Exhibition: Up to 15 people" counts stands, not an event layout; only layout labels carry a figure.
+      if (index === 2) {
+        const label = /([A-Za-z][A-Za-z /-]{1,24}?)\s*:\s*$/.exec(text.slice(Math.max(0, start - 30), start))?.[1];
+        if (label && !layoutOf(label)) continue;
+      }
       const layoutFirst = index === 0 || index === 4;
       // Beds are not event capacity ("hold 22 guests in self-catering cottages").
       if (hosting && /\b(?:cottages?|bedrooms?|overnight|sleeps?|beds?|tents?|glamping|accommodation|rooms? (?:are|is)? ?available)\b/i.test(text.slice(Math.max(0, start - 60), end + 80))) continue;

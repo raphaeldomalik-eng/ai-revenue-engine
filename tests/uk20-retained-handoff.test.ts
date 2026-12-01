@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { buildRetainedHandoff, descriptiveSourcePage } from "../scripts/uk20/retained-handoff.ts";
+import { buildRetainedHandoff, descriptiveSourcePage, productListCopy } from "../scripts/uk20/retained-handoff.ts";
 
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 
@@ -56,4 +56,10 @@ test("prepared handoff binds every field to its retained page and withholds cont
   );
   assert.equal(h.withheld.reason, "CONTACT_ROUTING_AND_IMAGE_RIGHTS_NOT_CLEARED");
   assert.ok(!JSON.stringify(h).includes("events@hall.example"));
+});
+
+test("accommodation pages and drinks lists never become venue descriptions", () => {
+  assert.equal(descriptiveSourcePage("https://www.oldbridgeinn.co.uk/stay"), false);
+  assert.equal(productListCopy("Craft beer and Ale fans are well looked after, with rotating guest beers. Cider drinkers can enjoy Aspall, and there is a selection of whites, reds and Prosecco."), true);
+  assert.equal(productListCopy("A fresh and versatile space that can accommodate up to 200 delegates."), false);
 });

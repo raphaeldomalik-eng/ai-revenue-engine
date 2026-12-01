@@ -12,7 +12,7 @@ export const UK20_HOLDS: ReadonlyMap<number, string> = new Map([
   [1, "IDENTITY"], [2, "IDENTITY"], [14, "FURTHER_EVIDENCE"], [16, "IDENTITY"],
 ]);
 
-export type RetainedPage = { url: string; sha256: string; observedAt: string };
+export type RetainedPage = { url: string; sha256: string; observedAt: string; origin?: "RETAINED_20261120" | "TARGETED_20261201" };
 export type Provenance = { sourceUrl: string; observedAt: string; pageSha256: string; evidenceRef: string };
 
 export type RetainedHandoffV2 = {
@@ -42,11 +42,18 @@ const PROGRAMME_PATH = /(?:^|[\/_-])(?:events?|whats-?on|what-s-on|live-music|gi
 const HIRE_PATH = /(?:^|[\/_&%-])(?:hire|weddings?|functions?|conferenc\w*|meetings?|corporate)(?:[\/_&%-]|$)/i;
 const GENERIC_SPACE = /^(?:spaces?|rooms?|venues?|our (?:spaces|rooms|venue)|the venue|hire|private hire)$/i;
 
+/** Drinks lists and menus describe what is sold, not the venue. */
+export function productListCopy(text: string): boolean {
+  const terms = text.match(/\b(?:beers?|ales?|ipa|lagers?|ciders?|wines?|prosecco|cocktails?|spirits?|gins?|whites|reds|menus?|dishes)\b/gi) ?? [];
+  return terms.length >= 3;
+}
+
 /** Whether a retained page may supply description or room evidence. */
 export function descriptiveSourcePage(url: string, venueName = ""): boolean {
   let path: string;
   try { path = decodeURIComponent(new URL(url).pathname); } catch { return false; }
   if (PROGRAMME_PATH.test(path) && !HIRE_PATH.test(path)) return false;
+  if (/(?:^|\/)(?:stay|accommodation|bedrooms?|rooms?-\d+)(?:\/|$)/i.test(path)) return false;
   return venuePageTier(url, "", venueName) !== 4;
 }
 
@@ -70,14 +77,31 @@ export function verifiedDocuments(receipt: RetainedReceipt, expectedPages: Retai
   return documents;
 }
 
+/** Supplementary official pages fetched by targeted acquisition after the original crawl. */
+export function verifiedSupplementary(documents: FetchedDocument[], origin: string): FetchedDocument[] {
+  for (const doc of documents) {
+    if (new URL(doc.url).origin !== origin) throw new Error(`SUPPLEMENTARY_CROSS_ORIGIN:${doc.url}`);
+    if (sha256(doc.body) !== doc.sourceHash) throw new Error(`SUPPLEMENTARY_BODY_HASH_MISMATCH:${doc.url}`);
+  }
+  return documents;
+}
+
 export function buildRetainedHandoff(
   receipt: RetainedReceipt,
   receiptSha256: string,
   expectedPages: RetainedPage[],
+  supplementary: FetchedDocument[] = [],
 ): RetainedHandoffV2 {
   if (UK20_HOLDS.has(receipt.number)) throw new Error(`UK20_HELD:${receipt.number}:${UK20_HOLDS.get(receipt.number)}`);
-  const documents = verifiedDocuments(receipt, expectedPages);
-  const byUrl = new Map(expectedPages.map((p) => [p.url, p]));
+  const retained = verifiedDocuments(receipt, expectedPages);
+  const origin = new URL(expectedPages[0]!.url).origin;
+  const extra = verifiedSupplementary(supplementary, origin).filter((d) => !expectedPages.some((p) => p.url === d.url));
+  const documents = [...retained, ...extra];
+  const pages: RetainedPage[] = [
+    ...expectedPages.map((p) => ({ ...p, origin: "RETAINED_20261120" as const })),
+    ...extra.map((d) => ({ url: d.url, sha256: d.sourceHash, observedAt: d.observedAt, origin: "TARGETED_20261201" as const })),
+  ];
+  const byUrl = new Map(pages.map((p) => [p.url, p]));
   const extraction = extractFromFetchedDocuments(
     documents,
     ["IDENTITY", "PUBLIC_CONTACT", "VENUE_FACTS", "IMAGE_CANDIDATES"],
@@ -94,7 +118,9 @@ export function buildRetainedHandoff(
   for (const fact of extraction.identityFacts ?? []) {
     if (fact.fieldName !== "siteDescription" || typeof fact.value !== "string") continue;
     const p = at(fact.sourceUrl, fact.evidenceRef);
-    if (p && descriptiveSourcePage(p.sourceUrl, receipt.venueName)) descriptionEvidence.push({ text: fact.value, ...p });
+    if (p && descriptiveSourcePage(p.sourceUrl, receipt.venueName) && !productListCopy(fact.value)) {
+      descriptionEvidence.push({ text: fact.value, ...p });
+    }
   }
 
   const spaces: RetainedHandoffV2["spaces"] = [];
@@ -129,7 +155,7 @@ export function buildRetainedHandoff(
     venueName: receipt.venueName,
     officialUrl: receipt.source.finalUrl ?? receipt.seed ?? expectedPages[0]!.url,
     sourceReceiptSha256: receiptSha256,
-    pages: expectedPages,
+    pages,
     descriptionEvidence,
     spaces,
     capacities,
