@@ -84,3 +84,28 @@ They do not establish account entitlement, premium access, token-exchange cost, 
 expiry. A detached benchmark recipient stays `UNVERIFIED` unless an authorized private
 recipient authority confirms it; public identity or API documentation cannot promote it to
 `CONFIRMED`.
+
+### One-Off Metered Operator Gate
+
+`POST /api/integrations/nexus/chartmetric/pilot/operator` is HMAC-signed and separate from
+the dormant planning route. It is also off by default. A call reaches the broker only when
+both `AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED=true` and the existing
+`AIRE_CHARTMETRIC_LIVE_ENABLED=true` gates are enabled.
+
+Before any token or data request, the operator runner requires:
+
+- exact Atlas/runtime adoption, provider-status and tariff evidence references;
+- a provider-confirmed tariff for every executable page;
+- the direct operator identity and signed private-recipient attestations;
+- `AIRE_CHARTMETRIC_PILOT_RECIPIENTS`, a server-only JSON map binding each subject ID to
+  the exact permitted `tenantId` and `recipientId`;
+- the existing Chartmetric credential through AIRE-only custody;
+- one enabled durable allowance with `max_credits <= 220` and enough remaining credit;
+- a private AIRE-only scope for the detached benchmark and an ACP-private scope for Andy.
+
+The request runner executes `ARTIST_CM_STATS` entitlement probes only in this narrow
+operator canary. Any other family is held as offline-contract-only. A result classified as
+an idempotent replay stops the run; failures do not retry. Reserved, charged and
+conservatively-accounted credits, plus cache keys and HMAC-authenticated operator
+attribution, are retained in the receipt. The 220-credit approval is the one-off combined
+ceiling, not a reusable monthly allocation.

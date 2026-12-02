@@ -141,6 +141,9 @@ const attestations = {
   operatorId: "aire-pilot-operator",
   observedAt: NOW_ISO,
 };
+const recipientBindings = JSON.stringify({
+  "andy-cortes": { tenantId: "acp-andy-private", recipientId: "andy-private-recipient" },
+});
 
 test("qualifies the one-page canary without claiming live execution", () => {
   const qualified = qualifyChartmetricCostPilotExecution(plan(), attestations);
@@ -169,7 +172,11 @@ test("denies before network when deployed runtime credential evidence is absent"
     execute: true,
     options: {
       store,
-      env: { AIRE_CHARTMETRIC_LIVE_ENABLED: "false", AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true" },
+      env: {
+        AIRE_CHARTMETRIC_LIVE_ENABLED: "false",
+        AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_RECIPIENTS: recipientBindings,
+      },
       now: () => NOW_MS,
     },
   });
@@ -198,7 +205,12 @@ test("enforces the 220 combined approved cap and rejects replay results without 
     execute: true,
     options: {
       store,
-      env: { AIRE_CHARTMETRIC_LIVE_ENABLED: "true", AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true", CHARTMETRIC_REFRESH_TOKEN: "test" },
+      env: {
+        AIRE_CHARTMETRIC_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_RECIPIENTS: recipientBindings,
+        CHARTMETRIC_REFRESH_TOKEN: "test",
+      },
       fetcher,
       now: () => NOW_MS,
     },
@@ -207,6 +219,29 @@ test("enforces the 220 combined approved cap and rejects replay results without 
   assert.equal(result.networkCalls, 1);
   assert.equal(result.creditsCharged, 1);
   assert.equal(result.remainingApprovedCredits, 219);
+});
+
+test("denies a signed canary when runtime recipient aliases do not bind the planned private context", async () => {
+  const store = new InMemoryChartmetricBrokerStore({ enabled: true, maxCredits: 220 });
+  const result = await executeChartmetricCostPilotProbes(plan(), {
+    attestations,
+    execute: true,
+    options: {
+      store,
+      env: {
+        AIRE_CHARTMETRIC_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_RECIPIENTS: JSON.stringify({
+          "andy-cortes": { tenantId: "wrong-private-context", recipientId: "wrong-recipient" },
+        }),
+        CHARTMETRIC_REFRESH_TOKEN: "test",
+      },
+      now: () => NOW_MS,
+    },
+  });
+  assert.equal(result.status, "DENIED_PRE_NETWORK");
+  assert.equal(result.reasonCode, "CHARTMETRIC_PILOT_RECIPIENT_BINDING_MISMATCH");
+  assert.equal(result.networkCalls, 0);
 });
 
 test("signed operator route remains zero-network when the separate pilot switch is off", async () => {

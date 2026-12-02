@@ -61,6 +61,28 @@ function hold(reasonCode: string): Error & { code: string } {
   return Object.assign(new Error(reasonCode), { code: reasonCode });
 }
 
+type PilotRecipientBinding = Record<string, { tenantId: string; recipientId: string }>;
+
+function configuredRecipientBindings(env: Record<string, string | undefined>): PilotRecipientBinding | null {
+  const raw = env.AIRE_CHARTMETRIC_PILOT_RECIPIENTS?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const bindings: PilotRecipientBinding = {};
+    for (const [subjectId, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+      const row = value as Record<string, unknown>;
+      if (typeof row.tenantId !== "string" || !row.tenantId.trim()
+        || typeof row.recipientId !== "string" || !row.recipientId.trim()) return null;
+      bindings[subjectId] = { tenantId: row.tenantId.trim(), recipientId: row.recipientId.trim() };
+    }
+    return bindings;
+  } catch {
+    return null;
+  }
+}
+
 function eligiblePages(plan: ChartmetricPilotResult): ChartmetricPilotPlannedPage[] {
   return plan.pages.filter((page) =>
     page.endpointFamily === "ARTIST_CM_STATS"
@@ -161,7 +183,16 @@ export async function executeChartmetricCostPilotProbes(
       reasonCode: !input.execute ? "EXECUTION_NOT_REQUESTED" : "PILOT_LIVE_SWITCH_DISABLED",
     };
   }
-
+  const recipientBindings = configuredRecipientBindings(input.options.env ?? process.env);
+  if (!recipientBindings) {
+    return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: "CHARTMETRIC_RUNTIME_RECIPIENT_BINDINGS_NOT_CONFIGURED" };
+  }
+  for (const page of qualification.pages) {
+    const binding = recipientBindings[page.subjectId];
+    if (!binding || binding.tenantId !== page.tenantId || binding.recipientId !== page.recipientId) {
+      return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: `${P}_RECIPIENT_BINDING_MISMATCH` };
+    }
+  }
   if (!input.options.env?.CHARTMETRIC_REFRESH_TOKEN?.trim()) {
     return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: "CHARTMETRIC_RUNTIME_CREDENTIAL_NOT_CONFIGURED" };
   }
