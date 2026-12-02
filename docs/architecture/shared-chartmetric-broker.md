@@ -1,0 +1,38 @@
+# Shared Metered Chartmetric Broker (AIRE Custody & Cross-Product Contract)
+
+**Status:** Implemented (Dormant / Fail-Closed — `$0.00` Live Spend Until Owner Activation)  
+**Date:** 2026-12-02  
+**Owner:** `raphaeldomalik-eng/ai-revenue-engine` (AIRE)  
+**Aligned Architecture:** Consolidated Intelligence Architecture (1 Dec 2026) & Chartmetric Developer API Terms (5 Nov 2026 correspondence)
+
+## 1. Reconciled Four-Product Ownership Model
+
+| Product / Repo | Role in Chartmetric Ecosystem | Credential Custody | Cache & Isolation Rule |
+| :--- | :--- | :--- | :--- |
+| **AI Revenue Engine (`ai-revenue-engine`)** | **Sole shared metered Chartmetric broker**: HTTP transport, token exchange, unified atomic credit ledger, shared/scoped cache, licence guard, and central scheduled refresh coordinator. | **Permanent sole custodian:** server-only `CHARTMETRIC_REFRESH_TOKEN` + `AIRE_CHARTMETRIC_LIVE_ENABLED=false` (fail-closed default). | Partitions cache by `isolation_scope`: `SHARED_INTERNAL` (internal research/derived-output consumers) vs `PRIVATE_TENANT:artist_career_platform:<tenantId>` (strict per-artist isolation). |
+| **Artist OS (`Artist-Career-Platform`)** | Retains private artist workspace persistence (`artist.provider_series`, Andy Cortes ID `5712820`), direct artist-consented OAuth (YouTube/Instagram/TikTok/Apple Music), and UI presentation. Delegates future metered Chartmetric refreshes to AIRE `POST /api/integrations/nexus/chartmetric`. | **Pilot-only local token (`ACP_CHARTMETRIC_REFRESH_TOKEN`) retired upon cutover.** No permanent shared credential in ACP. | Mandatory `intendedUse: "NON_PUBLIC_CLIENT_WORKSPACE"` and `tenantScope: { isolationMode: "PRIVATE_TENANT_ONLY", tenantId }`. Never readable by other ACP tenants, PI, Nexus, or AIRE. |
+| **Prestige Nexus (`Prestige-Nexus`)** | Canonical artist identity (`canonical_artist`), external Chartmetric ID mapping, and governed research proposal orchestration (`nexus.research-request.v1` / `nexus.research-result.v1`). | None. | Requests via `SHARED_INTERNAL` (`INTERNAL_RESEARCH_ANALYSIS` or `DERIVED_OUTPUT_INPUT`). |
+| **Prestige Intelligence (`prestige-intelligence`)** | Advisory music discovery, proposal-only investment workflow (`/music/investment`, `£0.00`), and Engineering Control Room custody visibility (`/sources`, `INT-MUS-001`). | None (read-only HMAC status check via `GET /api/integrations/nexus/chartmetric/status`). | Consumes Derived Outputs / governed internal research only; raw Chartmetric data never exposed publicly. |
+
+## 2. Licence & Privacy Guardrails (5 Nov 2026 Chartmetric Terms)
+
+Every request to `POST /api/integrations/nexus/chartmetric` (`aire.chartmetric-broker-request.v1`) is validated before any cache lookup or credit reservation:
+
+- **Permitted `intendedUse` allow-list only:** `INTERNAL_RESEARCH_ANALYSIS`, `NON_PUBLIC_CLIENT_WORKSPACE`, `DERIVED_OUTPUT_INPUT`.
+- **Hard-blocked (HTTP 403) before cache or network:** missing `licenceConfirmed: true`, or any prohibited flag (`publicStandaloneDisplay`, `redistributeToThirdParty`, `exposeViaApiOrMcp`, `trainThirdPartyAiModel`, `bulkDatabaseClone`, `resellOrChargeForAccess`).
+- **Private Artist OS tenant isolation:** Any request with `originatingProduct: "artist_career_platform"` or `intendedUse: "NON_PUBLIC_CLIENT_WORKSPACE"` requires `isolationMode: "PRIVATE_TENANT_ONLY"` and a non-empty `tenantId`. Cache entries are keyed under `PRIVATE_TENANT:artist_career_platform:<tenantId>` and are physically unreachable from `SHARED_INTERNAL` or any other tenant.
+- **No duplicate paid calls:** Shared cache keys hash `(isolationScope, operation, path, sortedQueryParams)` and exclude `requestId`. The scheduled refresh planner (`src/nexus/chartmetric/scheduler.ts`) coalesces duplicate shared schedules across PI, Nexus, and AIRE into a single credit while keeping private ACP schedules isolated.
+
+## 3. Existing Pilot Credit Ledger Reconciliation
+
+- Reconciled Chartmetric Developer Console balance (verified 2026-11-27): **12 credits used ($0.12) across pilot experiments; 488 of 500 credits remaining** (`$0.01` = `10,000` micro-USD per request).
+- Production spend to date: **$0.00**.
+- Default migration state (`supabase/migrations/20261202180000_aire_shared_chartmetric_broker.sql`): **0 enabled allowances, 0 active schedules, `AIRE_CHARTMETRIC_LIVE_ENABLED=false`**. No Vercel cron is enabled until owner activation.
+
+## 4. Owner Credential-Custody Cutover Checklist (When Live Refresh Is Authorised)
+
+1. Apply migration `20261202180000_aire_shared_chartmetric_broker.sql` to AIRE Supabase (`service_role` RLS verified).
+2. Provision `CHARTMETRIC_REFRESH_TOKEN` in AIRE Production Vercel env (copying from the retired local pilot token — never committed or logged).
+3. Keep `AIRE_CHARTMETRIC_LIVE_ENABLED=false` until inserting one explicitly capped row into `public.aire_chartmetric_allowance` (e.g. `max_credits <= 488`, explicit validity window).
+4. Update ACP's `createChartmetricService` to delegate to AIRE `POST /api/integrations/nexus/chartmetric` (signed with `NEXUS_HMAC_SECRET`), remove ACP's unconfigured `/api/cron/chartmetric-refresh` cron entry, and delete local `.env.local` `ACP_CHARTMETRIC_REFRESH_TOKEN`.
+5. Only when ready for live spend, set `AIRE_CHARTMETRIC_LIVE_ENABLED=true` in AIRE Production.
