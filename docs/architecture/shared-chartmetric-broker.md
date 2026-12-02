@@ -36,3 +36,37 @@ Every request to `POST /api/integrations/nexus/chartmetric` (`aire.chartmetric-b
 3. Keep `AIRE_CHARTMETRIC_LIVE_ENABLED=false` until inserting one explicitly capped row into `public.aire_chartmetric_allowance` (e.g. `max_credits <= 488`, explicit validity window).
 4. Update ACP's `createChartmetricService` to delegate to AIRE `POST /api/integrations/nexus/chartmetric` (signed with `NEXUS_HMAC_SECRET`), remove ACP's unconfigured `/api/cron/chartmetric-refresh` cron entry, and delete local `.env.local` `ACP_CHARTMETRIC_REFRESH_TOKEN`.
 5. Only when ready for live spend, set `AIRE_CHARTMETRIC_LIVE_ENABLED=true` in AIRE Production.
+
+## 5. Dormant Two-Artist Cost-Pilot Interface
+
+ACP issue `#224` may prepare an identical-artist-policy comparison without making a provider request through:
+
+- `POST /api/integrations/nexus/chartmetric/pilot`
+- Request: `aire.chartmetric-cost-pilot-request.v1`
+- Result: `aire.chartmetric-cost-pilot-result.v1`
+- Authentication: the existing signed `x-nexus-timestamp` / `x-nexus-signature` envelope.
+- Side effects: none. The route does not load Supabase, credentials, cached payloads or schedules.
+
+The request requires exactly:
+
+1. one `PRIVATE_ARTIST` subject and one `DETACHED_BENCHMARK` subject;
+2. distinct canonical artist IDs, Chartmetric IDs, tenant IDs and recipient IDs;
+3. `VERIFIED` artist identity evidence and `CONFIRMED` recipient-entitlement evidence for both;
+4. one shared profile/version and Artist Management policy ID;
+5. the supported endpoint set (`ARTIST_CM_STATS` and `ARTIST_FAN_STAT`), with canonical
+   `[startInclusive, endExclusive)` windows that do not overlap per endpoint;
+6. explicit `OFFSET` or bounded `CURSOR` pagination, including `limit` and `maxPages`;
+7. endpoint-specific `STANDARD` or `PREMIUM` tariff, provider-plan/tariff evidence,
+   per-request credits, cost-per-credit and premium-entitlement confirmation;
+8. an explicit token-exchange tariff and one configured total credit/cost ceiling.
+
+The result assigns deterministic request, idempotency, correlation and receipt IDs to every
+planned page. It attributes each page to the canonical artist, Chartmetric artist, product,
+tenant, recipient, endpoint, window, tariff and evidence references. Private Andy and detached
+benchmark contexts cannot share an isolation scope or reuse each other's cached payload.
+For identical scoped requests within one tenant, the plan reports coalesced requests and
+credits avoided; it never claims actual provider reuse before a cached/live execution.
+
+`status: "PLANNED_DORMANT_NO_NETWORK"` is a planning receipt only. It does not authorise
+provider execution, broker allowance activation, schedule creation, credential provisioning,
+database migration, ACP publication or an ACP workspace write.
