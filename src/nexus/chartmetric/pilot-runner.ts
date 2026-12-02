@@ -14,6 +14,7 @@ import {
   type ChartmetricPilotResult,
 } from "./pilot.ts";
 import { executeChartmetricBrokerRequest, type ChartmetricBrokerOptions } from "./broker.ts";
+import { createAireChartmetricTransport } from "./transport.ts";
 
 export const CHARTMETRIC_PILOT_EXECUTION_CONTRACT = "aire.chartmetric-cost-pilot-execution.v1" as const;
 
@@ -136,7 +137,10 @@ export function qualifyChartmetricCostPilotExecution(
     Object.assign(error, { held });
     throw error;
   }
-  if (plan.accounting.tokenExchange.maxExchanges > 0 && plan.accounting.tokenExchange.rateBasis !== "PROVIDER_CONFIRMED") {
+  if (pages.length && plan.accounting.tokenExchange.maxExchanges < 1) {
+    throw hold(`${P}_TOKEN_EXCHANGE_BOUND_REQUIRED`);
+  }
+  if (plan.accounting.tokenExchange.rateBasis !== "PROVIDER_CONFIRMED") {
     throw hold(`${P}_TOKEN_TARIFF_NOT_CONFIRMED`);
   }
   const endpointCredits = pages.reduce((sum, page) => sum + page.tariff.credits, 0);
@@ -203,6 +207,12 @@ export async function executeChartmetricCostPilotProbes(
   if (status.allowance.maxCredits > CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS) {
     return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: `${P}_DURABLE_ALLOWANCE_EXCEEDS_220` };
   }
+  const token = input.options.env?.CHARTMETRIC_REFRESH_TOKEN?.trim();
+  const transport = input.options.transport ?? createAireChartmetricTransport({
+    refreshToken: token!,
+    fetcher: input.options.fetcher,
+    now: input.options.now,
+  });
   let remaining = CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS - qualification.tokenExchangeCredits;
   for (const page of qualification.pages) {
     if (remaining < page.tariff.credits) {
@@ -225,7 +235,7 @@ export async function executeChartmetricCostPilotProbes(
       createdAt: new Date(input.options.now?.() ?? Date.now()).toISOString(),
     };
     base.requestsAttempted += 1;
-    const result = await executeChartmetricBrokerRequest(request, input.options);
+    const result = await executeChartmetricBrokerRequest(request, { ...input.options, transport });
     const conservative = result.status === "CACHED"
       ? 0
       : Math.max(result.usage.creditsCharged, result.usage.creditsReserved);

@@ -115,7 +115,7 @@ function plan(overrides: Partial<ChartmetricPilotResult> = {}): ChartmetricPilot
         rateBasis: "PROVIDER_CONFIRMED",
         creditsPerExchange: 0,
         costPerCreditMicroUsd: 0,
-        maxExchanges: 0,
+        maxExchanges: 1,
       },
       maxCredits: 1,
       maxCostMicroUsd: 10_000,
