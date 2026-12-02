@@ -70,3 +70,17 @@ credits avoided; it never claims actual provider reuse before a cached/live exec
 `status: "PLANNED_DORMANT_NO_NETWORK"` is a planning receipt only. It does not authorise
 provider execution, broker allowance activation, schedule creation, credential provisioning,
 database migration, ACP publication or an ACP workspace write.
+
+The offline planner additionally qualifies explicit endpoint families that are **not** part
+of the live broker allowlist: catalogue tracks/albums, top tracks, artist playlists,
+audience, radio, charts, similar artists and track detail. These items require an explicit
+bounded `/api/...` endpoint reference and carry `endpointExecution:
+"OFFLINE_CONTRACT_ONLY"`. They never enter `validateChartmetricBrokerRequest`, the live
+transport, the allowance ledger or a schedule. Track detail uses a bounded selected-track
+set (`maxItems <= 12`) rather than inferring unlimited catalogue traversal.
+
+Published 1/2-credit guide rates may be used only as `PUBLISHED_GUIDE` conditional amounts.
+They do not establish account entitlement, premium access, token-exchange cost, balance or
+expiry. A detached benchmark recipient stays `UNVERIFIED` unless an authorized private
+recipient authority confirms it; public identity or API documentation cannot promote it to
+`CONFIRMED`.

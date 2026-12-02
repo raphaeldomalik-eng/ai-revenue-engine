@@ -4,6 +4,7 @@ import {
   ChartmetricBrokerContractError,
   computeChartmetricCacheKey,
   resolveIsolationScope,
+  stableJson,
   validateChartmetricBrokerRequest,
   type ChartmetricConsumerProduct,
   type ChartmetricOperation,
@@ -14,12 +15,27 @@ export const CHARTMETRIC_PILOT_CONTRACTS = Object.freeze({
   RESULT: "aire.chartmetric-cost-pilot-result.v1",
 } as const);
 
-const PILOT_OPERATIONS = new Set<ChartmetricOperation>(["ARTIST_CM_STATS", "ARTIST_FAN_STAT"]);
+export const CHARTMETRIC_PILOT_ENDPOINT_FAMILIES = [
+  "ARTIST_CM_STATS",
+  "ARTIST_FAN_HISTORY",
+  "ARTIST_CATALOGUE_TRACKS",
+  "ARTIST_CATALOGUE_ALBUMS",
+  "ARTIST_TOP_TRACKS",
+  "ARTIST_PLAYLISTS",
+  "ARTIST_AUDIENCE",
+  "ARTIST_RADIO",
+  "ARTIST_CHARTS",
+  "ARTIST_SIMILAR",
+  "TRACK_DETAIL",
+] as const;
+export type ChartmetricPilotEndpointFamily = (typeof CHARTMETRIC_PILOT_ENDPOINT_FAMILIES)[number];
+export type ChartmetricPilotTariffBasis = "PUBLISHED_GUIDE" | "PROVIDER_CONFIRMED";
+export type ChartmetricPilotEntitlementStatus = "CONFIRMED" | "UNVERIFIED";
 const DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const TENANT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_PILOT_SUBJECTS = 2;
-const MAX_ENDPOINTS = 24;
+const MAX_ENDPOINTS = 64;
 const MAX_PAGES_PER_ENDPOINT = 25;
 
 export type ChartmetricPilotSubjectRole = "PRIVATE_ARTIST" | "DETACHED_BENCHMARK";
@@ -36,13 +52,27 @@ export interface ChartmetricPilotWindow {
 
 export interface ChartmetricPilotEndpointProfile {
   endpointId: string;
-  operation: "ARTIST_CM_STATS" | "ARTIST_FAN_STAT";
+  family: ChartmetricPilotEndpointFamily;
+  operation?: "ARTIST_CM_STATS" | "ARTIST_FAN_STAT";
+  offlineEndpoint?: {
+    path: string;
+    endpointEvidenceRef: string;
+  };
   params: {
     source?: string;
     field?: string;
+    platform?: string;
+    status?: string;
+    metric?: string;
+    trackId?: string;
   };
   windows: ChartmetricPilotWindow[];
   pagination: ChartmetricPilotPagination;
+  selection?: {
+    kind: "SELECTED_TRACKS";
+    maxItems: number;
+    itemIds?: string[];
+  };
   tariff: {
     tariffId: string;
     tier: ChartmetricPilotTariffTier;
@@ -50,6 +80,7 @@ export interface ChartmetricPilotEndpointProfile {
     costPerCreditMicroUsd: number;
     entitlementEvidenceRef: string;
     tariffEvidenceRef: string;
+    rateBasis: ChartmetricPilotTariffBasis;
     premiumEntitlementConfirmed: boolean;
     confirmedAt: string;
   };
@@ -66,7 +97,8 @@ export interface ChartmetricPilotSubject {
   recipient: {
     tenantId: string;
     recipientId: string;
-    entitlementStatus: "CONFIRMED";
+    entitlementStatus: ChartmetricPilotEntitlementStatus;
+    confirmationBasis: "AUTHORISED_RECIPIENT" | "PUBLIC_DOCUMENTATION" | "NONE";
     entitlementEvidenceRef: string;
   };
   persistenceTarget: "ACP_PRIVATE_ARTIST" | "DETACHED_BENCHMARK_ONLY";
@@ -121,7 +153,11 @@ export interface ChartmetricPilotPlannedPage {
   endpointId: string;
   windowId: string;
   window: ChartmetricPilotWindow;
-  operation: ChartmetricOperation;
+  operation: ChartmetricOperation | null;
+  endpointFamily: ChartmetricPilotEndpointFamily;
+  endpointExecution: "BROKER_SHAPE_QUALIFIED" | "OFFLINE_CONTRACT_ONLY";
+  endpointEvidenceRef: string;
+  selectedItemRef: string | null;
   endpointPath: string;
   queryParams: Record<string, string | readonly string[]>;
   pageIndex: number;
@@ -133,6 +169,9 @@ export interface ChartmetricPilotPlannedPage {
     costMicroUsd: number;
     entitlementEvidenceRef: string;
     tariffEvidenceRef: string;
+    rateBasis: ChartmetricPilotTariffBasis;
+    entitlementStatus: ChartmetricPilotEntitlementStatus;
+    conditional: boolean;
   };
   profile: {
   profileId: string;
@@ -180,6 +219,9 @@ export interface ChartmetricPilotResult {
     uniqueRequests: number;
     credits: number;
     costMicroUsd: number;
+    recipientEntitlementStatus: ChartmetricPilotEntitlementStatus;
+    liveQualified: false;
+    holdReasons: string[];
   }>;
   byProduct: Array<{
     originatingProduct: ChartmetricConsumerProduct;
@@ -300,7 +342,17 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
     if (value.persistenceTarget !== persistenceTarget) fail("CHARTMETRIC_PILOT_PERSISTENCE_TARGET_INVALID", "Subject role and persistence target do not match.");
     if (value.originatingProduct !== "artist_career_platform") fail("CHARTMETRIC_PILOT_ORIGIN_PRODUCT_INVALID", "ACP #224 pilot must originate from artist_career_platform.", 403);
     if (value.identityVerificationStatus !== "VERIFIED") fail("CHARTMETRIC_PILOT_ARTIST_NOT_VERIFIED", "Canonical artist identity must be VERIFIED.", 403);
-    if (tenantValue.entitlementStatus !== "CONFIRMED") fail("CHARTMETRIC_PILOT_RECIPIENT_NOT_CONFIRMED", "Recipient entitlement must be CONFIRMED.", 403);
+    const recipientEntitlementStatus = text(tenantValue.entitlementStatus, "CHARTMETRIC_PILOT_RECIPIENT_STATUS_INVALID", 32);
+    if (recipientEntitlementStatus !== "CONFIRMED" && recipientEntitlementStatus !== "UNVERIFIED") {
+      fail("CHARTMETRIC_PILOT_RECIPIENT_STATUS_INVALID", "Recipient entitlement must be CONFIRMED or UNVERIFIED.");
+    }
+    const confirmationBasis = text(tenantValue.confirmationBasis, "CHARTMETRIC_PILOT_RECIPIENT_BASIS_REQUIRED", 32);
+    if (!["AUTHORISED_RECIPIENT", "PUBLIC_DOCUMENTATION", "NONE"].includes(confirmationBasis)) {
+      fail("CHARTMETRIC_PILOT_RECIPIENT_BASIS_INVALID", "Unsupported recipient confirmation basis.");
+    }
+    if (recipientEntitlementStatus === "CONFIRMED" && confirmationBasis !== "AUTHORISED_RECIPIENT") {
+      fail("CHARTMETRIC_PILOT_RECIPIENT_CONFIRMATION_INVALID", "Recipient entitlement cannot be CONFIRMED from public documentation.", 403);
+    }
     return {
       subjectId: text(value.subjectId, "CHARTMETRIC_PILOT_SUBJECT_ID_INVALID", 128),
       role: role as ChartmetricPilotSubjectRole,
@@ -312,7 +364,8 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
       recipient: {
         tenantId,
         recipientId: text(tenantValue.recipientId, "CHARTMETRIC_PILOT_RECIPIENT_ID_INVALID", 128),
-        entitlementStatus: "CONFIRMED" as const,
+        entitlementStatus: recipientEntitlementStatus as ChartmetricPilotEntitlementStatus,
+        confirmationBasis: confirmationBasis as ChartmetricPilotSubject["recipient"]["confirmationBasis"],
         entitlementEvidenceRef: text(tenantValue.entitlementEvidenceRef, "CHARTMETRIC_PILOT_RECIPIENT_ENTITLEMENT_REQUIRED", 1024),
       },
       persistenceTarget: persistenceTarget as ChartmetricPilotSubject["persistenceTarget"],
@@ -333,26 +386,72 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
 }
 
 function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
-  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_ENDPOINTS) fail("CHARTMETRIC_PILOT_ENDPOINTS_INVALID", "Expected 1..24 endpoint profiles.");
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_ENDPOINTS) fail("CHARTMETRIC_PILOT_ENDPOINTS_INVALID", `Expected 1..${MAX_ENDPOINTS} endpoint profiles.`);
   const endpoints = raw.map((item) => {
     const value = object(item, "CHARTMETRIC_PILOT_ENDPOINT_INVALID");
-    const operation = text(value.operation, "CHARTMETRIC_PILOT_OPERATION_INVALID", 64) as ChartmetricOperation;
-    if (!PILOT_OPERATIONS.has(operation)) fail("CHARTMETRIC_PILOT_OPERATION_UNSUPPORTED", `${operation} is not part of the cost-pilot surface.`, 403);
+    const family = text(value.family, "CHARTMETRIC_PILOT_ENDPOINT_FAMILY_INVALID", 64);
+    if (!CHARTMETRIC_PILOT_ENDPOINT_FAMILIES.includes(family as ChartmetricPilotEndpointFamily)) {
+      fail("CHARTMETRIC_PILOT_ENDPOINT_FAMILY_UNSUPPORTED", `${family} is not part of the offline pilot allowlist.`, 403);
+    }
+    const operation = value.operation == null ? undefined : text(value.operation, "CHARTMETRIC_PILOT_OPERATION_INVALID", 64);
+    if (operation != null && operation !== "ARTIST_CM_STATS" && operation !== "ARTIST_FAN_STAT") {
+      fail("CHARTMETRIC_PILOT_OPERATION_UNSUPPORTED", `${operation} is not executable in the dormant broker shape.`, 403);
+    }
+    const requiresBrokerOperation = family === "ARTIST_CM_STATS" || family === "ARTIST_FAN_HISTORY";
+    if (requiresBrokerOperation && !operation) fail("CHARTMETRIC_PILOT_OPERATION_REQUIRED", `${family} requires the corresponding broker operation.`, 422);
+    if (family === "ARTIST_CM_STATS" && operation !== "ARTIST_CM_STATS") fail("CHARTMETRIC_PILOT_OPERATION_FAMILY_MISMATCH", "ARTIST_CM_STATS family requires ARTIST_CM_STATS operation.");
+    if (family === "ARTIST_FAN_HISTORY" && operation !== "ARTIST_FAN_STAT") fail("CHARTMETRIC_PILOT_OPERATION_FAMILY_MISMATCH", "ARTIST_FAN_HISTORY family requires ARTIST_FAN_STAT operation.");
     const tariffValue = object(value.tariff, "CHARTMETRIC_PILOT_TARIFF_REQUIRED");
     const tier = text(tariffValue.tier, "CHARTMETRIC_PILOT_TARIFF_TIER_INVALID", 32);
     if (tier !== "STANDARD" && tier !== "PREMIUM") fail("CHARTMETRIC_PILOT_TARIFF_TIER_INVALID", "Tariff tier must be STANDARD or PREMIUM.");
     const premiumEntitlementConfirmed = tariffValue.premiumEntitlementConfirmed === true;
-    if (tier === "PREMIUM" && !premiumEntitlementConfirmed) fail("CHARTMETRIC_PILOT_PREMIUM_ENTITLEMENT_REQUIRED", "Premium tariff requires explicit entitlement confirmation.", 403);
+    const rateBasis = text(tariffValue.rateBasis, "CHARTMETRIC_PILOT_TARIFF_BASIS_REQUIRED", 32);
+    if (rateBasis !== "PUBLISHED_GUIDE" && rateBasis !== "PROVIDER_CONFIRMED") {
+      fail("CHARTMETRIC_PILOT_TARIFF_BASIS_INVALID", "Tariff basis must be PUBLISHED_GUIDE or PROVIDER_CONFIRMED.");
+    }
+    if (rateBasis === "PROVIDER_CONFIRMED" && tier === "PREMIUM" && !premiumEntitlementConfirmed) {
+      fail("CHARTMETRIC_PILOT_PREMIUM_ENTITLEMENT_REQUIRED", "Provider-confirmed premium tariff requires entitlement confirmation.", 403);
+    }
     const paramsValue = object(value.params ?? {}, "CHARTMETRIC_PILOT_PARAMS_INVALID");
     const params: ChartmetricPilotEndpointProfile["params"] = {};
     if (paramsValue.source != null) params.source = text(paramsValue.source, "CHARTMETRIC_PILOT_SOURCE_INVALID", 64);
     if (paramsValue.field != null) params.field = text(paramsValue.field, "CHARTMETRIC_PILOT_FIELD_INVALID", 64);
+    if (paramsValue.platform != null) params.platform = text(paramsValue.platform, "CHARTMETRIC_PILOT_PLATFORM_INVALID", 64);
+    if (paramsValue.status != null) params.status = text(paramsValue.status, "CHARTMETRIC_PILOT_STATUS_PARAM_INVALID", 64);
+    if (paramsValue.metric != null) params.metric = text(paramsValue.metric, "CHARTMETRIC_PILOT_METRIC_INVALID", 64);
+    if (paramsValue.trackId != null) params.trackId = text(paramsValue.trackId, "CHARTMETRIC_PILOT_TRACK_ID_INVALID", 64);
+    let offlineEndpoint: ChartmetricPilotEndpointProfile["offlineEndpoint"];
+    if (!requiresBrokerOperation) {
+        const offlineValue = object(value.offlineEndpoint, "CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_REQUIRED");
+        const path = text(offlineValue.path, "CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_PATH_REQUIRED", 2048);
+      if (!/^\/api\/[A-Za-z0-9_./{}?-]+$/.test(path)) fail("CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_PATH_INVALID", "Offline path must be a bounded /api path.");
+      offlineEndpoint = {
+        path,
+          endpointEvidenceRef: text(offlineValue.endpointEvidenceRef, "CHARTMETRIC_PILOT_ENDPOINT_EVIDENCE_REQUIRED", 1024),
+      };
+    }
+    const selectionValue = value.selection == null ? undefined : object(value.selection, "CHARTMETRIC_PILOT_SELECTION_INVALID");
+    let selection: ChartmetricPilotEndpointProfile["selection"];
+    if (selectionValue) {
+      if (family !== "TRACK_DETAIL") fail("CHARTMETRIC_PILOT_SELECTION_FAMILY_INVALID", "Only TRACK_DETAIL endpoints may declare selected-track bounds.", 403);
+      const maxItems = integer(selectionValue.maxItems, "CHARTMETRIC_PILOT_SELECTED_TRACK_BOUND_INVALID", 1, 12);
+      const itemIds = selectionValue.itemIds == null ? undefined : Array.isArray(selectionValue.itemIds)
+        ? selectionValue.itemIds.map((item) => text(item, "CHARTMETRIC_PILOT_SELECTED_TRACK_ID_INVALID", 64))
+        : fail("CHARTMETRIC_PILOT_SELECTED_TRACK_IDS_INVALID", "itemIds must be an array.");
+      if (itemIds && new Set(itemIds).size !== itemIds.length) fail("CHARTMETRIC_PILOT_SELECTED_TRACK_IDS_DUPLICATE", "Selected track IDs must be unique.");
+      if (itemIds && itemIds.length > maxItems) fail("CHARTMETRIC_PILOT_SELECTED_TRACK_IDS_EXCEED_BOUND", "Selected track IDs exceed maxItems.", 403);
+      selection = { kind: "SELECTED_TRACKS", maxItems, ...(itemIds ? { itemIds } : {}) };
+    }
+    if (family === "TRACK_DETAIL" && !selection) fail("CHARTMETRIC_PILOT_SELECTED_TRACK_BOUND_REQUIRED", "TRACK_DETAIL requires maxItems <= 12.", 422);
     return {
       endpointId: text(value.endpointId, "CHARTMETRIC_PILOT_ENDPOINT_ID_INVALID", 128),
+      family: family as ChartmetricPilotEndpointFamily,
       operation: operation as ChartmetricPilotEndpointProfile["operation"],
+      offlineEndpoint,
       params,
       windows: validateWindows(value.windows, String(value.endpointId ?? "endpoint")),
       pagination: validatePagination(value.pagination, String(value.endpointId ?? "endpoint")),
+      selection,
       tariff: {
         tariffId: text(tariffValue.tariffId, "CHARTMETRIC_PILOT_TARIFF_ID_INVALID", 128),
         tier: tier as ChartmetricPilotTariffTier,
@@ -360,6 +459,7 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
         costPerCreditMicroUsd: integer(tariffValue.costPerCreditMicroUsd, "CHARTMETRIC_PILOT_COST_INVALID", 0, 1_000_000),
         entitlementEvidenceRef: text(tariffValue.entitlementEvidenceRef, "CHARTMETRIC_PILOT_ENTITLEMENT_EVIDENCE_REQUIRED", 1024),
         tariffEvidenceRef: text(tariffValue.tariffEvidenceRef, "CHARTMETRIC_PILOT_TARIFF_EVIDENCE_REQUIRED", 1024),
+        rateBasis: rateBasis as ChartmetricPilotTariffBasis,
         premiumEntitlementConfirmed,
         confirmedAt: iso(tariffValue.confirmedAt, "CHARTMETRIC_PILOT_TARIFF_DATE_INVALID"),
       },
@@ -370,6 +470,20 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
 }
 
 function assertEndpointShape(endpoint: ChartmetricPilotEndpointProfile, subject: ChartmetricPilotSubject, createdAt: string) {
+  if (!endpoint.operation) {
+    return {
+      endpoint: {
+        path: endpoint.offlineEndpoint!.path.replace("{artistId}", subject.chartmetricArtistId).replace("{trackId}", endpoint.params.trackId ?? ""),
+        queryParams: {
+          ...(endpoint.params.platform ? { platform: endpoint.params.platform } : {}),
+          ...(endpoint.params.status ? { status: endpoint.params.status } : {}),
+          ...(endpoint.params.metric ? { field: endpoint.params.metric } : {}),
+        },
+      },
+      execution: "OFFLINE_CONTRACT_ONLY" as const,
+      evidenceRef: endpoint.offlineEndpoint!.endpointEvidenceRef,
+    };
+  }
   const validated = validateChartmetricBrokerRequest({
     contractVersion: CHARTMETRIC_BROKER_CONTRACTS.REQUEST,
     requestId: deterministicUuid(`shape:${subject.subjectId}:${endpoint.endpointId}:request`),
@@ -386,7 +500,11 @@ function assertEndpointShape(endpoint: ChartmetricPilotEndpointProfile, subject:
     requestedBy: { actorType: "PRODUCT", actorId: subject.subjectId },
     createdAt,
   });
-  return validated;
+  return {
+    ...validated,
+    execution: "BROKER_SHAPE_QUALIFIED" as const,
+    evidenceRef: endpoint.tariff.tariffEvidenceRef,
+  };
 }
 
 export function planChartmetricCostPilot(input: unknown, options: { now?: () => number } = {}): ChartmetricPilotResult {
@@ -449,22 +567,40 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
     });
     for (const endpoint of endpoints) {
       const validated = assertEndpointShape(endpoint, subject, createdAt);
+      const selectedItems = endpoint.selection
+        ? Array.from({ length: endpoint.selection.maxItems }, (_, index) =>
+          endpoint.selection!.itemIds?.[index] ?? `deferred-selected-track-slot:${String(index + 1).padStart(2, "0")}`)
+        : [null];
+      for (const selectedItem of selectedItems) {
       for (const window of endpoint.windows) {
         for (let page = 0; page < endpoint.pagination.maxPages; page += 1) {
           plannedPages += 1;
           plannedBySubject.set(subject.subjectId, (plannedBySubject.get(subject.subjectId) ?? 0) + 1);
           const queryParams: Record<string, string | readonly string[]> = {
             ...validated.endpoint.queryParams,
+            ...(selectedItem ? { selectedTrackRef: selectedItem } : {}),
             windowStartInclusive: window.startInclusive,
             windowEndExclusive: window.endExclusive,
             limit: String(endpoint.pagination.limit),
           };
+          const endpointPath = selectedItem
+            ? validated.endpoint.path.replace("{trackId}", selectedItem)
+            : validated.endpoint.path;
           const continuation = endpoint.pagination.mode === "OFFSET"
             ? { offset: page * endpoint.pagination.limit }
             : { cursor: page === 0 ? endpoint.pagination.initialCursor : null, cursorFieldPath: endpoint.pagination.cursorFieldPath, runtimeContinuation: page > 0 };
           if (endpoint.pagination.mode === "OFFSET") queryParams.offset = String(page * endpoint.pagination.limit);
           else queryParams.cursorSlot = String(page);
-          const cacheKeySha256 = computeChartmetricCacheKey(scope, endpoint.operation, validated.endpoint.path, queryParams);
+          const cacheKeySha256 = endpoint.operation
+            ? computeChartmetricCacheKey(scope, endpoint.operation, endpointPath, queryParams)
+            : createHash("sha256").update(stableJson({
+              version: 1,
+              isolationScope: scope,
+              endpointFamily: endpoint.family,
+              path: endpointPath,
+              queryParams,
+              offlineOnly: true,
+            })).digest("hex");
           const seed = `${pilotId}:${subject.subjectId}:${endpoint.endpointId}:${window.windowId}:${page}:${cacheKeySha256}`;
           const costMicroUsd = endpoint.tariff.creditsPerRequest * endpoint.tariff.costPerCreditMicroUsd;
           const existing = reused.get(cacheKeySha256);
@@ -499,8 +635,12 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
             endpointId: endpoint.endpointId,
             windowId: window.windowId,
             window: { ...window },
-            operation: endpoint.operation,
-            endpointPath: validated.endpoint.path,
+            operation: endpoint.operation ?? null,
+            endpointFamily: endpoint.family,
+            endpointExecution: validated.execution,
+            endpointEvidenceRef: validated.evidenceRef,
+            selectedItemRef: selectedItem,
+            endpointPath,
             queryParams,
             pageIndex: page,
             continuation,
@@ -511,6 +651,11 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
               costMicroUsd,
               entitlementEvidenceRef: endpoint.tariff.entitlementEvidenceRef,
               tariffEvidenceRef: endpoint.tariff.tariffEvidenceRef,
+              rateBasis: endpoint.tariff.rateBasis,
+              entitlementStatus: endpoint.tariff.premiumEntitlementConfirmed || endpoint.tariff.rateBasis === "PROVIDER_CONFIRMED"
+                ? "CONFIRMED"
+                : "UNVERIFIED",
+              conditional: endpoint.tariff.rateBasis === "PUBLISHED_GUIDE" || !endpoint.tariff.premiumEntitlementConfirmed,
             },
             profile: {
               profileId: profile.profileId,
@@ -530,6 +675,7 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
           reused.set(cacheKeySha256, item);
           pages.push(item);
         }
+      }
       }
     }
   }
@@ -555,6 +701,13 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
       uniqueRequests: items.length,
       credits: items.reduce((sum, item) => sum + item.tariff.credits, 0),
       costMicroUsd: items.reduce((sum, item) => sum + item.tariff.costMicroUsd, 0),
+      recipientEntitlementStatus: subject.recipient.entitlementStatus,
+      liveQualified: false as const,
+      holdReasons: [
+        ...(subject.recipient.entitlementStatus === "CONFIRMED" ? [] : ["RECIPIENT_ENTITLEMENT_UNVERIFIED"]),
+        "DORMANT_LOCAL_EVIDENCE_ONLY",
+        "LIVE_PROVIDER_EXECUTION_NOT_ADOPTED",
+      ],
     };
   });
   const byProduct = [...new Set(pages.map((page) => page.originatingProduct))].map((originatingProduct) => {

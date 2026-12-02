@@ -36,6 +36,7 @@ function pilotRequest() {
           tenantId: "acp-andy-cortes-private",
           recipientId: "recipient:andy-management",
           entitlementStatus: "CONFIRMED",
+          confirmationBasis: "AUTHORISED_RECIPIENT",
           entitlementEvidenceRef: "entitlement:acp:andy-management:artistos-private",
         },
         persistenceTarget: "ACP_PRIVATE_ARTIST",
@@ -52,6 +53,7 @@ function pilotRequest() {
           tenantId: "acp-benchmark-the-reytons",
           recipientId: "recipient:artist-management-benchmark",
           entitlementStatus: "CONFIRMED",
+          confirmationBasis: "AUTHORISED_RECIPIENT",
           entitlementEvidenceRef: "entitlement:acp:benchmark:artist-management",
         },
         persistenceTarget: "DETACHED_BENCHMARK_ONLY",
@@ -60,6 +62,7 @@ function pilotRequest() {
     endpoints: [
       {
         endpointId: "spotify-listeners-history",
+        family: "ARTIST_FAN_HISTORY",
         operation: "ARTIST_FAN_STAT",
         params: { source: "spotify", field: "listeners" },
         windows: [
@@ -74,12 +77,14 @@ function pilotRequest() {
           costPerCreditMicroUsd: 10_000,
           entitlementEvidenceRef: "entitlement:provider:standard-fan-stat",
           tariffEvidenceRef: "tariff:chartmetric:api-usage:2026-12-02",
+          rateBasis: "PROVIDER_CONFIRMED",
           premiumEntitlementConfirmed: false,
           confirmedAt: "2026-12-02T18:00:00.000Z",
         },
       },
       {
         endpointId: "audience-summary",
+        family: "ARTIST_CM_STATS",
         operation: "ARTIST_CM_STATS",
         params: {},
         windows: [
@@ -93,6 +98,7 @@ function pilotRequest() {
           costPerCreditMicroUsd: 10_000,
           entitlementEvidenceRef: "entitlement:provider:standard-cm-stats",
           tariffEvidenceRef: "tariff:chartmetric:api-usage:2026-12-02",
+          rateBasis: "PUBLISHED_GUIDE",
           premiumEntitlementConfirmed: false,
           confirmedAt: "2026-12-02T18:00:00.000Z",
         },
@@ -156,6 +162,7 @@ test("rejects overlapping windows, premium without entitlement, cross-role conte
 
   const premium = pilotRequest();
   premium.endpoints[0]!.tariff.tier = "PREMIUM";
+  premium.endpoints[0]!.tariff.rateBasis = "PROVIDER_CONFIRMED";
   assert.throws(
     () => planChartmetricCostPilot(premium),
     (error: unknown) => error instanceof ChartmetricBrokerContractError && error.code === "CHARTMETRIC_PILOT_PREMIUM_ENTITLEMENT_REQUIRED",
@@ -174,6 +181,79 @@ test("rejects overlapping windows, premium without entitlement, cross-role conte
     () => planChartmetricCostPilot(overCap),
     (error: unknown) => error instanceof ChartmetricBrokerContractError && error.code === "CHARTMETRIC_PILOT_COST_CAP_EXCEEDED",
   );
+});
+
+test("qualifies unsupported live endpoint families as explicit offline-only plan items", () => {
+  const request = pilotRequest();
+  request.endpoints.push({
+    endpointId: "catalogue-tracks",
+    family: "ARTIST_CATALOGUE_TRACKS",
+    offlineEndpoint: {
+      path: "/api/artist/{artistId}/tracks",
+      endpointEvidenceRef: "ACP-224:published-catalogue-endpoint-guide",
+    },
+    params: {},
+    windows: [
+      { windowId: "catalogue-current", startInclusive: "2025-12-03T00:00:00.000Z", endExclusive: "2026-12-03T00:00:00.000Z" },
+    ],
+    pagination: { mode: "CURSOR", limit: 200, maxPages: 2, initialCursor: null, cursorFieldPath: "nextCursor" },
+    tariff: {
+      tariffId: "catalogue-standard-published",
+      tier: "STANDARD",
+      creditsPerRequest: 1,
+      costPerCreditMicroUsd: 10_000,
+      entitlementEvidenceRef: "UNVERIFIED:provider-entitlement",
+      tariffEvidenceRef: "PUBLISHED_GUIDE:standard-rate",
+      rateBasis: "PUBLISHED_GUIDE",
+      premiumEntitlementConfirmed: false,
+      confirmedAt: "2026-12-02T18:00:00.000Z",
+    },
+  } as never);
+  const result = planChartmetricCostPilot(request, { now: () => NOW_MS });
+  const offline = result.pages.filter((page) => page.endpointFamily === "ARTIST_CATALOGUE_TRACKS");
+  assert.equal(offline.length, 4);
+  assert.equal(offline.every((page) => page.endpointExecution === "OFFLINE_CONTRACT_ONLY"), true);
+  assert.equal(offline.every((page) => page.operation === null), true);
+  assert.equal(offline.every((page) => page.endpointPath.endsWith("/tracks")), true);
+  assert.equal(offline.every((page) => page.tariff.conditional), true);
+});
+
+test("caps selected-track detail at 12 items for each of two base metrics", () => {
+  const request = pilotRequest();
+  request.accounting.maxCredits = 100;
+  request.accounting.maxCostMicroUsd = 1_000_000;
+  for (const metric of ["spotify_streams", "shazam_discovery"]) {
+    request.endpoints.push({
+      endpointId: `track-detail-${metric}`,
+      family: "TRACK_DETAIL",
+      offlineEndpoint: {
+        path: `/api/track/{trackId}/${metric}`,
+        endpointEvidenceRef: `ACP-224:published-track-detail:${metric}`,
+      },
+      params: { metric },
+      selection: { kind: "SELECTED_TRACKS", maxItems: 12 },
+      windows: [
+        { windowId: "track-detail-365d", startInclusive: "2025-12-03T00:00:00.000Z", endExclusive: "2026-12-03T00:00:00.000Z" },
+      ],
+      pagination: { mode: "OFFSET", limit: 1, maxPages: 1 },
+      tariff: {
+        tariffId: `track-detail-${metric}-standard-published`,
+        tier: "STANDARD",
+        creditsPerRequest: 1,
+        costPerCreditMicroUsd: 10_000,
+        entitlementEvidenceRef: "UNVERIFIED:provider-entitlement",
+        tariffEvidenceRef: "PUBLISHED_GUIDE:standard-rate",
+        rateBasis: "PUBLISHED_GUIDE",
+        premiumEntitlementConfirmed: false,
+        confirmedAt: "2026-12-02T18:00:00.000Z",
+      },
+    } as never);
+  }
+  const result = planChartmetricCostPilot(request, { now: () => NOW_MS });
+  const detail = result.pages.filter((page) => page.endpointFamily === "TRACK_DETAIL");
+  assert.equal(detail.length, 48);
+  assert.equal(new Set(detail.map((page) => `${page.subjectId}:${page.selectedItemRef}`)).size, 24);
+  assert.equal(detail.every((page) => page.operation === null && page.endpointExecution === "OFFLINE_CONTRACT_ONLY"), true);
 });
 
 test("coalesces identical scoped requests without claiming cross-subject reuse", () => {
