@@ -29,8 +29,19 @@ export const CHARTMETRIC_PILOT_ENDPOINT_FAMILIES = [
   "TRACK_DETAIL",
 ] as const;
 export type ChartmetricPilotEndpointFamily = (typeof CHARTMETRIC_PILOT_ENDPOINT_FAMILIES)[number];
-export type ChartmetricPilotTariffBasis = "PUBLISHED_GUIDE" | "PROVIDER_CONFIRMED";
+export type ChartmetricPilotTariffBasis = "PUBLISHED_GUIDE" | "PROVIDER_CONFIRMED" | "OWNER_COMBINED_CAP";
 export type ChartmetricPilotEntitlementStatus = "CONFIRMED" | "UNVERIFIED";
+const BROKER_BACKED_PILOT_FAMILIES = new Set<ChartmetricPilotEndpointFamily>([
+  "ARTIST_CM_STATS",
+  "ARTIST_FAN_HISTORY",
+  "ARTIST_CATALOGUE_TRACKS",
+  "ARTIST_CATALOGUE_ALBUMS",
+  "ARTIST_TOP_TRACKS",
+  "ARTIST_PLAYLISTS",
+  "ARTIST_AUDIENCE",
+  "ARTIST_CHARTS",
+  "ARTIST_SIMILAR",
+]);
 const DATE_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const TENANT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -69,6 +80,12 @@ export interface ChartmetricPilotEndpointProfile {
     playlistKind?: string;
     trackId?: string;
     sortColumn?: string;
+    chartType?: string;
+    audience?: "low" | "medium" | "high";
+    mood?: "low" | "medium" | "high";
+    genre?: "low" | "medium" | "high";
+    musicality?: "low" | "medium" | "high";
+    geoOnly?: boolean;
   };
   windows: ChartmetricPilotWindow[];
   pagination: ChartmetricPilotPagination;
@@ -105,6 +122,10 @@ export interface ChartmetricPilotSubject {
     confirmationBasis: "AUTHORISED_RECIPIENT" | "PUBLIC_DOCUMENTATION" | "NONE";
     entitlementEvidenceRef: string;
   };
+  reuseExisting?: Array<{
+    endpointId: string;
+    evidenceRef: string;
+  }>;
   persistenceTarget: "ACP_PRIVATE_ARTIST" | "DETACHED_BENCHMARK_ONLY";
 }
 
@@ -165,6 +186,7 @@ export interface ChartmetricPilotPlannedPage {
   selectedItemRef: string | null;
   endpointPath: string;
   queryParams: Record<string, string | readonly string[]>;
+  brokerParams: Record<string, unknown> | null;
   pageIndex: number;
   continuation: { offset: number } | { cursor: string | null; cursorFieldPath: string; runtimeContinuation: boolean };
   tariff: {
@@ -359,6 +381,16 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
     if (recipientEntitlementStatus === "CONFIRMED" && confirmationBasis !== "AUTHORISED_RECIPIENT") {
       fail("CHARTMETRIC_PILOT_RECIPIENT_CONFIRMATION_INVALID", "Recipient entitlement cannot be CONFIRMED from public documentation.", 403);
     }
+    const reuseExisting = value.reuseExisting == null ? [] : (() => {
+      if (!Array.isArray(value.reuseExisting)) fail("CHARTMETRIC_PILOT_REUSE_INVALID", "reuseExisting must be an array.");
+      return value.reuseExisting.map((item) => {
+        const reuse = object(item, "CHARTMETRIC_PILOT_REUSE_ITEM_INVALID");
+        return {
+          endpointId: text(reuse.endpointId, "CHARTMETRIC_PILOT_REUSE_ENDPOINT_INVALID", 128),
+          evidenceRef: text(reuse.evidenceRef, "CHARTMETRIC_PILOT_REUSE_EVIDENCE_REQUIRED", 1024),
+        };
+      });
+    })();
     return {
       subjectId: text(value.subjectId, "CHARTMETRIC_PILOT_SUBJECT_ID_INVALID", 128),
       role: role as ChartmetricPilotSubjectRole,
@@ -375,6 +407,7 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
         entitlementEvidenceRef: text(tenantValue.entitlementEvidenceRef, "CHARTMETRIC_PILOT_RECIPIENT_ENTITLEMENT_REQUIRED", 1024),
       },
       persistenceTarget: persistenceTarget as ChartmetricPilotSubject["persistenceTarget"],
+      ...(reuseExisting.length ? { reuseExisting } : {}),
     };
   });
   if (subjects.filter((subject) => subject.role === "PRIVATE_ARTIST").length !== 1
@@ -400,10 +433,14 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
       fail("CHARTMETRIC_PILOT_ENDPOINT_FAMILY_UNSUPPORTED", `${family} is not part of the offline pilot allowlist.`, 403);
     }
     const operation = value.operation == null ? undefined : text(value.operation, "CHARTMETRIC_PILOT_OPERATION_INVALID", 64);
-    if (operation != null && operation !== "ARTIST_CM_STATS" && operation !== "ARTIST_FAN_STAT") {
+    if (operation != null && ![
+      "ARTIST_CM_STATS", "ARTIST_FAN_STAT", "ARTIST_CATALOGUE_TRACKS", "ARTIST_CATALOGUE_ALBUMS",
+      "ARTIST_TOP_TRACKS", "ARTIST_PLAYLISTS", "ARTIST_AUDIENCE", "ARTIST_CHARTS",
+      "ARTIST_SIMILAR", "TRACK_DETAIL",
+    ].includes(operation)) {
       fail("CHARTMETRIC_PILOT_OPERATION_UNSUPPORTED", `${operation} is not executable in the dormant broker shape.`, 403);
     }
-    const requiresBrokerOperation = family === "ARTIST_CM_STATS" || family === "ARTIST_FAN_HISTORY";
+    const requiresBrokerOperation = BROKER_BACKED_PILOT_FAMILIES.has(family as ChartmetricPilotEndpointFamily);
     if (requiresBrokerOperation && !operation) fail("CHARTMETRIC_PILOT_OPERATION_REQUIRED", `${family} requires the corresponding broker operation.`, 422);
     if (family === "ARTIST_CM_STATS" && operation !== "ARTIST_CM_STATS") fail("CHARTMETRIC_PILOT_OPERATION_FAMILY_MISMATCH", "ARTIST_CM_STATS family requires ARTIST_CM_STATS operation.");
     if (family === "ARTIST_FAN_HISTORY" && operation !== "ARTIST_FAN_STAT") fail("CHARTMETRIC_PILOT_OPERATION_FAMILY_MISMATCH", "ARTIST_FAN_HISTORY family requires ARTIST_FAN_STAT operation.");
@@ -412,7 +449,7 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
     if (tier !== "STANDARD" && tier !== "PREMIUM") fail("CHARTMETRIC_PILOT_TARIFF_TIER_INVALID", "Tariff tier must be STANDARD or PREMIUM.");
     const premiumEntitlementConfirmed = tariffValue.premiumEntitlementConfirmed === true;
     const rateBasis = text(tariffValue.rateBasis, "CHARTMETRIC_PILOT_TARIFF_BASIS_REQUIRED", 32);
-    if (rateBasis !== "PUBLISHED_GUIDE" && rateBasis !== "PROVIDER_CONFIRMED") {
+    if (rateBasis !== "PUBLISHED_GUIDE" && rateBasis !== "PROVIDER_CONFIRMED" && rateBasis !== "OWNER_COMBINED_CAP") {
       fail("CHARTMETRIC_PILOT_TARIFF_BASIS_INVALID", "Tariff basis must be PUBLISHED_GUIDE or PROVIDER_CONFIRMED.");
     }
     if (rateBasis === "PROVIDER_CONFIRMED" && tier === "PREMIUM" && !premiumEntitlementConfirmed) {
@@ -429,6 +466,17 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
     if (paramsValue.playlistKind != null) params.playlistKind = text(paramsValue.playlistKind, "CHARTMETRIC_PILOT_PLAYLIST_KIND_INVALID", 64);
     if (paramsValue.trackId != null) params.trackId = text(paramsValue.trackId, "CHARTMETRIC_PILOT_TRACK_ID_INVALID", 64);
     if (paramsValue.sortColumn != null) params.sortColumn = text(paramsValue.sortColumn, "CHARTMETRIC_PILOT_SORT_COLUMN_INVALID", 64);
+    if (paramsValue.chartType != null) params.chartType = text(paramsValue.chartType, "CHARTMETRIC_PILOT_CHART_TYPE_INVALID", 64);
+    for (const key of ["audience", "mood", "genre", "musicality"] as const) {
+      if (paramsValue[key] == null) continue;
+      const value = text(paramsValue[key], "CHARTMETRIC_PILOT_SIMILARITY_WEIGHT_INVALID", 16);
+      if (!["low", "medium", "high"].includes(value)) fail("CHARTMETRIC_PILOT_SIMILARITY_WEIGHT_INVALID", `${key} must be low, medium or high.`);
+      params[key] = value as "low" | "medium" | "high";
+    }
+    if (paramsValue.geoOnly != null) {
+      if (typeof paramsValue.geoOnly !== "boolean") fail("CHARTMETRIC_PILOT_GEO_ONLY_INVALID", "geoOnly must be boolean.");
+      params.geoOnly = paramsValue.geoOnly;
+    }
     let offlineEndpoint: ChartmetricPilotEndpointProfile["offlineEndpoint"];
     if (!requiresBrokerOperation) {
         const offlineValue = object(value.offlineEndpoint, "CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_REQUIRED");
@@ -513,7 +561,11 @@ function assertEndpointShape(endpoint: ChartmetricPilotEndpointProfile, subject:
     operation: endpoint.operation,
     params: { chartmetricArtistId: subject.chartmetricArtistId, ...endpoint.params },
     cachePolicy: { maxAgeHours: 168, allowCachedReadWhenLiveDisabled: true },
-    gates: { discoveryTariffApproved: false, statPathConfirmed: endpoint.operation === "ARTIST_FAN_STAT" },
+    gates: {
+      discoveryTariffApproved: false,
+      statPathConfirmed: endpoint.operation === "ARTIST_FAN_STAT",
+      premiumEntitlementConfirmed: true,
+    },
     requestedBy: { actorType: "PRODUCT", actorId: subject.subjectId },
     createdAt,
   });
@@ -553,7 +605,7 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
         ? undefined
         : (() => {
           const basis = text(tokenValue.rateBasis, "CHARTMETRIC_PILOT_TOKEN_TARIFF_BASIS_INVALID", 32);
-          if (basis !== "PUBLISHED_GUIDE" && basis !== "PROVIDER_CONFIRMED") fail("CHARTMETRIC_PILOT_TOKEN_TARIFF_BASIS_INVALID", "Token tariff basis must be PUBLISHED_GUIDE or PROVIDER_CONFIRMED.");
+          if (basis !== "PUBLISHED_GUIDE" && basis !== "PROVIDER_CONFIRMED" && basis !== "OWNER_COMBINED_CAP") fail("CHARTMETRIC_PILOT_TOKEN_TARIFF_BASIS_INVALID", "Token tariff basis must be PUBLISHED_GUIDE, PROVIDER_CONFIRMED or OWNER_COMBINED_CAP.");
           return basis as ChartmetricPilotTariffBasis;
         })(),
       maxExchanges: integer(tokenValue.maxExchanges, "CHARTMETRIC_PILOT_TOKEN_BOUND_INVALID", 0, MAX_PILOT_SUBJECTS),
@@ -590,6 +642,10 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
       tenantId: subject.recipient.tenantId,
     });
     for (const endpoint of endpoints) {
+      if (subject.reuseExisting?.some((reuse) => reuse.endpointId === endpoint.endpointId)) {
+        creditsAvoidedByReuse += endpoint.tariff.creditsPerRequest * endpoint.windows.length * endpoint.pagination.maxPages;
+        continue;
+      }
       const validated = assertEndpointShape(endpoint, subject, createdAt);
       const selectedItems = endpoint.selection
         ? Array.from({ length: endpoint.selection.maxItems }, (_, index) =>
@@ -669,6 +725,19 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
             selectedItemRef: selectedItem,
             endpointPath,
             queryParams,
+            brokerParams: endpoint.operation ? {
+              chartmetricArtistId: subject.chartmetricArtistId,
+              ...endpoint.params,
+              limit: endpoint.pagination.limit,
+              offset: endpoint.pagination.mode === "OFFSET" ? page * endpoint.pagination.limit : undefined,
+              ...(endpoint.operation === "ARTIST_FAN_STAT"
+                || ["ARTIST_PLAYLISTS", "ARTIST_CHARTS"].includes(endpoint.operation)
+                ? {
+                  since: window.startInclusive.slice(0, 10),
+                  until: new Date(Date.parse(window.endExclusive) - 86_400_000).toISOString().slice(0, 10),
+                }
+                : {}),
+            } : null,
             pageIndex: page,
             continuation,
             tariff: {
@@ -679,10 +748,13 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
               entitlementEvidenceRef: endpoint.tariff.entitlementEvidenceRef,
               tariffEvidenceRef: endpoint.tariff.tariffEvidenceRef,
               rateBasis: endpoint.tariff.rateBasis,
-              entitlementStatus: endpoint.tariff.premiumEntitlementConfirmed || endpoint.tariff.rateBasis === "PROVIDER_CONFIRMED"
+              entitlementStatus: endpoint.tariff.tier === "PREMIUM"
+                ? endpoint.tariff.premiumEntitlementConfirmed ? "CONFIRMED" : "UNVERIFIED"
+                : endpoint.tariff.rateBasis === "PROVIDER_CONFIRMED"
                 ? "CONFIRMED"
                 : "UNVERIFIED",
-              conditional: endpoint.tariff.rateBasis === "PUBLISHED_GUIDE" || !endpoint.tariff.premiumEntitlementConfirmed,
+              conditional: endpoint.tariff.rateBasis === "PUBLISHED_GUIDE"
+                || endpoint.tariff.tier === "PREMIUM" && !endpoint.tariff.premiumEntitlementConfirmed,
             },
             profile: {
               profileId: profile.profileId,

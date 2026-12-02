@@ -8,6 +8,13 @@ import {
   buildNexusEnvelope,
 } from "../src/nexus/transport.ts";
 import {
+  defaultOneOffAllowance,
+  FileChartmetricPilotStore,
+} from "../src/nexus/chartmetric/file-store.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   executeChartmetricCostPilotProbes,
   handleChartmetricPilotOperatorRequest,
   qualifyChartmetricCostPilotExecution,
@@ -43,6 +50,7 @@ function plan(overrides: Partial<ChartmetricPilotResult> = {}): ChartmetricPilot
     selectedItemRef: null,
     endpointPath: "/api/artist/5712820/cmStats",
     queryParams: {},
+    brokerParams: { chartmetricArtistId: "5712820", limit: 1, offset: 0 },
     pageIndex: 0,
     continuation: { offset: 0 },
     tariff: {
@@ -148,7 +156,7 @@ const recipientBindings = JSON.stringify({
 test("qualifies the one-page canary without claiming live execution", () => {
   const qualified = qualifyChartmetricCostPilotExecution(plan(), attestations);
   assert.equal(qualified.pages.length, 1);
-  assert.equal(qualified.combinedCredits, 1);
+  assert.equal(qualified.combinedCredits, 2);
   assert.deepEqual(qualified.held, []);
 });
 
@@ -163,6 +171,36 @@ test("stays pre-network when pilot execution is false or runtime switch is disab
   assert.equal(result.reasonCode, "PILOT_LIVE_SWITCH_DISABLED");
   assert.equal(result.networkCalls, 0);
   assert.equal(result.creditsCharged, 0);
+});
+
+test("durably charges an unknown auth failure once and stops before replay", async () => {
+  const store = new InMemoryChartmetricBrokerStore({ enabled: true, maxCredits: 220 });
+  const fetcher: typeof fetch = async (input) => String(input).endsWith("/api/token")
+    ? new Response(JSON.stringify({ error: "temporary" }), { status: 500 })
+    : new Response(JSON.stringify({}), { status: 500 });
+  const result = await executeChartmetricCostPilotProbes(plan(), {
+    attestations,
+    execute: true,
+    options: {
+      store,
+      env: {
+        AIRE_CHARTMETRIC_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED: "true",
+        AIRE_CHARTMETRIC_PILOT_RECIPIENTS: recipientBindings,
+        CHARTMETRIC_REFRESH_TOKEN: "test",
+      },
+      fetcher,
+      now: () => NOW_MS,
+    },
+  });
+  assert.equal(result.status, "STOPPED");
+  assert.equal(result.creditsCharged, 1);
+  assert.equal(result.creditsConservativelyAccounted, 1);
+  assert.equal(result.remainingApprovedCredits, 219);
+  const authRows = store.getLedgerSnapshot().filter((row) => row.idempotencyKey.endsWith(":auth:v1"));
+  assert.equal(authRows.length, 1);
+  assert.equal(authRows[0]?.state, "FAILED");
+  assert.equal(authRows[0]?.creditsCharged, 1);
 });
 
 test("denies before network when deployed runtime credential evidence is absent", async () => {
@@ -216,9 +254,11 @@ test("enforces the 220 combined approved cap and rejects replay results without 
     },
   });
   assert.equal(result.status, "COMPLETED");
-  assert.equal(result.networkCalls, 1);
+  assert.equal(result.networkCalls, 2);
   assert.equal(result.creditsCharged, 1);
   assert.equal(result.remainingApprovedCredits, 219);
+  assert.equal(store.getLedgerSnapshot().filter((row) => row.state === "CONSUMED").length, 2);
+  assert.equal(store.getLedgerSnapshot().filter((row) => row.creditsCharged > 0).length, 1);
 });
 
 test("denies a signed canary when runtime recipient aliases do not bind the planned private context", async () => {
@@ -271,4 +311,58 @@ test("signed operator route remains zero-network when the separate pilot switch 
   assert.equal(body.status, "QUALIFIED_DORMANT");
   assert.equal(body.networkCalls, 0);
   assert.equal(body.creditsCharged, 0);
+});
+
+test("local one-off file store atomically reserves, settles and survives reopen within 220", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aire-chartmetric-oneoff-"));
+  try {
+    const store = new FileChartmetricPilotStore(dir, defaultOneOffAllowance(NOW_ISO));
+    const release = store.acquireLease({ operatorId: "local-test", nowIso: NOW_ISO, expiresAt: "2026-12-02T22:00:00.000Z" });
+    const reserved = await store.reserve({
+      idempotencyKey: "local-auth-v1",
+      cacheKeySha256: "b".repeat(64),
+      isolationScope: "PRIVATE_TENANT:ai_revenue_engine:pilot",
+      originatingProduct: "ai_revenue_engine",
+      tenantScopeId: "pilot",
+      intendedUse: "INTERNAL_RESEARCH_ANALYSIS",
+      operation: "PILOT_AUTH_TOKEN_EXCHANGE",
+      creditsRequested: 1,
+      maxAgeHours: 1,
+      allowReserveLive: true,
+      nowIso: NOW_ISO,
+    });
+    assert.equal(reserved.state, "RESERVED");
+    if (reserved.state !== "RESERVED") return;
+    await store.settle({
+      reservationId: reserved.reservationId,
+      outcome: "CONSUMED",
+      creditsCharged: 1,
+      costMicroUsd: 10_000,
+      errorCode: null,
+      nowIso: NOW_ISO,
+    });
+    release();
+    const reopened = new FileChartmetricPilotStore(dir, defaultOneOffAllowance(NOW_ISO));
+    const release2 = reopened.acquireLease({ operatorId: "local-test", nowIso: NOW_ISO, expiresAt: "2026-12-02T22:00:00.000Z" });
+    const status = await reopened.readStatus(NOW_ISO);
+    assert.equal(status.allowance.creditsConsumed, 1);
+    assert.equal(status.allowance.creditsRemaining, 219);
+    const replay = await reopened.reserve({
+      idempotencyKey: "local-auth-v1",
+      cacheKeySha256: "b".repeat(64),
+      isolationScope: "PRIVATE_TENANT:ai_revenue_engine:pilot",
+      originatingProduct: "ai_revenue_engine",
+      tenantScopeId: "pilot",
+      intendedUse: "INTERNAL_RESEARCH_ANALYSIS",
+      operation: "PILOT_AUTH_TOKEN_EXCHANGE",
+      creditsRequested: 1,
+      maxAgeHours: 1,
+      allowReserveLive: true,
+      nowIso: NOW_ISO,
+    });
+    assert.equal(replay.state, "REPLAYED");
+    release2();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

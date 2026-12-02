@@ -109,3 +109,22 @@ an idempotent replay stops the run; failures do not retry. Reserved, charged and
 conservatively-accounted credits, plus cache keys and HMAC-authenticated operator
 attribution, are retained in the receipt. The 220-credit approval is the one-off combined
 ceiling, not a reusable monthly allocation.
+
+### Local One-Off Operator Path
+
+When the permanent AIRE deployment is not yet available, the supported one-off operator
+path is `scripts/chartmetric-oneoff-local.mts`. It:
+
+- reads the named existing config file only into the process;
+- never prints or writes the refresh token;
+- writes its allowance, durable claims and private response cache to an explicitly supplied
+  AIRE-local state directory outside ACP;
+- acquires an exclusive lease with expiry/kill-file support;
+- reserves and settles auth and data claims in that same atomic 220-credit ledger;
+- reuses one access token for the run;
+- stops on any replay, failure, cap, recipient mismatch or missing evidence.
+
+The script is fail-closed by default. Provider execution requires an explicit `--execute`
+argument. Its receipt writes sanitized accounting only; raw provider payloads remain solely
+in the private local cache. This path does not create a second permanent broker, recurring
+schedule or ACP workspace writer.

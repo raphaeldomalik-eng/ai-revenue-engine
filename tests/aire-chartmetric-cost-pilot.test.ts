@@ -183,14 +183,14 @@ test("rejects overlapping windows, premium without entitlement, cross-role conte
   );
 });
 
-test("qualifies unsupported live endpoint families as explicit offline-only plan items", () => {
+test("qualifies radio as explicit offline-only until an exact published endpoint is adopted", () => {
   const request = pilotRequest();
   request.endpoints.push({
-    endpointId: "catalogue-tracks",
-    family: "ARTIST_CATALOGUE_TRACKS",
+    endpointId: "artist-radio",
+    family: "ARTIST_RADIO",
     offlineEndpoint: {
-      path: "/api/artist/{artistId}/tracks",
-      endpointEvidenceRef: "ACP-224:published-catalogue-endpoint-guide",
+      path: "/api/artist/{artistId}/radio/unknown",
+      endpointEvidenceRef: "ACP-224:radio-path-not-yet-adopted",
     },
     params: {},
     windows: [
@@ -210,11 +210,11 @@ test("qualifies unsupported live endpoint families as explicit offline-only plan
     },
   } as never);
   const result = planChartmetricCostPilot(request, { now: () => NOW_MS });
-  const offline = result.pages.filter((page) => page.endpointFamily === "ARTIST_CATALOGUE_TRACKS");
+  const offline = result.pages.filter((page) => page.endpointFamily === "ARTIST_RADIO");
   assert.equal(offline.length, 4);
   assert.equal(offline.every((page) => page.endpointExecution === "OFFLINE_CONTRACT_ONLY"), true);
   assert.equal(offline.every((page) => page.operation === null), true);
-  assert.equal(offline.every((page) => page.endpointPath.endsWith("/tracks")), true);
+  assert.equal(offline.every((page) => page.endpointPath.includes("/radio/")), true);
   assert.equal(offline.every((page) => page.tariff.conditional), true);
 });
 

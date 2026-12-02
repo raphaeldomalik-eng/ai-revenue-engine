@@ -14,7 +14,7 @@ import { CHARTMETRIC_PROVIDER_ID } from "./contracts.ts";
  */
 const CHARTMETRIC_API_BASE = "https://api.chartmetric.com";
 const ALLOW_LIST_PATH_RE =
-  /^\/api\/(genres|artist\/list\/filter|artist\/([0-9]{1,12}(\/cmStats|\/stat\/[a-z_]+)?|[a-z]+\/[A-Za-z0-9_-]{1,64}\/get-ids))$/;
+  /^\/api\/(genres|artist\/list\/filter|artist\/(?:[0-9]{1,12}(?:\/cmStats|\/stat\/[a-z_]+|\/tracks|\/albums|\/top-tracks\/[a-z]+|\/(?:spotify|applemusic|deezer|amazon|youtube|soundcloud)\/(?:current|past)\/playlists|\/(?:where-people-listen|instagram-audience-stats|tiktok-audience-stats|youtube-audience-stats)|\/similar-artists\/by-configurations|\/[a-z_]+\/charts)?|[a-z]+\/[A-Za-z0-9_-]{1,64}\/get-ids)|track\/[A-Za-z0-9_-]{1,32}\/[a-z]+\/stats\/(?:highest-playcounts|most-history))$/;
 
 export type ChartmetricRateLimitState = {
   limit: number | null;
@@ -35,6 +35,7 @@ export type ChartmetricTransportResponse =
       value: unknown;
       rateLimit: ChartmetricRateLimitState;
       httpCalls: number;
+      authHttpCalls: number;
     }
   | {
       ok: false;
@@ -45,6 +46,7 @@ export type ChartmetricTransportResponse =
       rateLimit: ChartmetricRateLimitState;
       /** Conservative flag: true if the paid data endpoint request was actually dispatched over HTTP. */
       paidEndpointDispatched: boolean;
+      authHttpCalls?: number;
     };
 
 export interface ChartmetricTransport {
@@ -76,6 +78,7 @@ export function createAireChartmetricTransport(
   let cachedToken: { value: string; expiresAt: number } | null = null;
   let rate: ChartmetricRateLimitState = { limit: null, remaining: null, resetAt: null };
   let blockedUntil = 0;
+  let authExchangeCalls = 0;
 
   const readRateHeaders = (headers: Headers) => {
     const resetRaw = parseHeaderNum(headers.get("x-ratelimit-reset"));
@@ -109,6 +112,7 @@ export function createAireChartmetricTransport(
       return { ok: true, token: cachedToken.value };
     }
     try {
+      authExchangeCalls += 1;
       const response = await doFetch(`${CHARTMETRIC_API_BASE}/api/token`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -202,7 +206,9 @@ export function createAireChartmetricTransport(
       };
     }
 
+    const authHttpCallsBefore = authExchangeCalls;
     const tokenResult = await resolveAccessToken();
+    const authHttpCalls = Math.max(0, authExchangeCalls - authHttpCallsBefore);
     if (!tokenResult.ok) {
       return {
         ok: false,
@@ -212,6 +218,7 @@ export function createAireChartmetricTransport(
         retryAfterMs: tokenResult.retryAfterMs,
         rateLimit: { ...rate },
         paidEndpointDispatched: false,
+        authHttpCalls,
       };
     }
 
@@ -247,6 +254,7 @@ export function createAireChartmetricTransport(
           retryAfterMs: computeThrottleMs(response.headers),
           rateLimit: { ...rate },
           paidEndpointDispatched: true,
+          authHttpCalls,
         };
       }
       if (response.status === 401) {
@@ -258,6 +266,7 @@ export function createAireChartmetricTransport(
           retryable: true,
           rateLimit: { ...rate },
           paidEndpointDispatched: true,
+          authHttpCalls,
         };
       }
       if (response.status === 403) {
@@ -268,6 +277,7 @@ export function createAireChartmetricTransport(
           retryable: false,
           rateLimit: { ...rate },
           paidEndpointDispatched: true,
+          authHttpCalls,
         };
       }
       if (response.status === 404) {
@@ -278,6 +288,7 @@ export function createAireChartmetricTransport(
           retryable: false,
           rateLimit: { ...rate },
           paidEndpointDispatched: true,
+          authHttpCalls,
         };
       }
       if (response.status >= 500) {
@@ -288,6 +299,7 @@ export function createAireChartmetricTransport(
           retryable: true,
           rateLimit: { ...rate },
           paidEndpointDispatched: true,
+          authHttpCalls,
         };
       }
       if (!response.ok) {
@@ -307,6 +319,7 @@ export function createAireChartmetricTransport(
         value,
         rateLimit: { ...rate },
         httpCalls: 1,
+        authHttpCalls,
       };
     } catch {
       return {
@@ -316,6 +329,7 @@ export function createAireChartmetricTransport(
         retryable: true,
         rateLimit: { ...rate },
         paidEndpointDispatched: true,
+        authHttpCalls,
       };
     }
   }

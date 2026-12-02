@@ -32,6 +32,7 @@ const publishedPremium = (tariffId) => ({
 const common = (endpointId, family, path, tariff, pagination = { mode: "OFFSET", limit: 1, maxPages: 1 }, params = {}) => ({
   endpointId,
   family,
+  operation: family === "TRACK_DETAIL" || family === "ARTIST_RADIO" ? undefined : family,
   offlineEndpoint: {
     path,
     endpointEvidenceRef: `OFFLINE_QUALIFICATION:${endpointId}:provider-guide`,
@@ -54,7 +55,7 @@ const endpointProfiles = [
   },
   common("catalogue-tracks", "ARTIST_CATALOGUE_TRACKS", "/api/artist/{artistId}/tracks", publishedStandard("catalogue-tracks-standard"), { mode: "OFFSET", limit: 200, maxPages: 2 }),
   common("catalogue-albums", "ARTIST_CATALOGUE_ALBUMS", "/api/artist/{artistId}/albums", publishedStandard("catalogue-albums-standard"), { mode: "OFFSET", limit: 100, maxPages: 2 }, { sortColumn: "release_date" }),
-  common("top-tracks", "ARTIST_TOP_TRACKS", "/api/artist/{artistId}/top-tracks/cm", publishedStandard("top-tracks-standard"), { mode: "OFFSET", limit: 5, maxPages: 1 }),
+  common("top-tracks", "ARTIST_TOP_TRACKS", "/api/artist/{artistId}/top-tracks/cm", publishedStandard("top-tracks-standard"), { mode: "OFFSET", limit: 5, maxPages: 1 }, { source: "cm" }),
   ...[
     ["spotify", "listeners"],
     ["deezer", "fans"],
@@ -72,9 +73,9 @@ const endpointProfiles = [
     pagination: { mode: "OFFSET", limit: 1, maxPages: 1 },
     tariff: publishedStandard(`artist-history-${source}-${field}-standard`),
   })),
-  common("spotify-where-people-listen", "ARTIST_AUDIENCE", "/api/artist/{artistId}/where-people-listen", publishedPremium("spotify-geography-premium"), { mode: "OFFSET", limit: 50, maxPages: 1 }),
+  common("spotify-where-people-listen", "ARTIST_AUDIENCE", "/api/artist/{artistId}/where-people-listen", publishedPremium("spotify-geography-premium"), { mode: "OFFSET", limit: 50, maxPages: 1 }, { source: "spotify_listeners" }),
   ...["instagram", "tiktok", "youtube"].map((platform) =>
-    common(`audience-${platform}`, "ARTIST_AUDIENCE", `/api/artist/{artistId}/${platform}-audience-stats`, publishedPremium(`audience-${platform}-premium`), { mode: "OFFSET", limit: 50, maxPages: 1 }, { platform })),
+    common(`audience-${platform}`, "ARTIST_AUDIENCE", `/api/artist/{artistId}/${platform}-audience-stats`, publishedPremium(`audience-${platform}-premium`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { source: platform, geoOnly: false })),
   ...["spotify", "applemusic", "deezer"].flatMap((platform) =>
     ["current", "past"].flatMap((status) =>
       ["editorial", "independent"].map((kind) =>
@@ -84,13 +85,13 @@ const endpointProfiles = [
   ...["station", "city", "country"].map((entity) =>
     common(`radio-totals-${entity}`, "ARTIST_RADIO", `/api/artist/{artistId}/airplay-totals/${entity}`, publishedStandard(`radio-${entity}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { metric: entity })),
   ...["applemusic_top", "applemusic_albums"].map((chart) =>
-    common(`charts-${chart}`, "ARTIST_CHARTS", `/api/artist/{artistId}/charts/${chart}`, publishedStandard(`charts-${chart}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { metric: chart })),
-  common("similar-artists", "ARTIST_SIMILAR", "/api/artist/{artistId}/similar-artists", publishedStandard("similar-artists-standard")),
+    common(`charts-${chart}`, "ARTIST_CHARTS", `/api/artist/{artistId}/${chart}/charts`, publishedStandard(`charts-${chart}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { chartType: chart })),
+  common("similar-artists", "ARTIST_SIMILAR", "/api/artist/{artistId}/similar-artists/by-configurations", publishedStandard("similar-artists-standard"), { mode: "OFFSET", limit: 20, maxPages: 1 }, { audience: "high", genre: "medium", musicality: "medium" }),
   ...[
     ["spotify", "streams"],
     ["shazam", "score"],
   ].map(([platform, metric]) => ({
-    ...common(`track-detail-${platform}-${metric}`, "TRACK_DETAIL", `/api/track/{trackId}/{platform}/stats/{mode}`, publishedStandard(`track-${platform}-${metric}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { platform, mode: "most-history", metric }),
+    ...common(`track-detail-${platform}-${metric}`, "TRACK_DETAIL", `/api/track/{trackId}/${platform}/stats/{mode}`, publishedStandard(`track-${platform}-${metric}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { platform, mode: "most-history", metric, field: metric }),
     selection: { kind: "SELECTED_TRACKS", maxItems: 12 },
   })),
 ];
@@ -121,6 +122,10 @@ const request = {
         entitlementEvidenceRef: "ACP-224:accepted-Andy-private-workspace",
       },
       persistenceTarget: "ACP_PRIVATE_ARTIST",
+      reuseExisting: [{
+        endpointId: "artist-cm-stats",
+        evidenceRef: "ACP-224:accepted-saved-cmStats-capture-2026-11-25",
+      }],
     },
     {
       subjectId: "the-reytons",
@@ -147,9 +152,10 @@ const request = {
     observedAt: confirmedAt,
     tokenExchange: {
       tariffEvidenceRef: "UNVERIFIED:token-exchange-tariff",
-      creditsPerExchange: 0,
-      costPerCreditMicroUsd: 0,
-      maxExchanges: 2,
+      creditsPerExchange: 1,
+      costPerCreditMicroUsd: 10_000,
+      rateBasis: "OWNER_COMBINED_CAP",
+      maxExchanges: 1,
     },
     maxCredits: 1_000,
     maxCostMicroUsd: 10_000_000,
@@ -159,9 +165,7 @@ const request = {
 };
 
 const result = planChartmetricCostPilot(request, { now: () => Date.parse(createdAt) });
-const savedSummary = result.pages.find((page) => page.subjectId === "andy-cortes" && page.endpointFamily === "ARTIST_CM_STATS");
-if (!savedSummary) throw new Error("Expected Andy saved-summary page.");
-const pages = result.pages.filter((page) => page.receiptId !== savedSummary.receiptId);
+const pages = result.pages;
 const dataCredits = pages.reduce((sum, page) => sum + page.tariff.credits, 0);
 const dataCalls = pages.length;
 const categories = [
@@ -238,10 +242,10 @@ console.log(JSON.stringify({
     byFamily: [...initialByFamily.values()],
   },
   tokenExchangeAllowance: {
-    maxExchanges: 2,
-    creditsIncluded: 0,
-    tariffStatus: "UNVERIFIED",
-    stopCondition: "STOP_BEFORE_EXECUTION unless Settings/API Usage or provider confirmation establishes zero/known token cost; never retry blindly.",
+    maxExchanges: 1,
+    creditsIncluded: 1,
+    tariffStatus: "OWNER_COMBINED_CAP_CONSERVATIVE",
+    stopCondition: "Reserve one credit before auth; settle it conservatively if the exchange outcome is unknown or failed. Never retry blindly.",
   },
   balance: {
     knownHistoricalBalance: 488,
@@ -254,8 +258,12 @@ console.log(JSON.stringify({
   },
   maintenance,
   runtimeNotices: {
-    liveBrokerFamilies: ["ARTIST_CM_STATS", "ARTIST_FAN_STAT"],
-    offlineQualifiedOnly: [...initialByFamily.keys()].filter((family) => !["ARTIST_CM_STATS", "ARTIST_FAN_HISTORY"].includes(family)),
+    liveBrokerFamilies: [...new Set(result.pages
+      .filter((page) => page.endpointExecution === "BROKER_SHAPE_QUALIFIED")
+      .map((page) => page.endpointFamily))],
+    offlineQualifiedOnly: [...new Set(result.pages
+      .filter((page) => page.endpointExecution === "OFFLINE_CONTRACT_ONLY")
+      .map((page) => page.endpointFamily))],
     networkCalls: 0,
     schedulesEnabled: 0,
     providerWrites: 0,

@@ -54,6 +54,7 @@ export interface ChartmetricPilotExecutionReceipt {
     creditsCharged: number;
     creditsConservativelyAccounted: number;
     liveHttpCalls: number;
+    authHttpCalls: number;
   }>;
 }
 
@@ -86,9 +87,9 @@ function configuredRecipientBindings(env: Record<string, string | undefined>): P
 
 function eligiblePages(plan: ChartmetricPilotResult): ChartmetricPilotPlannedPage[] {
   return plan.pages.filter((page) =>
-    page.endpointFamily === "ARTIST_CM_STATS"
-    && page.endpointExecution === "BROKER_SHAPE_QUALIFIED"
-    && page.operation === "ARTIST_CM_STATS");
+    page.endpointExecution === "BROKER_SHAPE_QUALIFIED"
+    && page.operation !== null
+    && page.brokerParams !== null);
 }
 
 export function qualifyChartmetricCostPilotExecution(
@@ -121,31 +122,35 @@ export function qualifyChartmetricCostPilotExecution(
     }
   }
   for (const page of plan.pages) {
-    if (page.endpointFamily !== "ARTIST_CM_STATS") {
+    if (page.endpointExecution !== "BROKER_SHAPE_QUALIFIED" || page.operation === null || page.brokerParams === null) {
       held.push({ pageId: page.receiptId, subjectId: page.subjectId, reasonCode: `${P}_OFFLINE_FAMILY_NOT_EXECUTABLE` });
       continue;
-    }
-    if (page.endpointExecution !== "BROKER_SHAPE_QUALIFIED" || page.operation !== "ARTIST_CM_STATS") {
-      held.push({ pageId: page.receiptId, subjectId: page.subjectId, reasonCode: `${P}_BROKER_SHAPE_REQUIRED` });
     }
     if (page.tariff.rateBasis !== "PROVIDER_CONFIRMED" || page.tariff.conditional) {
       held.push({ pageId: page.receiptId, subjectId: page.subjectId, reasonCode: `${P}_TARIFF_NOT_CONFIRMED` });
     }
   }
-  if (held.length) {
-    const error = hold(held[0]!.reasonCode);
-    Object.assign(error, { held });
+  const blockingHeld = held.filter((item) =>
+    item.reasonCode !== `${P}_OFFLINE_FAMILY_NOT_EXECUTABLE`);
+  if (blockingHeld.length) {
+    const error = hold(blockingHeld[0]!.reasonCode);
+    Object.assign(error, { held: blockingHeld });
     throw error;
   }
   if (pages.length && plan.accounting.tokenExchange.maxExchanges < 1) {
     throw hold(`${P}_TOKEN_EXCHANGE_BOUND_REQUIRED`);
   }
-  if (plan.accounting.tokenExchange.rateBasis !== "PROVIDER_CONFIRMED") {
+  if (plan.accounting.tokenExchange.maxExchanges > 1) {
+    throw hold(`${P}_TOKEN_EXCHANGE_BOUND_EXCEEDED`);
+  }
+  if (plan.accounting.tokenExchange.rateBasis !== "PROVIDER_CONFIRMED"
+    && plan.accounting.tokenExchange.rateBasis !== "OWNER_COMBINED_CAP") {
     throw hold(`${P}_TOKEN_TARIFF_NOT_CONFIRMED`);
   }
   const endpointCredits = pages.reduce((sum, page) => sum + page.tariff.credits, 0);
   const tokenExchangeCredits = plan.accounting.tokenExchange.creditsPerExchange * plan.accounting.tokenExchange.maxExchanges;
-  const combinedCredits = endpointCredits + tokenExchangeCredits;
+  const tokenFailureRiskCredits = pages.length ? Math.max(tokenExchangeCredits, 1) : 0;
+  const combinedCredits = endpointCredits + tokenFailureRiskCredits;
   if (combinedCredits > CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS || plan.totals.maxCredits > CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS) {
     throw hold(`${P}_COMBINED_220_CAP_EXCEEDED`);
   }
@@ -208,12 +213,37 @@ export async function executeChartmetricCostPilotProbes(
     return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: `${P}_DURABLE_ALLOWANCE_EXCEEDS_220` };
   }
   const token = input.options.env?.CHARTMETRIC_REFRESH_TOKEN?.trim();
+  const nowIso = new Date(input.options.now?.() ?? Date.now()).toISOString();
+  const pilotScope = `PRIVATE_TENANT:ai_revenue_engine:chartmetric-pilot:${plan.pilotId}`;
+  const authIdempotencyKey = `${plan.pilotId}:${input.attestations.operatorId}:auth:v1`;
+  const authCacheKey = createHash("sha256")
+    .update(`chartmetric-pilot-auth:${plan.pilotId}:${input.attestations.operatorId}`)
+    .digest("hex");
+  const auth = await input.options.store.reserve({
+    idempotencyKey: authIdempotencyKey,
+    cacheKeySha256: authCacheKey,
+    isolationScope: pilotScope,
+    originatingProduct: "ai_revenue_engine",
+    tenantScopeId: plan.pilotId,
+    intendedUse: "INTERNAL_RESEARCH_ANALYSIS",
+    operation: "PILOT_AUTH_TOKEN_EXCHANGE",
+    creditsRequested: 1,
+    maxAgeHours: 1,
+    allowReserveLive: true,
+    nowIso,
+  });
+  if (auth.state === "REPLAYED") return { ...base, status: "STOPPED", reasonCode: `${P}_NO_REPLAY_POLICY` };
+  if (auth.state !== "RESERVED") {
+    return { ...base, status: "DENIED_PRE_NETWORK", reasonCode: `${P}_AUTH_RESERVATION_${auth.state === "DENIED" ? auth.reason : "INVALID"}` };
+  }
   const transport = input.options.transport ?? createAireChartmetricTransport({
     refreshToken: token!,
     fetcher: input.options.fetcher,
     now: input.options.now,
   });
-  let remaining = CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS - qualification.tokenExchangeCredits;
+  let remaining = CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS;
+  let firstTokenUse = true;
+  let authSettled = false;
   for (const page of qualification.pages) {
     if (remaining < page.tariff.credits) {
       return { ...base, status: "STOPPED", reasonCode: `${P}_COMBINED_CAP_REACHED`, creditsConservativelyAccounted: base.creditsConservativelyAccounted, remainingApprovedCredits: remaining };
@@ -227,19 +257,23 @@ export async function executeChartmetricCostPilotProbes(
       intendedUse: page.subjectRole === "PRIVATE_ARTIST" ? "NON_PUBLIC_CLIENT_WORKSPACE" : "INTERNAL_RESEARCH_ANALYSIS",
       licenceConfirmed: true,
       tenantScope: { isolationMode: "PRIVATE_TENANT_ONLY", tenantId: page.tenantId },
-      operation: "ARTIST_CM_STATS",
-      params: { chartmetricArtistId: page.chartmetricArtistId },
+      operation: page.operation!,
+      params: page.brokerParams!,
       cachePolicy: { maxAgeHours: 168, allowCachedReadWhenLiveDisabled: false },
-      gates: { discoveryTariffApproved: false, statPathConfirmed: false },
+      gates: {
+        discoveryTariffApproved: false,
+        statPathConfirmed: page.operation === "ARTIST_FAN_STAT",
+        premiumEntitlementConfirmed: page.tariff.tier === "PREMIUM" && page.tariff.rateBasis === "PROVIDER_CONFIRMED",
+      },
       requestedBy: { actorType: "OPERATOR", actorId: input.attestations.operatorId },
       createdAt: new Date(input.options.now?.() ?? Date.now()).toISOString(),
     };
     base.requestsAttempted += 1;
     const result = await executeChartmetricBrokerRequest(request, { ...input.options, transport });
-    const conservative = result.status === "CACHED"
+    const conservative = result.status === "CACHED" || result.usage.liveHttpCalls === 0
       ? 0
       : Math.max(result.usage.creditsCharged, result.usage.creditsReserved);
-    base.networkCalls += result.usage.liveHttpCalls;
+    base.networkCalls += result.usage.liveHttpCalls + result.usage.authHttpCalls;
     base.creditsReserved += result.usage.creditsReserved;
     base.creditsCharged += result.usage.creditsCharged;
     base.creditsConservativelyAccounted += conservative;
@@ -258,21 +292,74 @@ export async function executeChartmetricCostPilotProbes(
       creditsCharged: result.usage.creditsCharged,
       creditsConservativelyAccounted: conservative,
       liveHttpCalls: result.usage.liveHttpCalls,
+      authHttpCalls: result.usage.authHttpCalls,
     });
+    if (firstTokenUse && result.status !== "CACHED" && result.status !== "DENIED") {
+      firstTokenUse = false;
+      {
+        const authCharge = Math.max(
+          qualification.tokenExchangeCredits,
+          result.status === "FAILED" || result.status === "UNAVAILABLE" ? 1 : 0,
+        );
+        await input.options.store.settle({
+          reservationId: auth.reservationId,
+          outcome: result.status === "COMPLETED" ? "CONSUMED" : "FAILED",
+          creditsCharged: authCharge,
+          costMicroUsd: authCharge * auth.costPerCreditMicroUsd,
+          errorCode: result.reasonCode,
+          nowIso: new Date(input.options.now?.() ?? Date.now()).toISOString(),
+        });
+        base.creditsCharged += authCharge;
+        base.creditsConservativelyAccounted += authCharge;
+        remaining -= authCharge;
+        base.remainingApprovedCredits = remaining;
+      }
+      authSettled = true;
+    }
     if (result.reasonCode === "IDEMPOTENT_REPLAY" || result.reasonCode === "PRIOR_REQUEST_FAILED") {
+      if (!authSettled) {
+        await input.options.store.settle({
+          reservationId: auth.reservationId,
+          outcome: "RELEASED",
+          creditsCharged: 0,
+          costMicroUsd: 0,
+          errorCode: result.reasonCode,
+          nowIso: new Date(input.options.now?.() ?? Date.now()).toISOString(),
+        });
+      }
       return { ...base, status: "STOPPED", reasonCode: `${P}_NO_REPLAY_POLICY` };
+    }
+    if (!authSettled) {
+      await input.options.store.settle({
+        reservationId: auth.reservationId,
+        outcome: "RELEASED",
+        creditsCharged: 0,
+        costMicroUsd: 0,
+        errorCode: "NO_DATA_ATTEMPT",
+        nowIso: new Date(input.options.now?.() ?? Date.now()).toISOString(),
+      });
     }
     if (result.status === "COMPLETED" || result.status === "CACHED") {
       base.requestsCompleted += 1;
       continue;
+    }
+    if (!authSettled) {
+      await input.options.store.settle({
+        reservationId: auth.reservationId,
+        outcome: "RELEASED",
+        creditsCharged: 0,
+        costMicroUsd: 0,
+        errorCode: result.reasonCode,
+        nowIso: new Date(input.options.now?.() ?? Date.now()).toISOString(),
+      });
     }
     return { ...base, status: "STOPPED", reasonCode: result.reasonCode ?? `${P}_REQUEST_STOPPED` };
   }
   return {
     ...base,
     status: "COMPLETED",
-    creditsConservativelyAccounted: base.creditsConservativelyAccounted + qualification.tokenExchangeCredits,
-    remainingApprovedCredits: Math.max(0, base.remainingApprovedCredits - qualification.tokenExchangeCredits),
+    creditsConservativelyAccounted: base.creditsConservativelyAccounted,
+    remainingApprovedCredits: base.remainingApprovedCredits,
     reasonCode: null,
   };
 }
@@ -356,3 +443,4 @@ export async function handleChartmetricPilotOperatorRequest(
     return Response.json({ code }, { status: 409 });
   }
 }
+import { createHash } from "node:crypto";
