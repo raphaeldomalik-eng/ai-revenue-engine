@@ -14,6 +14,7 @@ import {
 } from "./contracts.ts";
 import type { ChartmetricBrokerStore } from "./store.ts";
 import { createAireChartmetricTransport, type ChartmetricTransport } from "./transport.ts";
+import { planChartmetricCostPilot } from "./pilot.ts";
 
 export interface ChartmetricBrokerOptions {
   store: ChartmetricBrokerStore;
@@ -95,6 +96,7 @@ export async function executeChartmetricBrokerRequest(
           creditsCharged: 0,
           costMicroUsd: 0,
           liveHttpCalls: 0,
+          authHttpCalls: 0,
           rateLimitRemaining: null,
           rateLimitResetAt: null,
         },
@@ -121,6 +123,7 @@ export async function executeChartmetricBrokerRequest(
         creditsCharged: 0,
         costMicroUsd: 0,
         liveHttpCalls: 0,
+        authHttpCalls: 0,
         rateLimitRemaining: null,
         rateLimitResetAt: null,
       },
@@ -149,6 +152,7 @@ export async function executeChartmetricBrokerRequest(
         creditsCharged: 0,
         costMicroUsd: 0,
         liveHttpCalls: 0,
+        authHttpCalls: 0,
         rateLimitRemaining: null,
         rateLimitResetAt: null,
       },
@@ -183,6 +187,7 @@ export async function executeChartmetricBrokerRequest(
         creditsCharged: 0,
         costMicroUsd: 0,
         liveHttpCalls: 0,
+        authHttpCalls: 0,
         rateLimitRemaining: null,
         rateLimitResetAt: null,
       },
@@ -237,6 +242,7 @@ export async function executeChartmetricBrokerRequest(
         creditsCharged,
         costMicroUsd,
         liveHttpCalls: response.paidEndpointDispatched ? 1 : 0,
+        authHttpCalls: response.authHttpCalls ?? 0,
         rateLimitRemaining: response.rateLimit.remaining,
         rateLimitResetAt: response.rateLimit.resetAt ? new Date(response.rateLimit.resetAt).toISOString() : null,
       },
@@ -290,6 +296,7 @@ export async function executeChartmetricBrokerRequest(
       creditsCharged,
       costMicroUsd,
       liveHttpCalls: response.httpCalls,
+      authHttpCalls: response.authHttpCalls,
       rateLimitRemaining: response.rateLimit.remaining,
       rateLimitResetAt: response.rateLimit.resetAt ? new Date(response.rateLimit.resetAt).toISOString() : null,
     },
@@ -432,5 +439,46 @@ export async function handleChartmetricStatusHttpRequest(
     return Response.json(status, { status: 200 });
   } catch {
     return Response.json({ code: "CHARTMETRIC_STATUS_UNAVAILABLE" }, { status: 503 });
+  }
+}
+
+/**
+ * Signed, zero-network planning handler for a two-artist ACP cost pilot.
+ * It performs no Supabase reservation, credential lookup, provider request, cache read,
+ * schedule mutation or Product write. Its result is a bounded executable plan/receipt
+ * for a separately authorised live operation.
+ */
+export async function handleChartmetricPilotPlanHttpRequest(
+  request: Request,
+  options: { secret: string; now?: () => number },
+): Promise<Response> {
+  const nowMs = options.now?.() ?? Date.now();
+  let rawBody: string;
+  try {
+    rawBody = await readBoundedBody(request);
+  } catch (error) {
+    if (error instanceof Error && error.message === "NEXUS_PAYLOAD_TOO_LARGE") {
+      return Response.json({ code: "NEXUS_PAYLOAD_TOO_LARGE" }, { status: 413 });
+    }
+    return Response.json({ code: "NEXUS_BODY_READ_FAILED" }, { status: 400 });
+  }
+  const authFailure = checkSignedHeaders(request, rawBody, options.secret, nowMs);
+  if (authFailure) return authFailure;
+  let payload: Record<string, unknown>;
+  try {
+    payload = parseNexusEnvelope(rawBody);
+  } catch (error) {
+    const tooLarge = error instanceof Error && error.message === "NEXUS_PAYLOAD_TOO_LARGE";
+    return Response.json({ code: tooLarge ? "NEXUS_PAYLOAD_TOO_LARGE" : "NEXUS_ENVELOPE_INVALID" }, {
+      status: tooLarge ? 413 : 400,
+    });
+  }
+  try {
+    return Response.json(planChartmetricCostPilot(payload, { now: () => nowMs }), { status: 200 });
+  } catch (error) {
+    if (error instanceof ChartmetricBrokerContractError) {
+      return Response.json({ code: error.code, message: error.message }, { status: error.httpStatus });
+    }
+    return Response.json({ code: "CHARTMETRIC_PILOT_PLAN_FAILED" }, { status: 503 });
   }
 }

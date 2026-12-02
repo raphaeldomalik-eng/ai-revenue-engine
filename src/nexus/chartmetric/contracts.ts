@@ -57,6 +57,14 @@ export const CHARTMETRIC_OPERATIONS = [
   "GENRE_TAXONOMY",
   "DISCOVERY_ARTIST_FILTER",
   "ARTIST_FAN_STAT",
+  "ARTIST_CATALOGUE_TRACKS",
+  "ARTIST_CATALOGUE_ALBUMS",
+  "ARTIST_TOP_TRACKS",
+  "ARTIST_PLAYLISTS",
+  "ARTIST_AUDIENCE",
+  "ARTIST_CHARTS",
+  "ARTIST_SIMILAR",
+  "TRACK_DETAIL",
 ] as const;
 export type ChartmetricOperation = (typeof CHARTMETRIC_OPERATIONS)[number];
 
@@ -80,6 +88,36 @@ export const CHARTMETRIC_FAN_STAT_SOURCES = [
   "soundcloud",
 ] as const;
 export type ChartmetricFanStatSource = (typeof CHARTMETRIC_FAN_STAT_SOURCES)[number];
+
+const CHARTMETRIC_TOP_TRACK_SOURCES = ["cm", "youtubeforartist", "tiktok"] as const;
+const CHARTMETRIC_PLAYLIST_PLATFORMS = ["spotify", "applemusic", "deezer", "amazon", "youtube", "soundcloud"] as const;
+const CHARTMETRIC_AUDIENCE_SOURCES = ["spotify_listeners", "instagram", "tiktok", "youtube"] as const;
+const CHARTMETRIC_CHART_TYPES = ["spotify_viral_daily", "spotify_viral_weekly", "spotify_top_daily", "spotify_top_weekly", "applemusic_top", "applemusic_daily", "applemusic_albums", "itunes_top", "itunes_albums", "shazam", "beatport", "youtube", "youtube_tracks", "youtube_videos", "youtube_trends", "amazon"] as const;
+const CHARTMETRIC_TRACK_PLATFORMS = ["shazam", "spotify", "youtube", "tiktok", "genius", "soundcloud", "chartmetric", "line", "melon", "radio"] as const;
+const CHARTMETRIC_TRACK_MODES = ["highest-playcounts", "most-history"] as const;
+const CHARTMETRIC_PLAYLIST_SORTS = {
+  spotify: {
+    current: ["added_at", "code2", "fdiff_month", "followers", "name", "peak_position", "position", "track"],
+    past: ["added_at", "code2", "fdiff_month", "followers", "name", "peak_position", "position", "removed_at", "track"],
+  },
+  applemusic: {
+    current: ["added_at", "name", "peak_position", "position", "track"],
+    past: ["added_at", "name", "peak_position", "position", "removed_at", "track"],
+  },
+  deezer: {
+    current: ["added_at", "fdiff_month", "followers", "name", "peak_position", "track"],
+    past: ["added_at", "fdiff_month", "followers", "name", "peak_position", "removed_at", "track"],
+  },
+  amazon: { current: ["added_at", "countries", "name", "peak_position", "track"], past: [] },
+  youtube: {
+    current: ["added_at", "name", "peak_position", "track", "vdiff_month", "views"],
+    past: ["added_at", "name", "peak_position", "removed_at", "track", "vdiff_month", "views"],
+  },
+  soundcloud: {
+    current: ["added_at", "name", "peak_position", "position", "track", "likes", "reposts"],
+    past: ["added_at", "name", "peak_position", "position", "removed_at", "track", "likes", "reposts"],
+  },
+} as const;
 
 export interface ChartmetricRightsMetadata {
   licenceClass: "STRICT_INTERNAL_DERIVED_OUTPUTS_ONLY_2026_11_05";
@@ -128,6 +166,31 @@ export interface ChartmetricBrokerRequest {
     spMonthlyListenersRange?: readonly [number, number];
     limit?: number;
     offset?: number;
+    since?: string;
+    until?: string;
+    platform?: string;
+    status?: string;
+    mode?: string;
+    sortColumn?: string;
+    artistType?: "main" | "featured";
+    isPrimary?: boolean;
+    chartType?: string;
+    duration?: string;
+    chartmetricTrackId?: string;
+    playlistKind?: "editorial" | "independent";
+    sortOrderDesc?: boolean;
+    latest?: boolean;
+    date?: string;
+    geoOnly?: boolean;
+    audience?: "low" | "medium" | "high";
+    mood?: "low" | "medium" | "high";
+    genre?: "low" | "medium" | "high";
+    musicality?: "low" | "medium" | "high";
+    editorial?: boolean;
+    audienceWeight?: "low" | "medium" | "high";
+    moodWeight?: "low" | "medium" | "high";
+    genreWeight?: "low" | "medium" | "high";
+    musicalityWeight?: "low" | "medium" | "high";
   };
   cachePolicy: {
     maxAgeHours: number;
@@ -136,6 +199,7 @@ export interface ChartmetricBrokerRequest {
   gates: {
     discoveryTariffApproved: boolean;
     statPathConfirmed: boolean;
+    premiumEntitlementConfirmed: boolean;
   };
   requestedBy: {
     actorType: "SYSTEM" | "PRODUCT" | "OPERATOR";
@@ -172,6 +236,7 @@ export interface ChartmetricBrokerResult {
     creditsCharged: number;
     costMicroUsd: number;
     liveHttpCalls: number;
+    authHttpCalls: number;
     rateLimitRemaining: number | null;
     rateLimitResetAt: string | null;
   };
@@ -406,6 +471,7 @@ export function validateChartmetricBrokerRequest(input: unknown): {
   const gates = {
     discoveryTariffApproved: rawGates.discoveryTariffApproved === true,
     statPathConfirmed: rawGates.statPathConfirmed === true,
+    premiumEntitlementConfirmed: rawGates.premiumEntitlementConfirmed === true,
   };
 
   const rawRequestedBy = requireObject(v.requestedBy, "CHARTMETRIC_REQUESTED_BY_INVALID");
@@ -460,7 +526,7 @@ export function computeChartmetricCacheKey(
 function resolveOperationEndpoint(
   operation: ChartmetricOperation,
   rawParams: Record<string, unknown>,
-  gates: { discoveryTariffApproved: boolean; statPathConfirmed: boolean },
+  gates: { discoveryTariffApproved: boolean; statPathConfirmed: boolean; premiumEntitlementConfirmed: boolean },
 ): {
   normalizedParams: ChartmetricBrokerRequest["params"];
   endpoint: ResolvedChartmetricEndpoint;
@@ -574,6 +640,162 @@ function resolveOperationEndpoint(
     };
   }
 
+  const artistId = () => {
+    const value = requireText(rawParams.chartmetricArtistId, "CHARTMETRIC_ARTIST_ID_INVALID", 16);
+    if (!NUMERIC_ID_RE.test(value)) fail("CHARTMETRIC_ARTIST_ID_INVALID", "chartmetricArtistId must be 1-12 digits.");
+    return value;
+  };
+  const boundedInt = (name: string, fallback: number, min: number, max: number) => {
+    const value = Number(rawParams[name] ?? fallback);
+    if (!Number.isInteger(value) || value < min || value > max) fail(`CHARTMETRIC_${name.toUpperCase()}_INVALID`, `${name} must be ${min}..${max}.`);
+    return value;
+  };
+  const date = (name: "since" | "until") => {
+    if (rawParams[name] == null) return null;
+    const value = requireText(rawParams[name], `CHARTMETRIC_${name.toUpperCase()}_INVALID`, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00.000Z`))) {
+      fail(`CHARTMETRIC_${name.toUpperCase()}_INVALID`, `${name} must be YYYY-MM-DD.`);
+    }
+    return value;
+  };
+  const dateQuery = () => {
+    const since = date("since");
+    const until = date("until");
+    if (since && until && Date.parse(until) < Date.parse(since)) fail("CHARTMETRIC_DATE_WINDOW_INVALID", "until must be >= since.");
+    return { ...(since ? { since } : {}), ...(until ? { until } : {}) };
+  };
+
+  if (operation === "ARTIST_CATALOGUE_TRACKS") {
+    const id = artistId();
+    const limit = boundedInt("limit", 200, 1, 200);
+    const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+    const normalizedParams: ChartmetricBrokerRequest["params"] = { chartmetricArtistId: id, limit, offset };
+    const queryParams: Record<string, string> = { limit: String(limit), offset: String(offset) };
+    if (rawParams.artistType != null) {
+      const artistType = requireEnum(rawParams.artistType, ["main", "featured"] as const, "CHARTMETRIC_ARTIST_TYPE_INVALID");
+      normalizedParams.artistType = artistType;
+      queryParams.artist_type = artistType;
+    }
+    return {
+      normalizedParams,
+      endpoint: { path: `/api/artist/${id}/tracks`, queryParams, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 24 * 30 },
+    };
+  }
+
+  if (operation === "ARTIST_CATALOGUE_ALBUMS") {
+    const id = artistId();
+    const limit = boundedInt("limit", 100, 1, 100);
+    const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+    const sortColumn = rawParams.sortColumn == null
+      ? "release_date"
+      : requireEnum(rawParams.sortColumn, ["release_date", "spotify_popularity"] as const, "CHARTMETRIC_ALBUM_SORT_INVALID");
+    const isPrimary = rawParams.isPrimary === true ? "true" : "false";
+    return {
+      normalizedParams: { chartmetricArtistId: id, limit, offset, sortColumn, isPrimary: rawParams.isPrimary === true },
+      endpoint: { path: `/api/artist/${id}/albums`, queryParams: { limit: String(limit), offset: String(offset), sortColumn, isPrimary }, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 24 * 30 },
+    };
+  }
+
+  if (operation === "ARTIST_TOP_TRACKS") {
+    const id = artistId();
+    const source = requireEnum(rawParams.source, CHARTMETRIC_TOP_TRACK_SOURCES, "CHARTMETRIC_TOP_TRACK_SOURCE_INVALID");
+    const limit = boundedInt("limit", 10, 1, 100);
+    return {
+      normalizedParams: { chartmetricArtistId: id, source, limit },
+      endpoint: { path: `/api/artist/${id}/top-tracks/${source}`, queryParams: { limit: String(limit) }, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 168 },
+    };
+  }
+
+  if (operation === "ARTIST_PLAYLISTS") {
+    if (!gates.premiumEntitlementConfirmed) fail("CHARTMETRIC_PREMIUM_ENTITLEMENT_UNVERIFIED", "Playlist execution requires premium entitlement confirmation.", 403);
+    const id = artistId();
+    const platform = requireEnum(rawParams.platform, CHARTMETRIC_PLAYLIST_PLATFORMS, "CHARTMETRIC_PLAYLIST_PLATFORM_INVALID");
+    const status = requireEnum(rawParams.status, ["current", "past"] as const, "CHARTMETRIC_PLAYLIST_STATUS_INVALID");
+    const limit = boundedInt("limit", 10, 1, 100);
+    const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+    const queryParams: Record<string, string> = { ...dateQuery(), limit: String(limit), offset: String(offset) };
+    if (rawParams.playlistKind != null) {
+      const kind = requireEnum(rawParams.playlistKind, ["editorial", "independent"] as const, "CHARTMETRIC_PLAYLIST_KIND_INVALID");
+      queryParams.editorial = kind === "editorial" ? "true" : "false";
+    }
+    if (rawParams.sortColumn != null) {
+      const sortColumn = requireText(rawParams.sortColumn, "CHARTMETRIC_PLAYLIST_SORT_INVALID", 64);
+      const allowed = CHARTMETRIC_PLAYLIST_SORTS[platform][status];
+      if (!(allowed as readonly string[]).includes(sortColumn)) fail("CHARTMETRIC_PLAYLIST_SORT_INVALID", `${sortColumn} is invalid for ${platform}/${status}.`);
+      queryParams.sortColumn = sortColumn;
+      if (rawParams.sortOrderDesc != null) queryParams.sortOrderDesc = rawParams.sortOrderDesc === true ? "true" : "false";
+    }
+    return {
+      normalizedParams: { chartmetricArtistId: id, platform, status, limit, offset, ...rawParams },
+      endpoint: { path: `/api/artist/${id}/${platform}/${status}/playlists`, queryParams, estimatedCredits: 2, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2, defaultTtlHours: 168 },
+    };
+  }
+
+  if (operation === "ARTIST_AUDIENCE") {
+    if (!gates.premiumEntitlementConfirmed) fail("CHARTMETRIC_PREMIUM_ENTITLEMENT_UNVERIFIED", "Audience execution requires premium entitlement confirmation.", 403);
+    const id = artistId();
+    const source = requireEnum(rawParams.source, CHARTMETRIC_AUDIENCE_SOURCES, "CHARTMETRIC_AUDIENCE_SOURCE_INVALID");
+    const queryParams: Record<string, string> = {};
+    if (source === "spotify_listeners") {
+      const limit = boundedInt("limit", 10, 1, 50);
+      const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+      Object.assign(queryParams, dateQuery(), { limit: String(limit), offset: String(offset) });
+      return {
+        normalizedParams: { chartmetricArtistId: id, source, limit, offset, ...dateQuery() },
+        endpoint: { path: `/api/artist/${id}/where-people-listen`, queryParams, estimatedCredits: 2, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2, defaultTtlHours: 24 * 30 },
+      };
+    }
+    const audienceDate = rawParams.date == null
+      ? undefined
+      : requireText(rawParams.date, "CHARTMETRIC_AUDIENCE_DATE_INVALID", 10);
+    if (audienceDate) queryParams.date = audienceDate;
+    if (rawParams.geoOnly != null) queryParams.geoOnly = rawParams.geoOnly === true ? "true" : "false";
+    return {
+      normalizedParams: { chartmetricArtistId: id, source, ...(audienceDate ? { date: audienceDate } : {}), geoOnly: rawParams.geoOnly === true },
+      endpoint: { path: `/api/artist/${id}/${source}-audience-stats`, queryParams, estimatedCredits: 2, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2, defaultTtlHours: 24 * 30 },
+    };
+  }
+
+  if (operation === "ARTIST_CHARTS") {
+    const id = artistId();
+    const chartType = requireEnum(rawParams.chartType, CHARTMETRIC_CHART_TYPES, "CHARTMETRIC_CHART_TYPE_INVALID");
+    const queryParams: Record<string, string> = dateQuery();
+    if (rawParams.duration != null) queryParams.duration = requireEnum(rawParams.duration, ["daily", "weekly", "monthly", "semi-yearly", "yearly", "all_time"] as const, "CHARTMETRIC_CHART_DURATION_INVALID");
+    return {
+      normalizedParams: { chartmetricArtistId: id, chartType, ...queryParams },
+      endpoint: { path: `/api/artist/${id}/${chartType}/charts`, queryParams, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 168 },
+    };
+  }
+
+  if (operation === "ARTIST_SIMILAR") {
+    const id = artistId();
+    const weights = new Map<string, string>();
+    for (const key of ["audience", "mood", "genre", "musicality"] as const) {
+      if (rawParams[key] != null) weights.set(key, requireEnum(rawParams[key], ["low", "medium", "high"] as const, "CHARTMETRIC_SIMILARITY_WEIGHT_INVALID"));
+    }
+    if (!weights.size) fail("CHARTMETRIC_SIMILARITY_CONFIGURATION_REQUIRED", "At least one similarity weight is required.");
+    const limit = boundedInt("limit", 20, 1, 100);
+    const offset = boundedInt("offset", 0, 0, Number.MAX_SAFE_INTEGER);
+    return {
+      normalizedParams: { chartmetricArtistId: id, ...Object.fromEntries(weights), limit, offset },
+      endpoint: { path: `/api/artist/${id}/similar-artists/by-configurations`, queryParams: { ...Object.fromEntries(weights), limit: String(limit), offset: String(offset) }, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 24 * 30 },
+    };
+  }
+
+  if (operation === "TRACK_DETAIL") {
+    const trackId = requireText(rawParams.chartmetricTrackId, "CHARTMETRIC_TRACK_ID_INVALID", 32);
+    if (!/^[A-Za-z0-9_-]+$/.test(trackId)) fail("CHARTMETRIC_TRACK_ID_INVALID", "Invalid track ID.");
+    const platform = requireEnum(rawParams.platform, CHARTMETRIC_TRACK_PLATFORMS, "CHARTMETRIC_TRACK_PLATFORM_INVALID");
+    const mode = requireEnum(rawParams.mode, CHARTMETRIC_TRACK_MODES, "CHARTMETRIC_TRACK_MODE_INVALID");
+    const metric = requireText(rawParams.field, "CHARTMETRIC_TRACK_FIELD_INVALID", 64);
+    const queryParams: Record<string, string> = { ...dateQuery(), type: metric };
+    if (rawParams.latest != null) queryParams.latest = rawParams.latest === true ? "true" : "false";
+    return {
+      normalizedParams: { chartmetricTrackId: trackId, platform, mode, field: metric, ...queryParams },
+      endpoint: { path: `/api/track/${trackId}/${platform}/stats/${mode}`, queryParams, estimatedCredits: 1, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 168 },
+    };
+  }
+
   // ARTIST_FAN_STAT — unverified path gated fail-closed
   if (!gates.statPathConfirmed) {
     fail(
@@ -595,7 +817,7 @@ function resolveOperationEndpoint(
     normalizedParams: { chartmetricArtistId, source, field },
     endpoint: {
       path: `/api/artist/${chartmetricArtistId}/stat/${source}`,
-      queryParams: { field },
+      queryParams: { field, ...dateQuery() },
       estimatedCredits: 1,
       estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD,
       defaultTtlHours: 168,

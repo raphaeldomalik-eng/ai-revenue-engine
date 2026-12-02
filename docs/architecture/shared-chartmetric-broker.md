@@ -36,3 +36,95 @@ Every request to `POST /api/integrations/nexus/chartmetric` (`aire.chartmetric-b
 3. Keep `AIRE_CHARTMETRIC_LIVE_ENABLED=false` until inserting one explicitly capped row into `public.aire_chartmetric_allowance` (e.g. `max_credits <= 488`, explicit validity window).
 4. Update ACP's `createChartmetricService` to delegate to AIRE `POST /api/integrations/nexus/chartmetric` (signed with `NEXUS_HMAC_SECRET`), remove ACP's unconfigured `/api/cron/chartmetric-refresh` cron entry, and delete local `.env.local` `ACP_CHARTMETRIC_REFRESH_TOKEN`.
 5. Only when ready for live spend, set `AIRE_CHARTMETRIC_LIVE_ENABLED=true` in AIRE Production.
+
+## 5. Dormant Two-Artist Cost-Pilot Interface
+
+ACP issue `#224` may prepare an identical-artist-policy comparison without making a provider request through:
+
+- `POST /api/integrations/nexus/chartmetric/pilot`
+- Request: `aire.chartmetric-cost-pilot-request.v1`
+- Result: `aire.chartmetric-cost-pilot-result.v1`
+- Authentication: the existing signed `x-nexus-timestamp` / `x-nexus-signature` envelope.
+- Side effects: none. The route does not load Supabase, credentials, cached payloads or schedules.
+
+The request requires exactly:
+
+1. one `PRIVATE_ARTIST` subject and one `DETACHED_BENCHMARK` subject;
+2. distinct canonical artist IDs, Chartmetric IDs, tenant IDs and recipient IDs;
+3. `VERIFIED` artist identity evidence and `CONFIRMED` recipient-entitlement evidence for both;
+4. one shared profile/version and Artist Management policy ID;
+5. the supported endpoint set (`ARTIST_CM_STATS` and `ARTIST_FAN_STAT`), with canonical
+   `[startInclusive, endExclusive)` windows that do not overlap per endpoint;
+6. explicit `OFFSET` or bounded `CURSOR` pagination, including `limit` and `maxPages`;
+7. endpoint-specific `STANDARD` or `PREMIUM` tariff, provider-plan/tariff evidence,
+   per-request credits, cost-per-credit and premium-entitlement confirmation;
+8. an explicit token-exchange tariff and one configured total credit/cost ceiling.
+
+The result assigns deterministic request, idempotency, correlation and receipt IDs to every
+planned page. It attributes each page to the canonical artist, Chartmetric artist, product,
+tenant, recipient, endpoint, window, tariff and evidence references. Private Andy and detached
+benchmark contexts cannot share an isolation scope or reuse each other's cached payload.
+For identical scoped requests within one tenant, the plan reports coalesced requests and
+credits avoided; it never claims actual provider reuse before a cached/live execution.
+
+`status: "PLANNED_DORMANT_NO_NETWORK"` is a planning receipt only. It does not authorise
+provider execution, broker allowance activation, schedule creation, credential provisioning,
+database migration, ACP publication or an ACP workspace write.
+
+The offline planner additionally qualifies explicit endpoint families that are **not** part
+of the live broker allowlist: catalogue tracks/albums, top tracks, artist playlists,
+audience, radio, charts, similar artists and track detail. These items require an explicit
+bounded `/api/...` endpoint reference and carry `endpointExecution:
+"OFFLINE_CONTRACT_ONLY"`. They never enter `validateChartmetricBrokerRequest`, the live
+transport, the allowance ledger or a schedule. Track detail uses a bounded selected-track
+set (`maxItems <= 12`) rather than inferring unlimited catalogue traversal.
+
+Published 1/2-credit guide rates may be used only as `PUBLISHED_GUIDE` conditional amounts.
+They do not establish account entitlement, premium access, token-exchange cost, balance or
+expiry. A detached benchmark recipient stays `UNVERIFIED` unless an authorized private
+recipient authority confirms it; public identity or API documentation cannot promote it to
+`CONFIRMED`.
+
+### One-Off Metered Operator Gate
+
+`POST /api/integrations/nexus/chartmetric/pilot/operator` is HMAC-signed and separate from
+the dormant planning route. It is also off by default. A call reaches the broker only when
+both `AIRE_CHARTMETRIC_PILOT_LIVE_ENABLED=true` and the existing
+`AIRE_CHARTMETRIC_LIVE_ENABLED=true` gates are enabled.
+
+Before any token or data request, the operator runner requires:
+
+- exact Atlas/runtime adoption, provider-status and tariff evidence references;
+- a provider-confirmed tariff for every executable page;
+- the direct operator identity and signed private-recipient attestations;
+- `AIRE_CHARTMETRIC_PILOT_RECIPIENTS`, a server-only JSON map binding each subject ID to
+  the exact permitted `tenantId` and `recipientId`;
+- the existing Chartmetric credential through AIRE-only custody;
+- one enabled durable allowance with `max_credits <= 220` and enough remaining credit;
+- a private AIRE-only scope for the detached benchmark and an ACP-private scope for Andy.
+
+The request runner executes `ARTIST_CM_STATS` entitlement probes only in this narrow
+operator canary. Any other family is held as offline-contract-only. A result classified as
+an idempotent replay stops the run; failures do not retry. Reserved, charged and
+conservatively-accounted credits, plus cache keys and HMAC-authenticated operator
+attribution, are retained in the receipt. The 220-credit approval is the one-off combined
+ceiling, not a reusable monthly allocation.
+
+### Local One-Off Operator Path
+
+When the permanent AIRE deployment is not yet available, the supported one-off operator
+path is `scripts/chartmetric-oneoff-local.mts`. It:
+
+- reads the named existing config file only into the process;
+- never prints or writes the refresh token;
+- writes its allowance, durable claims and private response cache to an explicitly supplied
+  AIRE-local state directory outside ACP;
+- acquires an exclusive lease with expiry/kill-file support;
+- reserves and settles auth and data claims in that same atomic 220-credit ledger;
+- reuses one access token for the run;
+- stops on any replay, failure, cap, recipient mismatch or missing evidence.
+
+The script is fail-closed by default. Provider execution requires an explicit `--execute`
+argument. Its receipt writes sanitized accounting only; raw provider payloads remain solely
+in the private local cache. This path does not create a second permanent broker, recurring
+schedule or ACP workspace writer.

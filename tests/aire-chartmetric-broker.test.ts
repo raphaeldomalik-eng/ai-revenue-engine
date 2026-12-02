@@ -240,6 +240,33 @@ test("enforces tariff/stat-path gates and conservative vs pre-dispatch failure a
     fetcher: failTokenStub.fetcher,
     now: () => NOW_MS,
   });
+
+  test("resolves documented catalogue, playlist, audience, chart, similar and track endpoints exactly", () => {
+    const cases = [
+      ["ARTIST_CATALOGUE_TRACKS", { chartmetricArtistId: "5712820", limit: 200, offset: 0 }, "/api/artist/5712820/tracks", 1],
+      ["ARTIST_CATALOGUE_ALBUMS", { chartmetricArtistId: "5712820", limit: 100, offset: 0, sortColumn: "release_date" }, "/api/artist/5712820/albums", 1],
+      ["ARTIST_TOP_TRACKS", { chartmetricArtistId: "5712820", source: "cm", limit: 5 }, "/api/artist/5712820/top-tracks/cm", 1],
+      ["ARTIST_PLAYLISTS", { chartmetricArtistId: "5712820", platform: "spotify", status: "current", limit: 100, offset: 0, sortColumn: "followers", playlistKind: "editorial" }, "/api/artist/5712820/spotify/current/playlists", 2],
+      ["ARTIST_AUDIENCE", { chartmetricArtistId: "5712820", source: "instagram", geoOnly: false }, "/api/artist/5712820/instagram-audience-stats", 2],
+      ["ARTIST_CHARTS", { chartmetricArtistId: "5712820", chartType: "applemusic_top", since: "2025-12-03", until: "2026-12-02" }, "/api/artist/5712820/applemusic_top/charts", 1],
+      ["ARTIST_SIMILAR", { chartmetricArtistId: "5712820", audience: "high", genre: "medium", musicality: "medium", limit: 20, offset: 0 }, "/api/artist/5712820/similar-artists/by-configurations", 1],
+      ["TRACK_DETAIL", { chartmetricTrackId: "12345", platform: "spotify", mode: "most-history", field: "streams", since: "2025-12-03", until: "2026-12-02" }, "/api/track/12345/spotify/stats/most-history", 1],
+    ] as const;
+    for (const [operation, params, path, credits] of cases) {
+      const request = makeRequest({
+        operation,
+        params,
+        gates: {
+          discoveryTariffApproved: false,
+          statPathConfirmed: false,
+          premiumEntitlementConfirmed: operation === "ARTIST_PLAYLISTS" || operation === "ARTIST_AUDIENCE",
+        },
+      });
+      const result = validateChartmetricBrokerRequest(request);
+      assert.equal(result.endpoint.path, path);
+      assert.equal(result.endpoint.estimatedCredits, credits);
+    }
+  });
   assert.equal(resTokenFail.status, "FAILED");
   assert.equal(resTokenFail.reasonCode, "CHARTMETRIC_AUTH_REVOKED");
   assert.equal(resTokenFail.usage.creditsCharged, 0);

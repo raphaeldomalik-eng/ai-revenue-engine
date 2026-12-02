@@ -40,7 +40,7 @@ export interface ChartmetricReserveInput {
   originatingProduct: ChartmetricConsumerProduct;
   tenantScopeId: string | null;
   intendedUse: ChartmetricIntendedUse;
-  operation: ChartmetricOperation;
+  operation: ChartmetricOperation | "PILOT_AUTH_TOKEN_EXCHANGE";
   creditsRequested: number;
   maxAgeHours: number;
   allowReserveLive: boolean;
