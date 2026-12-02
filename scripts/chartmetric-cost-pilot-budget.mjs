@@ -52,8 +52,8 @@ const endpointProfiles = [
     pagination: { mode: "OFFSET", limit: 1, maxPages: 1 },
     tariff: publishedStandard("cm-stats-standard"),
   },
-  common("catalogue-tracks", "ARTIST_CATALOGUE_TRACKS", "/api/artist/{artistId}/tracks", publishedStandard("catalogue-tracks-standard"), { mode: "CURSOR", limit: 200, maxPages: 2, initialCursor: null, cursorFieldPath: "nextCursor" }),
-  common("catalogue-albums", "ARTIST_CATALOGUE_ALBUMS", "/api/artist/{artistId}/albums", publishedStandard("catalogue-albums-standard"), { mode: "CURSOR", limit: 100, maxPages: 2, initialCursor: null, cursorFieldPath: "nextCursor" }),
+  common("catalogue-tracks", "ARTIST_CATALOGUE_TRACKS", "/api/artist/{artistId}/tracks", publishedStandard("catalogue-tracks-standard"), { mode: "OFFSET", limit: 200, maxPages: 2 }),
+  common("catalogue-albums", "ARTIST_CATALOGUE_ALBUMS", "/api/artist/{artistId}/albums", publishedStandard("catalogue-albums-standard"), { mode: "OFFSET", limit: 100, maxPages: 2 }, { sortColumn: "release_date" }),
   common("top-tracks", "ARTIST_TOP_TRACKS", "/api/artist/{artistId}/top-tracks/cm", publishedStandard("top-tracks-standard"), { mode: "OFFSET", limit: 5, maxPages: 1 }),
   ...[
     ["spotify", "listeners"],
@@ -74,20 +74,23 @@ const endpointProfiles = [
   })),
   common("spotify-where-people-listen", "ARTIST_AUDIENCE", "/api/artist/{artistId}/where-people-listen", publishedPremium("spotify-geography-premium"), { mode: "OFFSET", limit: 50, maxPages: 1 }),
   ...["instagram", "tiktok", "youtube"].map((platform) =>
-    common(`audience-${platform}`, "ARTIST_AUDIENCE", `/api/SNS/deepSocial/cm_artist/{artistId}/${platform}`, publishedPremium(`audience-${platform}-premium`), { mode: "OFFSET", limit: 50, maxPages: 1 }, { platform })),
+    common(`audience-${platform}`, "ARTIST_AUDIENCE", `/api/artist/{artistId}/${platform}-audience-stats`, publishedPremium(`audience-${platform}-premium`), { mode: "OFFSET", limit: 50, maxPages: 1 }, { platform })),
   ...["spotify", "applemusic", "deezer"].flatMap((platform) =>
     ["current", "past"].flatMap((status) =>
       ["editorial", "independent"].map((kind) =>
         common(`playlists-${platform}-${status}-${kind}`, "ARTIST_PLAYLISTS", `/api/artist/{artistId}/${platform}/${status}/playlists`, publishedPremium(`playlists-${platform}-${status}-${kind}-premium`),
-          { mode: "CURSOR", limit: 100, maxPages: 2, initialCursor: null, cursorFieldPath: "nextCursor" }, { platform, status, metric: kind })))),
+          { mode: "OFFSET", limit: 100, maxPages: 2 }, { platform, status, playlistKind: kind })))),
   common("radio-airplays", "ARTIST_RADIO", "/api/artist/{artistId}/airplays", publishedStandard("radio-airplays-standard")),
   ...["station", "city", "country"].map((entity) =>
     common(`radio-totals-${entity}`, "ARTIST_RADIO", `/api/artist/{artistId}/airplay-totals/${entity}`, publishedStandard(`radio-${entity}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { metric: entity })),
   ...["applemusic_top", "applemusic_albums"].map((chart) =>
     common(`charts-${chart}`, "ARTIST_CHARTS", `/api/artist/{artistId}/charts/${chart}`, publishedStandard(`charts-${chart}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { metric: chart })),
   common("similar-artists", "ARTIST_SIMILAR", "/api/artist/{artistId}/similar-artists", publishedStandard("similar-artists-standard")),
-  ...["spotify_streams", "shazam_discovery"].map((metric) => ({
-    ...common(`track-detail-${metric}`, "TRACK_DETAIL", `/api/track/{trackId}/${metric}`, publishedStandard(`track-${metric}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { metric }),
+  ...[
+    ["spotify", "streams"],
+    ["shazam", "score"],
+  ].map(([platform, metric]) => ({
+    ...common(`track-detail-${platform}-${metric}`, "TRACK_DETAIL", `/api/track/{trackId}/{platform}/stats/{mode}`, publishedStandard(`track-${platform}-${metric}-standard`), { mode: "OFFSET", limit: 1, maxPages: 1 }, { platform, mode: "most-history", metric }),
     selection: { kind: "SELECTED_TRACKS", maxItems: 12 },
   })),
 ];
@@ -122,17 +125,17 @@ const request = {
     {
       subjectId: "the-reytons",
       role: "DETACHED_BENCHMARK",
-      originatingProduct: "artist_career_platform",
+      originatingProduct: "ai_revenue_engine",
       canonicalArtistId: "the-reytons",
       chartmetricArtistId: "689251",
       identityVerificationStatus: "VERIFIED",
       verifiedArtistEvidenceRef: "PUBLIC_IDENTITY:Chartmetric-689251",
       recipient: {
-        tenantId: "acp-reytons-detached",
-        recipientId: "benchmark-recipient-not-yet-authorized",
-        entitlementStatus: "UNVERIFIED",
-        confirmationBasis: "PUBLIC_DOCUMENTATION",
-        entitlementEvidenceRef: "NONE:public-docs-do-not-confirm-commercial-recipient",
+        tenantId: "aire-reytons-private-research",
+        recipientId: "aire-private-research-operator",
+        entitlementStatus: "CONFIRMED",
+        confirmationBasis: "AUTHORISED_RECIPIENT",
+        entitlementEvidenceRef: "owner:220-credit-private-research-clearance-2026-12-02T20:56:00Z",
       },
       persistenceTarget: "DETACHED_BENCHMARK_ONLY",
     },

@@ -44,13 +44,13 @@ function pilotRequest() {
       {
         subjectId: "the-reytons-benchmark",
         role: "DETACHED_BENCHMARK",
-        originatingProduct: "artist_career_platform",
+        originatingProduct: "ai_revenue_engine",
         canonicalArtistId: "nexus-artist-the-reytons",
         chartmetricArtistId: "689251",
         identityVerificationStatus: "VERIFIED",
         verifiedArtistEvidenceRef: "evidence:artist:the-reytons:chartmetric:689251",
         recipient: {
-          tenantId: "acp-benchmark-the-reytons",
+          tenantId: "aire-benchmark-the-reytons",
           recipientId: "recipient:artist-management-benchmark",
           entitlementStatus: "CONFIRMED",
           confirmationBasis: "AUTHORISED_RECIPIENT",
@@ -141,7 +141,7 @@ test("plans two isolated artist contexts with windows, page bounds, tariff attri
   const scopes = new Set(result.pages.map((page) => page.reuse.scope));
   assert.deepEqual([...scopes], [
     "PRIVATE_TENANT:artist_career_platform:acp-andy-cortes-private",
-    "PRIVATE_TENANT:artist_career_platform:acp-benchmark-the-reytons",
+    "PRIVATE_TENANT:ai_revenue_engine:aire-benchmark-the-reytons",
   ]);
   assert.equal(result.pages.every((page) => page.execution === "PLANNED_DORMANT_NO_NETWORK"), true);
   assert.equal(result.pages.every((page) => page.reuse.crossSubjectReuseAllowed === false), true);

@@ -37,6 +37,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const MAX_PILOT_SUBJECTS = 2;
 const MAX_ENDPOINTS = 64;
 const MAX_PAGES_PER_ENDPOINT = 25;
+export const CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS = 220;
 
 export type ChartmetricPilotSubjectRole = "PRIVATE_ARTIST" | "DETACHED_BENCHMARK";
 export type ChartmetricPilotTariffTier = "STANDARD" | "PREMIUM";
@@ -64,7 +65,10 @@ export interface ChartmetricPilotEndpointProfile {
     platform?: string;
     status?: string;
     metric?: string;
+    mode?: string;
+    playlistKind?: string;
     trackId?: string;
+    sortColumn?: string;
   };
   windows: ChartmetricPilotWindow[];
   pagination: ChartmetricPilotPagination;
@@ -123,6 +127,7 @@ export interface ChartmetricPilotRequest {
       tariffEvidenceRef: string;
       creditsPerExchange: number;
       costPerCreditMicroUsd: number;
+      rateBasis?: ChartmetricPilotTariffBasis;
       maxExchanges: number;
     };
     maxCredits: number;
@@ -340,7 +345,8 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
     if (!TENANT_RE.test(tenantId)) fail("CHARTMETRIC_PILOT_TENANT_INVALID", "Invalid tenantId.");
     const persistenceTarget = role === "PRIVATE_ARTIST" ? "ACP_PRIVATE_ARTIST" : "DETACHED_BENCHMARK_ONLY";
     if (value.persistenceTarget !== persistenceTarget) fail("CHARTMETRIC_PILOT_PERSISTENCE_TARGET_INVALID", "Subject role and persistence target do not match.");
-    if (value.originatingProduct !== "artist_career_platform") fail("CHARTMETRIC_PILOT_ORIGIN_PRODUCT_INVALID", "ACP #224 pilot must originate from artist_career_platform.", 403);
+    const expectedOrigin = role === "PRIVATE_ARTIST" ? "artist_career_platform" : "ai_revenue_engine";
+    if (value.originatingProduct !== expectedOrigin) fail("CHARTMETRIC_PILOT_ORIGIN_PRODUCT_INVALID", `${role} must use ${expectedOrigin} scope.`, 403);
     if (value.identityVerificationStatus !== "VERIFIED") fail("CHARTMETRIC_PILOT_ARTIST_NOT_VERIFIED", "Canonical artist identity must be VERIFIED.", 403);
     const recipientEntitlementStatus = text(tenantValue.entitlementStatus, "CHARTMETRIC_PILOT_RECIPIENT_STATUS_INVALID", 32);
     if (recipientEntitlementStatus !== "CONFIRMED" && recipientEntitlementStatus !== "UNVERIFIED") {
@@ -356,7 +362,7 @@ function validateSubjects(raw: unknown): ChartmetricPilotSubject[] {
     return {
       subjectId: text(value.subjectId, "CHARTMETRIC_PILOT_SUBJECT_ID_INVALID", 128),
       role: role as ChartmetricPilotSubjectRole,
-      originatingProduct: "artist_career_platform" as const,
+      originatingProduct: expectedOrigin as ChartmetricConsumerProduct,
       canonicalArtistId: text(value.canonicalArtistId, "CHARTMETRIC_PILOT_CANONICAL_ARTIST_INVALID", 128),
       chartmetricArtistId: text(value.chartmetricArtistId, "CHARTMETRIC_PILOT_PROVIDER_ARTIST_INVALID", 16),
       identityVerificationStatus: "VERIFIED" as const,
@@ -419,7 +425,10 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
     if (paramsValue.platform != null) params.platform = text(paramsValue.platform, "CHARTMETRIC_PILOT_PLATFORM_INVALID", 64);
     if (paramsValue.status != null) params.status = text(paramsValue.status, "CHARTMETRIC_PILOT_STATUS_PARAM_INVALID", 64);
     if (paramsValue.metric != null) params.metric = text(paramsValue.metric, "CHARTMETRIC_PILOT_METRIC_INVALID", 64);
+    if (paramsValue.mode != null) params.mode = text(paramsValue.mode, "CHARTMETRIC_PILOT_MODE_INVALID", 64);
+    if (paramsValue.playlistKind != null) params.playlistKind = text(paramsValue.playlistKind, "CHARTMETRIC_PILOT_PLAYLIST_KIND_INVALID", 64);
     if (paramsValue.trackId != null) params.trackId = text(paramsValue.trackId, "CHARTMETRIC_PILOT_TRACK_ID_INVALID", 64);
+    if (paramsValue.sortColumn != null) params.sortColumn = text(paramsValue.sortColumn, "CHARTMETRIC_PILOT_SORT_COLUMN_INVALID", 64);
     let offlineEndpoint: ChartmetricPilotEndpointProfile["offlineEndpoint"];
     if (!requiresBrokerOperation) {
         const offlineValue = object(value.offlineEndpoint, "CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_REQUIRED");
@@ -471,13 +480,21 @@ function validateEndpoints(raw: unknown): ChartmetricPilotEndpointProfile[] {
 
 function assertEndpointShape(endpoint: ChartmetricPilotEndpointProfile, subject: ChartmetricPilotSubject, createdAt: string) {
   if (!endpoint.operation) {
+    const resolvedPath = endpoint.offlineEndpoint!.path
+      .replace("{artistId}", subject.chartmetricArtistId)
+      .replace("{trackId}", endpoint.params.trackId ?? "")
+      .replace("{platform}", endpoint.params.platform ?? "")
+      .replace("{status}", endpoint.params.status ?? "")
+      .replace("{mode}", endpoint.params.mode ?? "");
+    if (/[{}]/.test(resolvedPath)) fail("CHARTMETRIC_PILOT_OFFLINE_ENDPOINT_PLACEHOLDER_UNRESOLVED", `${endpoint.endpointId}: unresolved path placeholder.`);
     return {
       endpoint: {
-        path: endpoint.offlineEndpoint!.path.replace("{artistId}", subject.chartmetricArtistId).replace("{trackId}", endpoint.params.trackId ?? ""),
+        path: resolvedPath,
         queryParams: {
-          ...(endpoint.params.platform ? { platform: endpoint.params.platform } : {}),
-          ...(endpoint.params.status ? { status: endpoint.params.status } : {}),
-          ...(endpoint.params.metric ? { field: endpoint.params.metric } : {}),
+          ...(endpoint.params.playlistKind === "editorial" ? { editorial: "true" } : {}),
+          ...(endpoint.params.playlistKind === "independent" ? { editorial: "false" } : {}),
+          ...(endpoint.family === "TRACK_DETAIL" && endpoint.params.platform ? { type: endpoint.params.metric ?? "" } : {}),
+          ...(endpoint.params.sortColumn ? { sortColumn: endpoint.params.sortColumn } : {}),
         },
       },
       execution: "OFFLINE_CONTRACT_ONLY" as const,
@@ -532,6 +549,13 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
       tariffEvidenceRef: text(tokenValue.tariffEvidenceRef, "CHARTMETRIC_PILOT_TOKEN_TARIFF_EVIDENCE_REQUIRED", 1024),
       creditsPerExchange: integer(tokenValue.creditsPerExchange, "CHARTMETRIC_PILOT_TOKEN_TARIFF_INVALID", 0, 10),
       costPerCreditMicroUsd: integer(tokenValue.costPerCreditMicroUsd, "CHARTMETRIC_PILOT_TOKEN_COST_INVALID", 0, 1_000_000),
+      rateBasis: tokenValue.rateBasis == null
+        ? undefined
+        : (() => {
+          const basis = text(tokenValue.rateBasis, "CHARTMETRIC_PILOT_TOKEN_TARIFF_BASIS_INVALID", 32);
+          if (basis !== "PUBLISHED_GUIDE" && basis !== "PROVIDER_CONFIRMED") fail("CHARTMETRIC_PILOT_TOKEN_TARIFF_BASIS_INVALID", "Token tariff basis must be PUBLISHED_GUIDE or PROVIDER_CONFIRMED.");
+          return basis as ChartmetricPilotTariffBasis;
+        })(),
       maxExchanges: integer(tokenValue.maxExchanges, "CHARTMETRIC_PILOT_TOKEN_BOUND_INVALID", 0, MAX_PILOT_SUBJECTS),
     },
     maxCredits: integer(accountingValue.maxCredits, "CHARTMETRIC_PILOT_CREDIT_CAP_INVALID", 1, 100_000),
@@ -579,10 +603,13 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
           const queryParams: Record<string, string | readonly string[]> = {
             ...validated.endpoint.queryParams,
             ...(selectedItem ? { selectedTrackRef: selectedItem } : {}),
-            windowStartInclusive: window.startInclusive,
-            windowEndExclusive: window.endExclusive,
             limit: String(endpoint.pagination.limit),
           };
+          if (endpoint.operation === "ARTIST_FAN_STAT"
+            || ["ARTIST_PLAYLISTS", "ARTIST_RADIO", "TRACK_DETAIL"].includes(endpoint.family)) {
+            queryParams.since = window.startInclusive.slice(0, 10);
+            queryParams.until = new Date(Date.parse(window.endExclusive) - 86_400_000).toISOString().slice(0, 10);
+          }
           const endpointPath = selectedItem
             ? validated.endpoint.path.replace("{trackId}", selectedItem)
             : validated.endpoint.path;
@@ -689,6 +716,9 @@ export function planChartmetricCostPilot(input: unknown, options: { now?: () => 
   const maxCostMicroUsd = endpointCostMicroUsd + tokenCostMicroUsd;
   if (maxCredits > accounting.maxCredits || maxCostMicroUsd > accounting.maxCostMicroUsd) {
     fail("CHARTMETRIC_PILOT_COST_CAP_EXCEEDED", `Planned maximum ${maxCredits} credits exceeds the approved pilot cap.`, 403);
+  }
+  if (maxCredits > CHARTMETRIC_PILOT_MAX_APPROVED_CREDITS) {
+    fail("CHARTMETRIC_PILOT_COMBINED_CAP_EXCEEDED", `Planned maximum ${maxCredits} credits exceeds the one-off 220-credit approval.`, 403);
   }
 
   const bySubject = subjects.map((subject) => {
