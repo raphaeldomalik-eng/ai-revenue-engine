@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
+import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
 
-const VIEWS = new Set(["needs-review", "active-leads", "high-intent", "follow-up-due", "incomplete-data", "existing-customers", "excluded", "all"]);
+const TODAY_LEAD_LIMIT = 2000;
+
+const VIEWS = new Set(["needs-review", "active-leads", "high-intent", "follow-up-due", "incomplete-data", "incomplete-work", "existing-customers", "excluded", "all"]);
 const SOURCE_CATEGORIES = new Set(["ALL", "DEMO_REQUEST", "TALK_TO_SALES", "TRIAL_STARTED", "PRODUCT_ENQUIRY", "RESOURCE_DOWNLOAD", "TEMPLATE_DOWNLOAD", "NEWSLETTER_SIGNUP", "INTERNAL_TEST"]);
 const CLASSIFICATIONS = new Set(["ALL", "NEEDS_REVIEW", "GENUINE_PROSPECT", "EXISTING_CUSTOMER", "PARTNER", "SUPPLIER", "COMPETITOR", "TICKETING_PROVIDER", "INTERNAL", "TEST_SYNTHETIC", "OTHER_NON_LEAD"]);
 const INTENTS = new Set(["ALL", "VERY_HIGH", "HIGH", "MEDIUM", "LOW", "NURTURE", "EXCLUDED"]);
@@ -16,6 +19,15 @@ async function readAccess(client: Awaited<ReturnType<typeof createServerSupabase
   const { data: member, error } = await client.from("revenue_members").select("member_role, active").eq("user_id", auth.user.id).maybeSingle();
   if (error || !member?.active) return { error: NextResponse.json({ message: "Active membership is required." }, { status: 403 }) };
   return { access: String(member.member_role).toUpperCase() as "VIEWER" | "OPERATOR" | "ADMIN", memberRole: String(member.member_role).toLowerCase(), userId: auth.user.id };
+}
+
+// Team display names come from the existing Supabase Auth identity through
+// revenue_member_directory() (active members only). Until that migration is applied the plain
+// membership list is used and owners show as "Teammate xxxxxxxx".
+async function readMembers(client: Awaited<ReturnType<typeof createServerSupabaseClient>>) {
+  const directory = await client.rpc("revenue_member_directory");
+  if (!directory.error) return { data: (directory.data ?? []) as Array<{ user_id: string; member_role: string; active: boolean; display_name: string | null }>, error: null };
+  return client.from("revenue_members").select("user_id,member_role,active").eq("active", true);
 }
 
 function oneOf(value: string | null, choices: Set<string>, fallback: string) {
@@ -42,7 +54,7 @@ export async function GET(request: Request) {
       client.from("incoming_lead_notes").select("*").eq("incoming_lead_id", leadId).order("created_at", { ascending: false }),
       client.from("incoming_submissions").select("*").eq("incoming_lead_id", leadId).order("occurred_at", { ascending: false }),
       client.from("activities").select("*").eq("incoming_lead_id", leadId).order("occurred_at", { ascending: false }),
-      client.from("revenue_members").select("user_id,member_role,active").eq("active", true),
+      readMembers(client),
     ]);
     if (leadError || changesError || notesError || submissionsError || activitiesError || membersError) return NextResponse.json({ message: "Incoming Leads data is unavailable until the V1 migration is applied." }, { status: 503 });
     if (!lead) return NextResponse.json({ message: "Incoming lead not found." }, { status: 404 });
@@ -53,7 +65,22 @@ export async function GET(request: Request) {
       lead.account_id ? client.from("research_evidence").select("id,evidence_type,claim,source_url,source_title,observed_at,confidence,created_at").eq("account_id", lead.account_id).order("created_at", { ascending: false }).limit(25) : Promise.resolve({ data: [], error: null }),
     ]);
     if (account.error || contact.error || opportunity.error || evidence.error) return NextResponse.json({ message: "Incoming lead enrichment evidence is unavailable." }, { status: 503 });
-    return NextResponse.json({ access: access.access, lead, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, evidence: evidence.data ?? [] });
+    const candidates = lead.account_id ? await client.from('product_opportunities').select('id,stage').eq('account_id',lead.account_id).eq('product_id',lead.product_id).not('stage','in','(converted,disqualified,lost)') : {data:[],error:null};
+    if (candidates.error) return NextResponse.json({message:'Opportunity candidates are unavailable.'},{status:503});
+    return NextResponse.json({ access: access.access, lead, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
+  }
+
+  if (url.searchParams.get("view") === "today") {
+    const segment = url.searchParams.get("segment");
+    if (segment && !(ATTENTION_SEGMENTS as readonly string[]).includes(segment)) return NextResponse.json({ message: "Attention segment is invalid." }, { status: 400 });
+    // select("*") keeps the board readable before optional hold columns exist; RLS still governs every row.
+    const [open, membersResult] = await Promise.all([
+      client.from("incoming_leads").select("*").eq("is_test", false).not("stage", "in", "(CONVERTED,DISQUALIFIED,LOST)").order("last_activity_at", { ascending: false }).limit(TODAY_LEAD_LIMIT),
+      readMembers(client),
+    ]);
+    if (open.error || membersResult.error) return NextResponse.json({ message: "Today's sales priorities are unavailable." }, { status: 503 });
+    const board = buildAttentionBoard((open.data ?? []) as AttentionLead[], { ownerId: url.searchParams.get("mine") === "1" ? access.userId : null, segment: segment as AttentionSegment | null });
+    return NextResponse.json({ access: access.access, userId: access.userId, members: membersResult.data ?? [], board, truncated: (open.data?.length ?? 0) >= TODAY_LEAD_LIMIT });
   }
 
   const view = oneOf(url.searchParams.get("view"), VIEWS, "needs-review");
@@ -70,7 +97,7 @@ export async function GET(request: Request) {
   const pageSize = [25, 50, 100].includes(Number(url.searchParams.get("pageSize"))) ? Number(url.searchParams.get("pageSize")) : 25;
   if (!view || !source || !classification || !intent || !stage || !followUpState || !dataQualityState || !enrichmentState || search.length > 200) return NextResponse.json({ message: "One or more incoming lead filters are invalid." }, { status: 400 });
 
-  const membersResult = await client.from("revenue_members").select("user_id,member_role,active").eq("active", true);
+  const membersResult = await readMembers(client);
   if (membersResult.error) return NextResponse.json({ message: "Incoming Lead members are unavailable." }, { status: 503 });
   const members = membersResult.data ?? [];
   const ownerId = owner === "ALL" || owner === "UNASSIGNED" ? null : members.some((member) => member.user_id === owner) ? owner : null;
@@ -88,7 +115,18 @@ export async function GET(request: Request) {
   ]);
   if (queue.error || metrics.error || sourceActivities.error) return NextResponse.json({ message: "Incoming Leads data is unavailable until the operator workspace migration is applied." }, { status: 503 });
   const leads = queue.data ?? [];
-  return NextResponse.json({ access: access.access, view, leads, totalCount: Number(leads[0]?.total_count ?? 0), metrics: { ...(metrics.data ?? {}), sourceActivities: sourceActivities.count ?? 0 }, members, page, pageSize });
+  if (leads.length) {
+    const holds=await client.from('incoming_leads').select('id,hold_reason,hold_review_condition,hold_review_at').in('id',leads.map((lead:any)=>lead.id));
+    if(holds.error) return NextResponse.json({message:'Lead workflow migration is required.'},{status:503});
+    for(const lead of leads) Object.assign(lead,holds.data?.find((row:any)=>row.id===lead.id));
+  }
+  for (const lead of leads as Array<Record<string, unknown>>) {
+    const owner = members.find((member) => member.user_id === lead.owner_id) as { display_name?: string | null } | undefined;
+    if (owner?.display_name && !lead.owner_display_name) lead.owner_display_name = owner.display_name;
+  }
+  const totals=await client.from('incoming_leads').select('id',{count:'exact',head:true});
+  if(totals.error) return NextResponse.json({message:'Lead totals are unavailable.'},{status:503});
+  return NextResponse.json({ access: access.access, view, leads, totalCount: Number(leads[0]?.total_count ?? 0), metrics: { ...(metrics.data ?? {}), sourceActivities: sourceActivities.count ?? 0,totalLeads:totals.count??0 }, members, page, pageSize });
 }
 
 export async function POST(request: Request) {

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 const items = [
   ["/operator", "Overview"],
   ["/operator/catalogue", "Catalogue"],
-  ["/operator/incoming-leads", "Research"],
+  ["/operator/incoming-leads", "Incoming leads"],
   ["/operator/prospects", "Prospects"],
   ["/operator/outreach", "Communications"],
   ["/operator/runs", "Runs"],
