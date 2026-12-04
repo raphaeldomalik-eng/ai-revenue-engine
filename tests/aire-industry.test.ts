@@ -10,6 +10,7 @@ import { industryRead } from "../src/industry/api.ts";
 import { partyKeys } from "../src/industry/contracts.ts";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 import { processIndustryExtraction } from "../src/industry/process.ts";
+import { replayRetainedResult, selectRetained, type RetainedResultRow } from "../src/industry/replay.ts";
 import { entityHandoff, relationshipHandoff } from "../src/industry/projections.ts";
 import { IndustryStore } from "../src/industry/store.ts";
 import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
@@ -285,5 +286,49 @@ test("Slice 5 code adds no unapproved cross-product contract or sibling import",
     const text = await readFile(file, "utf8");
     for (const id of text.match(/(?:nexus|event-suite|intelligence)\.[a-z0-9-]+(?:\.[a-z0-9-]+)*\.v\d+/gi) ?? []) assert.ok(allowed.has(id), `${file}: ${id}`);
     for (const rule of boundary.forbiddenAddedPatterns) assert.doesNotMatch(text, new RegExp(rule.pattern, "i"), file);
+  }
+});
+
+test("cache-only replay of retained listings: real names only, one record per party, repeat replay reuses evidence", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc);
+  const industry = new IndustryStore(rpc);
+  const fetchBefore = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = (async () => { fetches += 1; throw new Error("NETWORK_BLOCKED"); }) as typeof fetch;
+  const event = (title: string, performers: string[], organiser: string | null) => ({ title, performers, organiser, venueText: "The Harbour Room", sourceEventUrl: `https://harbourroom.example/events/${title.toLowerCase().replace(/\W+/g, "-")}`, startAt: "2026-12-12T20:00:00.000Z" });
+  const row = (key: string, createdAt: string, events: unknown[], url = "https://harbourroom.example/"): RetainedResultRow => ({ key, createdAt, source: { verifiedUrl: url, observedAt: createdAt }, subject: { entityType: "VENUE" }, crawlStatus: "COMPLETED", events, contacts: [] });
+  const rowsIn = [
+    row("old", "2026-11-01T00:00:00.000Z", [event("Old listing", ["Gone Act"], null)]),
+    row("latest", "2026-11-20T00:00:00.000Z", [
+      event("Cairn Echo with Tidewater", ["Cairn Echo", "Tidewater", "Organization"], "Harbour Promotions"),
+      event("FREE Tickets night", ["FREE Tickets", "Taylor Swift Open Mic + Swiftie Meet Up"], "The Harbour Room"),
+      event("Cairn Echo returns", ["Cairn Echo"], "Harbour Promotions"),
+    ]),
+    row("empty", "2026-11-20T00:00:00.000Z", [], "https://quietbar.example/"),
+    { ...row("failed", "2026-11-21T00:00:00.000Z", [event("x", ["Someone"], null)], "https://brokenvenue.example/"), crawlStatus: "FAILED" },
+  ];
+  try {
+    const selected = selectRetained(rowsIn, null);
+    assert.deepEqual(selected.map((s) => [s.host, s.row.key]), [["harbourroom.example", "latest"]], "latest per host, with listings, completed only");
+    assert.equal(selectRetained(rowsIn, "bristol").length, 0, "a market term narrows the selection");
+    const first = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, market: "GB", originatingProduct: "ai_revenue_engine" });
+    assert.equal(first.label, "The Harbour Room");
+    const labels = (await rows(db, "select label from aire_industry_entity order by label")).map((r) => r.label);
+    assert.deepEqual(labels, ["Cairn Echo", "Harbour Promotions", "The Harbour Room", "Tidewater"], "schema type names, ticket wording, titles and the venue as its own organiser are not parties");
+    const relationships = await rows(db, `select f.label f, x.relation, t.label t from aire_industry_relationship x join aire_industry_entity f on f.id = x.from_entity_id join aire_industry_entity t on t.id = x.to_entity_id order by 1, 2`);
+    assert.deepEqual(relationships.map((r) => `${r.f} ${r.relation} ${r.t}`), ["Cairn Echo PERFORMS_AT The Harbour Room", "Harbour Promotions PROMOTES_AT The Harbour Room", "Tidewater PERFORMS_AT The Harbour Room"]);
+    const counts = async () => (await rows(db, `select (select count(*)::int from aire_industry_entity) e, (select count(*)::int from aire_industry_relationship) r,
+      (select count(*)::int from aire_industry_relationship_evidence) ev, (select count(*)::int from aire_pipeline_work_item where state not in ('HELD','STOPPED')) runnable`))[0];
+    const before = await counts();
+    const again = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, market: "GB", originatingProduct: "ai_revenue_engine" });
+    assert.deepEqual(await counts(), before, "a repeat replay adds no record, relationship or evidence");
+    assert.equal(again.industry!.relationships.created, 0);
+    assert.equal(before.runnable, 0, "replay spawns no crawl: parties without a site wait on the held lookup");
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.fetch = fetchBefore;
   }
 });

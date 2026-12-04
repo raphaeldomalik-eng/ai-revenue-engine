@@ -57,6 +57,20 @@ function cleanName(value: string): string {
 const PERSON_NAME = /^[A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){1,3}$/;
 const NAV_WORDS = new Set(["home", "about", "about us", "contact", "news", "roster", "artists", "our artists", "clients", "privacy", "privacy policy", "terms", "team", "events", "tickets", "shop", "menu", "more", "read more", "listen", "watch", "instagram", "facebook", "twitter", "x", "tiktok", "youtube", "spotify", "back", "next", "previous", "login", "sign in", "cookies"]);
 
+// Stored event listings put schema.org type names, ticket wording and whole event titles where a
+// performer or organiser name belongs, and venues often list themselves as the organiser. Those are
+// not parties: dropping them keeps the catalogue to names a listing actually gives.
+const SCHEMA_TYPE = /^(organi[sz]ation|person|performer|performing ?group|music ?group|event|music ?event|place|thing|local ?business|various( artists)?|tba|tbc|support|special guests?|guests?)$/i;
+const NOT_A_NAME = /\b(free|tickets?|open mic|meet ?up|in concert|club night|sessions|an evening with|orchestra concert|film)\b|\+|\b(19|20)\d\d\b/i;
+const comparable = (value: string) => value.toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
+
+function listedName(raw: string, sourceLabel: string): string | null {
+  const name = cleanName(raw);
+  if (name.length < 2 || name.length > 60 || name.split(" ").length > 6 || !/[a-z]/i.test(name)) return null;
+  if (SCHEMA_TYPE.test(name) || NOT_A_NAME.test(name)) return null;
+  return comparable(name) === comparable(sourceLabel) ? null : name;
+}
+
 type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 
 function party(name: string, kind: IndustryKind, roles: IndustryRole[], extra: Partial<Party> = {}): Party {
@@ -272,12 +286,12 @@ export function extractIndustryMentions(params: {
     const url = event.sourceEventUrl;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
       for (const performer of event.performers.slice(0, 6)) {
-        if (cleanName(performer).length >= 2 && !/^various$/i.test(performer.trim())) {
-          link(party(cleanName(performer), "CREATIVE_ENTITY", ["ARTIST"]), "PERFORMS_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Listed performer: ${event.title}`);
-        }
+        const name = listedName(performer, sourceLabel);
+        if (name) link(party(name, "CREATIVE_ENTITY", ["ARTIST"]), "PERFORMS_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Listed performer: ${event.title}`);
       }
-      if (event.organiser && cleanName(event.organiser).length >= 3) {
-        link(party(cleanName(event.organiser), "ORGANISATION", ["PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
+      const organiser = event.organiser ? listedName(event.organiser, sourceLabel) : null;
+      if (organiser && organiser.length >= 3) {
+        link(party(organiser, "ORGANISATION", ["PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
       }
     } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
       link(party(cleanName(event.venueText), "VENUE", ["VENUE"]), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
