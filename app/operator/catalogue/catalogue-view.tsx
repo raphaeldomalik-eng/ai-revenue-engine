@@ -312,6 +312,7 @@ export function CatalogueView() {
           <p>
             {totalCount.toLocaleString()} entities · Nexus-backed discovery estate & cross-product routing
           </p>
+          <p><a className="catalogue-industry-link" href="/operator/catalogue/industry">Music industry: artists, agents, promoters, venues and suppliers →</a></p>
         </div>
         <div className="catalogue-header-badges">
           <div className="catalogue-stat-badge" title="Total accounted entities in production catalogue">

@@ -29,6 +29,9 @@ export type IdentityResolution = {
   freshResult: IdentityLookup["latestResult"];
 };
 
+// Shared with the industry catalogue so its name keys match pipeline subject keys exactly.
+export function subjectSlug(value: string) { return slug(value); }
+
 function slug(value: string) {
   return value.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/&/g, " and ")
     .replace(/\b(the|ltd|limited|llp|plc|inc)\b/g, " ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");

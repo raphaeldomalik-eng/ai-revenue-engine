@@ -10,15 +10,25 @@ import { intakeObservation, operatorObservation } from '../../src/pipeline/intak
 import { PipelineInputError } from '../../src/pipeline/contracts.ts';
 import { runPipelineWorker } from '../../src/pipeline/worker.ts';
 import { InMemoryNexusResultStore } from '../../src/nexus/executor.ts';
-import { pipelineSeedObservations, previewFixtureExecutor } from './pipeline-fixtures.ts';
+import { pipelineSeedObservations } from './pipeline-fixtures.ts';
 import { bristolScope, fixtureTicketmasterFetch, johannesburgScope } from './discovery-fixtures.ts';
 import { decorateOverview, discoveryFailure } from '../../src/discovery/api.ts';
 import { validateScope } from '../../src/discovery/contracts.ts';
 import { planScope } from '../../src/discovery/planner.ts';
 import { DiscoveryStore } from '../../src/discovery/store.ts';
 import { fetchTicketmasterScope } from '../../src/discovery/ticketmaster.ts';
+import { industryAction, industryFailure, industryRead } from '../../src/industry/api.ts';
+import { IndustryStore } from '../../src/industry/store.ts';
+import { resultStoreTerminalUrlHistory } from '../../src/nexus/source-discovery/terminal-url-history.ts';
+import { deadArtistUrl, industryFixtureExecutor, industrySeedObservations } from './industry-fixtures.ts';
 
-const state = globalThis as typeof globalThis & { aireLeadPreviewDb?: Promise<PGlite> };
+const state = globalThis as typeof globalThis & { aireLeadPreviewDb?: Promise<PGlite>; aireIndustryResults?: Promise<InMemoryNexusResultStore> };
+// One retained result store for every preview worker run, so the crawler's dead-page history (the
+// fictional 404 roster site) persists and is never fetched or queued again.
+function previewResults() {
+  state.aireIndustryResults ??= (async () => { const store = new InMemoryNexusResultStore(); await resultStoreTerminalUrlHistory(store).set({ url: deadArtistUrl, status: 404, observedAt: '2026-11-01T00:00:00.000Z', source: 'DIRECT_HTTP_RESPONSE' }); return store; })();
+  return state.aireIndustryResults;
+}
 export function previewEnabled() {
   if (process.env.AIRE_LEAD_PREVIEW !== '1') return false;
   if (process.env.VERCEL || Object.keys(process.env).some(key => /SUPABASE|OPENAI_API_KEY|APOLLO_API_KEY/.test(key) && process.env[key])) throw Error('Preview refuses hosted deployment or live provider configuration');
@@ -59,7 +69,7 @@ async function database() {
     const db = await createPreviewDatabase(path.resolve(`scratch/aire-123-preview-${key}`));
     for (const scenario of ['demo','trial','held']) await receiveScenario(db,scenario);
     // Fictional pipeline observations, routed by the real intake path. The pipeline stays paused.
-    await asService(db, async tx => { const store = new PipelineStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)); for (const seed of pipelineSeedObservations) await intakeObservation(seed, store); });
+    await asService(db, async tx => { const store = new PipelineStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)); for (const seed of [...pipelineSeedObservations, ...industrySeedObservations]) await intakeObservation(seed, store); });
     // Fictional discovery scopes (Bristol for LTH/Global/Resources, Johannesburg for Ticket Report).
     await asService(db, async tx => { const discovery = new DiscoveryStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)); await discovery.upsertScope(validateScope(bristolScope), 'Preview fixture scope'); await discovery.upsertScope(validateScope(johannesburgScope), 'Preview fixture scope'); });
     return db;
@@ -75,7 +85,8 @@ async function pipelinePreview(db: PGlite, request: Request, actor: { id: string
     const body=await request.json();
     if (body.action==='PREVIEW_RUN_WORKER') {
       if (!['operator','admin'].includes(actor.role)) return NextResponse.json({message:'Active operator access is required.'},{status:403});
-      const report=await asService(db,tx=>runPipelineWorker({store:memberStore(tx),discovery:new DiscoveryStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)),resultStore:new InMemoryNexusResultStore(),executeSourceDiscovery:previewFixtureExecutor as any,workerId:'preview-fixture-worker',batchSize:5,leaseSeconds:120}));
+      const resultStore=await previewResults();
+      const report=await asService(db,tx=>runPipelineWorker({store:memberStore(tx),discovery:new DiscoveryStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)),industry:new IndustryStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)),resultStore,executeSourceDiscovery:industryFixtureExecutor as any,workerId:'preview-fixture-worker',batchSize:5,leaseSeconds:120}));
       return NextResponse.json({report});
     }
     if (body.action==='INTAKE') return NextResponse.json({result:await asMember(db,actor.id,tx=>intakeObservation(operatorObservation(body,actor.id),memberStore(tx)))});
@@ -105,7 +116,8 @@ async function discoveryPreview(db: PGlite, request: Request, actor: { id: strin
     }
     if (body.action==='PREVIEW_RUN_WORKER') {
       if (!['operator','admin'].includes(actor.role)) return NextResponse.json({message:'Active operator access is required.'},{status:403});
-      const report=await asService(db,tx=>{ const rpc=rpcFor(tx); return runPipelineWorker({store:new PipelineStore(rpc),discovery:new DiscoveryStore(rpc),resultStore:new InMemoryNexusResultStore(),executeSourceDiscovery:previewFixtureExecutor as any,
+      const resultStore=await previewResults();
+      const report=await asService(db,tx=>{ const rpc=rpcFor(tx); return runPipelineWorker({store:new PipelineStore(rpc),discovery:new DiscoveryStore(rpc),industry:new IndustryStore(rpc),resultStore,executeSourceDiscovery:industryFixtureExecutor as any,
         structuredProviders:{TICKETMASTER:(scope,maxRequests)=>fetchTicketmasterScope({apiKey:'preview-fixture-no-network',scope,maxRequests,fetchImpl:fixtureTicketmasterFetch(),sleep:async()=>{}})},
         workerId:'preview-fixture-worker',batchSize:6,leaseSeconds:120}); });
       return NextResponse.json({report});
@@ -113,6 +125,23 @@ async function discoveryPreview(db: PGlite, request: Request, actor: { id: strin
     return NextResponse.json({message:'Unknown discovery action.'},{status:400});
   } catch (error) {
     const { status, body } = discoveryFailure(error);
+    return NextResponse.json(body,{status});
+  }
+}
+
+// Same member-checked industry RPCs and shared handlers as /api/industry. No preview-only action:
+// industry records arrive from the fixture worker runs on the Pipeline and Discovery pages.
+async function industryPreview(db: PGlite, request: Request, actor: { id: string; role: string; access: string }) {
+  const storeFor = (tx: { query: PGlite['query'] }) => new IndustryStore(sqlRpc((sql,args)=>tx.query(sql,args) as any));
+  try {
+    if (request.method==='GET') { const url=new URL(request.url); return NextResponse.json({...await asMember(db,actor.id,tx=>industryRead(storeFor(tx),url.searchParams.get('view')??'overview',url.searchParams)),preview:true}); }
+    const body=await request.json();
+    if (JSON.stringify(body).length>5_000) return NextResponse.json({message:'Request is too large.'},{status:413});
+    const result=await asMember(db,actor.id,tx=>industryAction(storeFor(tx),body));
+    if (result===null) return NextResponse.json({message:'Unknown industry action.'},{status:400});
+    return NextResponse.json({result});
+  } catch (error) {
+    const { status, body } = industryFailure(error);
     return NextResponse.json(body,{status});
   }
 }
@@ -128,6 +157,7 @@ export async function previewApi(request: Request) {
     const db=await database();
     if (url.pathname==='/api/pipeline') return await pipelinePreview(db,request,actor);
     if (url.pathname==='/api/discovery') return await discoveryPreview(db,request,actor);
+    if (url.pathname==='/api/industry') return await industryPreview(db,request,actor);
     if (request.method==='POST') {
       if (!['operator','admin'].includes(actor.role)) return NextResponse.json({message:'Active operator access is required.'},{status:403});
       const body=await request.json();
