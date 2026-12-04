@@ -80,13 +80,26 @@ function buildScheduledRequestPayload(item: ChartmetricRefreshScheduleItem, nowI
 export function planDueChartmetricRefreshes(
   dueItems: ChartmetricRefreshScheduleItem[],
   nowIso: string,
+  rejectedScheduleIds: string[] = [],
 ): PlannedChartmetricRefresh[] {
   const weekBucket = nowIso.slice(0, 10);
   const grouped = new Map<string, PlannedChartmetricRefresh>();
 
   for (const item of dueItems) {
     const payload = buildScheduledRequestPayload(item, nowIso, weekBucket);
-    const validated = validateChartmetricBrokerRequest(payload);
+    let validated: ReturnType<typeof validateChartmetricBrokerRequest>;
+    try {
+      validated = validateChartmetricBrokerRequest(payload);
+    } catch {
+      rejectedScheduleIds.push(item.scheduleId);
+      continue;
+    }
+    // A schedule row may only refresh the isolation scope its own product/tenant resolves to;
+    // a mislabelled row must never write a private payload into SHARED_INTERNAL or another tenant.
+    if (validated.isolationScope !== item.isolationScope) {
+      rejectedScheduleIds.push(item.scheduleId);
+      continue;
+    }
     const dedupeKey = `${validated.isolationScope}:${validated.cacheKeySha256}`;
     const existing = grouped.get(dedupeKey);
     if (existing) {
@@ -117,15 +130,26 @@ export async function executeDueChartmetricRefreshes(
   const maxRequests = Math.max(1, Math.min(options.maxRequestsPerRun ?? 10, 50));
 
   const due = await options.store.listDueSchedules(nowIso, maxRequests * 3);
-  const planned = planDueChartmetricRefreshes(due, nowIso);
+  const rejected: string[] = [];
+  const planned = planDueChartmetricRefreshes(due, nowIso, rejected);
   const selected = planned.slice(0, maxRequests);
 
   let completed = 0;
   let cached = 0;
-  let denied = 0;
+  let denied = rejected.length;
+  const retryIso = new Date(nowMs + 24 * 3_600_000).toISOString();
+  for (const scheduleId of rejected) {
+    await options.store.markScheduleRun(scheduleId, "REJECTED_SCOPE_INVALID", nowIso, retryIso);
+  }
   let failed = 0;
   let creditsCharged = 0;
-  const results: ChartmetricScheduledRunSummary["results"] = [];
+  const results: ChartmetricScheduledRunSummary["results"] = rejected.map((scheduleId) => ({
+    scheduleId,
+    coalescedScheduleIds: [],
+    status: "DENIED" as const,
+    reasonCode: "CHARTMETRIC_SCHEDULE_SCOPE_INVALID",
+    creditsCharged: 0,
+  }));
 
   for (const plan of selected) {
     const item = plan.primarySchedule;

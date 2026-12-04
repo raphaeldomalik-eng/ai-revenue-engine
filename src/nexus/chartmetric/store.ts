@@ -74,8 +74,36 @@ export type ChartmetricReserveOutcome =
         | "ALLOWANCE_INACTIVE"
         | "ALLOWANCE_EXPIRED"
         | "CREDITS_EXHAUSTED"
-        | "IN_FLIGHT_DUPLICATE";
+        | "IN_FLIGHT_DUPLICATE"
+        | "IDEMPOTENCY_KEY_REUSED";
     };
+
+/** The original request scope an idempotency key is permanently bound to. */
+export interface ChartmetricReplayBinding {
+  cacheKeySha256: string;
+  isolationScope: string;
+  originatingProduct?: string | null;
+  tenantScopeId?: string | null;
+  intendedUse?: string | null;
+  operation?: string | null;
+}
+
+/**
+ * An idempotency key may only replay the exact request scope that first claimed it.
+ * Rows written before scope fields were recorded still bind on isolation scope + cache key,
+ * which already encode tenant, operation, path and parameters.
+ */
+export function chartmetricReplayBindingMatches(
+  prior: ChartmetricReplayBinding,
+  input: Pick<ChartmetricReserveInput, "cacheKeySha256" | "isolationScope" | "originatingProduct" | "tenantScopeId" | "intendedUse" | "operation">,
+): boolean {
+  if (prior.cacheKeySha256 !== input.cacheKeySha256 || prior.isolationScope !== input.isolationScope) return false;
+  if (prior.originatingProduct !== undefined && prior.originatingProduct !== input.originatingProduct) return false;
+  if (prior.tenantScopeId !== undefined && (prior.tenantScopeId ?? null) !== (input.tenantScopeId ?? null)) return false;
+  if (prior.intendedUse !== undefined && prior.intendedUse !== input.intendedUse) return false;
+  if (prior.operation !== undefined && prior.operation !== input.operation) return false;
+  return true;
+}
 
 export interface ChartmetricSettleInput {
   reservationId: string;
@@ -267,6 +295,10 @@ export class InMemoryChartmetricBrokerStore implements ChartmetricBrokerStore {
       idempotencyKey: string;
       cacheKeySha256: string;
       isolationScope: string;
+      originatingProduct: string;
+      tenantScopeId: string | null;
+      intendedUse: string;
+      operation: string;
       state: "RESERVED" | "CONSUMED" | "FAILED" | "RELEASED" | "DENIED";
       creditsReserved: number;
       creditsCharged: number;
@@ -336,6 +368,9 @@ export class InMemoryChartmetricBrokerStore implements ChartmetricBrokerStore {
       if (priorReservationId) {
         const prior = this.ledger.get(priorReservationId);
         if (prior) {
+          if (!chartmetricReplayBindingMatches(prior, input)) {
+            return { state: "DENIED", reason: "IDEMPOTENCY_KEY_REUSED" };
+          }
           if (prior.state === "RESERVED") {
             return { state: "DENIED", reason: "IN_FLIGHT_DUPLICATE" };
           }
@@ -398,6 +433,10 @@ export class InMemoryChartmetricBrokerStore implements ChartmetricBrokerStore {
         idempotencyKey: input.idempotencyKey,
         cacheKeySha256: input.cacheKeySha256,
         isolationScope: input.isolationScope,
+        originatingProduct: input.originatingProduct,
+        tenantScopeId: input.tenantScopeId,
+        intendedUse: input.intendedUse,
+        operation: input.operation,
         state: "RESERVED",
         creditsReserved: input.creditsRequested,
         creditsCharged: 0,

@@ -8,7 +8,9 @@ export const runtime = "nodejs";
  * Shared metered Chartmetric execution endpoint (`POST /api/integrations/nexus/chartmetric`).
  *
  * Security & cost invariants:
- * - Authenticated via AIRE's existing HMAC transport (`x-nexus-timestamp`, `x-nexus-signature`, `NEXUS_HMAC_SECRET`).
+ * - Authenticated via AIRE's existing HMAC envelope (`x-nexus-timestamp`, `x-nexus-signature`) signed with a
+ *   product-specific consumer secret (`AIRE_CHARTMETRIC_{PI,NEXUS,ACP}_HMAC_SECRET`). The verifying secret fixes the
+ *   product, isolation mode, tenants and intended uses; the legacy shared `NEXUS_HMAC_SECRET` is refused here.
  * - Live upstream requests remain CLOSED unless `AIRE_CHARTMETRIC_LIVE_ENABLED=true`,
  *   `CHARTMETRIC_REFRESH_TOKEN` is provisioned, and a durable active allowance exists in Supabase.
  * - Cached observations may be returned at 0 credits within strict isolation scope (`SHARED_INTERNAL`
@@ -17,8 +19,8 @@ export const runtime = "nodejs";
 export async function POST(request: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const serviceKey = (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
-  const secret = process.env.NEXUS_HMAC_SECRET?.trim();
-  if (!url || !serviceKey || !secret) {
+  const secret = process.env.NEXUS_HMAC_SECRET?.trim() ?? "";
+  if (!url || !serviceKey) {
     return Response.json({ code: "CHARTMETRIC_BROKER_CONFIGURATION_MISSING" }, { status: 503 });
   }
 

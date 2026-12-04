@@ -378,21 +378,27 @@ test("HMAC-signed broker and status HTTP handlers reject unsigned callers and ne
   assert.equal(statusJson.credentialCustody.liveEnabled, false);
   assert.equal(statusJson.allowance.creditsRemaining, 488);
 
-  // Signed broker POST fails closed (HTTP 409) when AIRE_CHARTMETRIC_LIVE_ENABLED is false
+  // The legacy shared secret authenticates but identifies no product: broker POST refuses it (403).
   const envPayload = makeRequest();
-  const envelope = buildNexusEnvelope(envPayload, SECRET, ts);
-  const signedBroker = await handleChartmetricBrokerHttpRequest(
-    new Request("https://aire.example/api/integrations/nexus/chartmetric", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-nexus-timestamp": envelope.timestamp,
-        "x-nexus-signature": envelope.signature,
-      },
-      body: envelope.body,
-    }),
-    { secret: SECRET, store, env: { CHARTMETRIC_REFRESH_TOKEN: "super-secret-value" }, now: () => NOW_MS },
-  );
+  const legacyEnvelope = buildNexusEnvelope(envPayload, SECRET, ts);
+  const nexusSecret = "nexus-consumer-secret-0123456789abcdef";
+  const brokerEnv = { CHARTMETRIC_REFRESH_TOKEN: "super-secret-value", NEXUS_HMAC_SECRET: SECRET, AIRE_CHARTMETRIC_NEXUS_HMAC_SECRET: nexusSecret };
+  const post = (body: string, signature: string) =>
+    handleChartmetricBrokerHttpRequest(
+      new Request("https://aire.example/api/integrations/nexus/chartmetric", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-nexus-timestamp": ts, "x-nexus-signature": signature },
+        body,
+      }),
+      { secret: SECRET, store, env: brokerEnv, now: () => NOW_MS },
+    );
+  const legacyBroker = await post(legacyEnvelope.body, legacyEnvelope.signature);
+  assert.equal(legacyBroker.status, 403);
+  assert.equal((await legacyBroker.json()).code, "CHARTMETRIC_CONSUMER_PRINCIPAL_REQUIRED");
+
+  // Signed by the Nexus principal, broker POST fails closed (HTTP 409) when AIRE_CHARTMETRIC_LIVE_ENABLED is false
+  const envelope = buildNexusEnvelope(envPayload, nexusSecret, ts);
+  const signedBroker = await post(envelope.body, envelope.signature);
   assert.equal(signedBroker.status, 409);
   const brokerBody = await signedBroker.json();
   assert.equal(brokerBody.reasonCode, "CHARTMETRIC_LIVE_DISABLED");

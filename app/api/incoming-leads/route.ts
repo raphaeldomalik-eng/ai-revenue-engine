@@ -93,8 +93,9 @@ export async function GET(request: Request) {
   const leads = queue.data ?? [];
   if (leads.length) {
     const holds=await client.from('incoming_leads').select('id,hold_reason,hold_review_condition,hold_review_at').in('id',leads.map((lead:any)=>lead.id));
-    if(holds.error) return NextResponse.json({message:'Lead workflow migration is required.'},{status:503});
-    for(const lead of leads) Object.assign(lead,holds.data?.find((row:any)=>row.id===lead.id));
+    // Hold metadata arrives with the held #123 lead-workflow migration. Until it is applied the existing
+    // queue keeps serving without hold fields rather than failing the whole operator list.
+    if(!holds.error) for(const lead of leads) Object.assign(lead,holds.data?.find((row:any)=>row.id===lead.id));
   }
   const totals=await client.from('incoming_leads').select('id',{count:'exact',head:true});
   if(totals.error) return NextResponse.json({message:'Lead totals are unavailable.'},{status:503});
