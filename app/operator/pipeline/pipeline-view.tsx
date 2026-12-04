@@ -14,7 +14,7 @@ type Overview = {
 
 const HOLD_REASONS: Record<string, string> = {
   PAID_PROVIDER_DISABLED: "Needs a paid provider (Google Places, Apollo or OpenAI). Paid providers are off until separately authorised.",
-  PROVIDER_NOT_ACTIVATED: "Needs a registry provider that is not activated for the pipeline.",
+  PROVIDER_NOT_ACTIVATED: "Needs a structured event or registry provider that is not activated. Activation is a separately authorised database and deployment change.",
   EXECUTION_NOT_ACTIVATED: "Recorded for later: this kind of work is not executable in phase 2.",
   HUMAN_REVIEW_REQUIRED: "Conflicting Nexus identities. Nexus identity review is needed before any work.",
   VERIFIED_SOURCE_REQUIRED: "No verified first-party source to crawl yet.",
@@ -29,7 +29,7 @@ const STOP_REASONS: Record<string, string> = {
   EXPANSION_BUDGET_STOPPED: "Budget stopped",
 };
 const PURPOSES: Record<string, string> = {
-  SOURCE_DISCOVERY: "Verified-source crawl", WEBSITE_RESOLUTION: "Website resolution", ENTITY_CLASSIFICATION: "Entity classification",
+  SOURCE_DISCOVERY: "Verified-source crawl", EVENT_PROVIDER_DISCOVERY: "Provider event discovery", WEBSITE_RESOLUTION: "Website resolution", ENTITY_CLASSIFICATION: "Entity classification",
   IDENTITY_REVIEW: "Identity review", LEGAL_IDENTITY_RESEARCH: "Legal identity", COMMERCIAL_RESEARCH: "Commercial research", BUYER_RESEARCH: "Buyer research",
 };
 const NEXT_ACTIONS: Record<string, string> = {

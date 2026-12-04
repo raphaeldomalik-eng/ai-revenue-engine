@@ -25,6 +25,9 @@ export type ExpansionSummary = {
   held: number;
   truncated: number;
   stopReason: string | null;
+  // Subjects routed from performer links, so event registration links to them instead of
+  // creating a second, name-only artist subject.
+  performerSubjects?: Array<{ performer: string; subjectKey: string; url: string }>;
 };
 
 function hash(value: string) {
@@ -87,6 +90,7 @@ export async function expandFromDiscoveryResult(params: {
       marketScope: typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB",
     }, store, { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: candidate.hopDepth, expansionMaxDepth: maxDepth });
     summary.routed += 1;
+    if (label) (summary.performerSubjects ??= []).push({ performer: label, subjectKey: result.subjectKey, url: candidate.candidateUrl });
     if (result.work?.outcome === "STOPPED") {
       summary.stopped += 1;
       summary.stopReason ??= result.work.stopReason ?? "EXPANSION_LIMIT";

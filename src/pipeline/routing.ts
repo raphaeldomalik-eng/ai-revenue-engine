@@ -182,6 +182,8 @@ export function routeObservation(observation: ObservationInput, identity: Identi
       verifiedSourceUrl: verifiedSource,
       requestedExtractors: extractors,
       venueName: s.venue ? observation.subjectLabel : null,
+      subjectLabel: observation.subjectLabel,
+      locality: observation.locality,
       marketScope: observation.marketScope,
     }));
   }

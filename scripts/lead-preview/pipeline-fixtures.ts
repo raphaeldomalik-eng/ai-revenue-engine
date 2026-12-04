@@ -18,10 +18,13 @@ export const pipelineSeedObservations = [
 const observedAt = '2026-12-04T09:30:00.000Z';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-function event(performer: string, links: string[], ticketUrl: string | null = null) {
+// Dated listings let the Slice 4 register reconcile them with provider evidence for the same night
+// (Cairn Echo, 15 Jan 2027, is also in the Ticketmaster-shaped discovery fixture).
+function event(performer: string, links: string[], ticketUrl: string | null = null, startAt: string | null = null) {
   return {
     title: `${performer} live`, sourceEventUrl: `https://harbour-rooms.example/events/${performer.toLowerCase().replace(/\W+/g, '-')}`,
     sourcePageUrl: 'https://harbour-rooms.example/events', performers: [performer], outboundArtistUrls: links, ticketUrl,
+    ...(startAt ? { startAt, timezone: 'Europe/London', timePrecision: 'EXPLICIT_INSTANT', venueText: 'Harbour Rooms' } : {}),
     sourceFingerprint: sha(performer), observedAt,
   };
 }
@@ -44,8 +47,8 @@ export async function previewFixtureExecutor(input: unknown) {
     identityFacts: failing ? [] : [fact('officialName', host.replace(/\.example$/, '').replace(/-/g, ' '))],
     publicContacts: [], venueFacts: [], imageCandidates: [], evidenceRefs: [],
     eventCandidates: host === 'harbour-rooms.example' ? [
-      event('Cairn Echo', ['https://cairnecho.example/', 'https://open.spotify.com/artist/fixture'], 'https://www.skiddle.com/e/fixture'),
-      event('Millgate Tones', ['https://millgatetones.example/']),
+      event('Cairn Echo', ['https://cairnecho.example/', 'https://open.spotify.com/artist/fixture'], 'https://www.skiddle.com/e/fixture', '2027-01-15T20:00:00.000Z'),
+      event('Millgate Tones', ['https://millgatetones.example/'], null, '2027-02-12T19:30:00.000Z'),
       event('Various', ['https://promoter-collective.example/showcase']),
     ] : [],
   };

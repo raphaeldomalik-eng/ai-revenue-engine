@@ -14,7 +14,7 @@ export class PipelineStoreError extends Error {
   }
 }
 
-const KNOWN_CODE = /\b(AIRE_PIPELINE_[A-Z_]+|REVENUE_MEMBER_REQUIRED)\b/;
+const KNOWN_CODE = /\b(AIRE_PIPELINE_[A-Z_]+|AIRE_DISCOVERY_[A-Z_]+|REVENUE_MEMBER_REQUIRED)\b/;
 function storeError(message: string) {
   return new PipelineStoreError(KNOWN_CODE.exec(message)?.[1] ?? "AIRE_PIPELINE_STORE_FAILED", message);
 }
@@ -50,7 +50,7 @@ export function sqlRpc(query: QueryLike): PipelineRpc {
   };
 }
 
-export type SubmitResult = { outcome: "CREATED" | "REPLAYED" | "DUPLICATE_ACTIVE" | "FRESH_RESULT_EXISTS" | "STOPPED"; workId: string; state: string; holdReason?: string | null; stopReason?: string | null; expansionBudgetId?: string | null };
+export type SubmitResult = { outcome: "CREATED" | "REPLAYED" | "DUPLICATE_ACTIVE" | "FRESH_RESULT_EXISTS" | "STOPPED" | "RELEASED"; workId: string; state: string; holdReason?: string | null; stopReason?: string | null; expansionBudgetId?: string | null };
 export type RecordResult = { outcome: "CREATED" | "REPLAYED"; observationId: string; nextAction: string; identityState: string; duplicateOf?: string | null; workItemId?: string | null };
 
 export class PipelineStore {

@@ -8,6 +8,10 @@ import {
   executeSourceDiscoveryRequest, sourceDiscoveryExecutionKey, sourceDiscoveryReplayable, SOURCE_DISCOVERY_EXECUTION_VERSION,
   type NexusResultStore, type SourceDiscoveryExecutorOptions,
 } from "../nexus/executor.ts";
+import { normaliseFirstPartyEvents } from "../discovery/first-party.ts";
+import { runProviderDiscovery, type StructuredProviders } from "../discovery/provider-worker.ts";
+import { registerEvents, type RegisterSummary } from "../discovery/register.ts";
+import type { DiscoveryStore } from "../discovery/store.ts";
 import { EXECUTABLE_PURPOSES, PAID_PROVIDERS, PipelineInputError, type WorkItem, type WorkOutcome } from "./contracts.ts";
 import { expandFromDiscoveryResult, type ExpansionSummary } from "./expansion.ts";
 import type { PipelineStore } from "./store.ts";
@@ -18,10 +22,16 @@ export type WorkerDeps = {
   executorOptions?: SourceDiscoveryExecutorOptions;
   // Defaults to the existing Nexus source-discovery executor; injectable for offline replay tests.
   executeSourceDiscovery?: typeof executeSourceDiscoveryRequest;
+  // Shared event register (Slice 4). Without it, first-party events stay in the stored result only.
+  discovery?: DiscoveryStore;
+  // Structured providers configured for this deployment. Absent = provider work is held.
+  structuredProviders?: StructuredProviders;
   now?: () => Date;
 };
 
-export type WorkerItemReport = { workId: string; purpose: string; subjectKey: string; outcome: WorkOutcome["kind"]; state: string | null; errorCode?: string; replayed?: boolean; expansion?: ExpansionSummary; leaseLost?: boolean };
+export type WorkerItemReport = { workId: string; purpose: string; subjectKey: string; outcome: WorkOutcome["kind"]; state: string | null; errorCode?: string; replayed?: boolean; expansion?: ExpansionSummary; events?: RegisterSummary; leaseLost?: boolean };
+
+const MARKET_TIMEZONES: Record<string, string> = { GB: "Europe/London", IE: "Europe/Dublin", ZA: "Africa/Johannesburg" };
 export type WorkerReport = { workerId: string; claimed: number; items: WorkerItemReport[] };
 
 function uuidFrom(seed: string) {
@@ -70,7 +80,40 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
   };
 }
 
-async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<{ outcome: WorkOutcome; replayed: boolean; expansion?: ExpansionSummary }> {
+async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary): Promise<RegisterSummary | undefined> {
+  if (!deps.discovery || !result.eventCandidates.length) return undefined;
+  const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
+  const context = {
+    originatingProduct: item.originating_product,
+    // Seed crawls planned from a discovery scope carry it in their trigger (observation:seed:<scope>:<hash>).
+    scopeKey: typeof item.payload.scopeKey === "string" ? item.payload.scopeKey : /^observation:seed:([a-z0-9][a-z0-9-]{2,63}):/.exec(item.trigger_ref ?? "")?.[1] ?? null,
+    market,
+    workItemId: item.id,
+    resultRef,
+    sourceSubject: {
+      subjectKey: item.subject_key,
+      entityType: item.subject_entity_type,
+      label: item.subject_label,
+      locality: typeof item.payload.locality === "string" ? item.payload.locality : null,
+      sourceUrl: result.source.verifiedUrl,
+    },
+  };
+  const { events } = normaliseFirstPartyEvents(result, context, MARKET_TIMEZONES[market] ?? null);
+  const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
+  return await registerEvents({
+    store: deps.store,
+    discovery: deps.discovery,
+    events,
+    context,
+    // Performer sites the crawl expansion already routed are linked, not routed a second time.
+    knownPerformerSubjects: new Map((expansion.performerSubjects ?? []).map((entry) => [entry.performer, entry.subjectKey])),
+    expansion: item.expansion_budget_id && item.depth < maxDepth
+      ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth }
+      : null,
+  });
+}
+
+async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<{ outcome: WorkOutcome; replayed: boolean; expansion?: ExpansionSummary; events?: RegisterSummary }> {
   const now = deps.now?.() ?? new Date();
   const request = sourceDiscoveryRequestFor(item, now);
   const executionKey = sourceDiscoveryExecutionKey(request.idempotencyKey, SOURCE_DISCOVERY_EXECUTION_VERSION, null);
@@ -97,11 +140,13 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   if (result.crawl.status === "COMPLETED" || result.crawl.status === "PARTIAL") {
     await deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef }, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
+    const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion);
     const evidenceFound = summary.identityFacts + summary.publicContacts + summary.venueFacts + summary.eventCandidates > 0;
     return {
       replayed,
       expansion,
-      outcome: { kind: evidenceFound || expansion.routed > 0 ? "SUCCEEDED" : "NO_FURTHER_ACTION", resultRef, resultSummary: { ...summary, expansion }, usage },
+      events,
+      outcome: { kind: evidenceFound || expansion.routed > 0 ? "SUCCEEDED" : "NO_FURTHER_ACTION", resultRef, resultSummary: { ...summary, expansion, ...(events ? { events } : {}) }, usage },
     };
   }
   const warning = result.crawl.warnings[0] ?? `Source discovery ${result.crawl.status.toLowerCase()}.`;
@@ -115,13 +160,17 @@ export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId
   let outcome: WorkOutcome;
   let replayed: boolean | undefined;
   let expansion: ExpansionSummary | undefined;
+  let events: RegisterSummary | undefined;
   try {
     if (item.provider_allowances.some((provider) => PAID_PROVIDERS.has(provider))) {
       outcome = { kind: "HELD", holdReason: "PAID_PROVIDER_DISABLED", usage: ZERO_USAGE };
     } else if (!EXECUTABLE_PURPOSES.has(item.purpose)) {
       outcome = { kind: "HELD", holdReason: "EXECUTION_NOT_ACTIVATED", usage: ZERO_USAGE };
+    } else if (item.purpose === "EVENT_PROVIDER_DISCOVERY") {
+      if (!deps.discovery) outcome = { kind: "HELD", holdReason: "PROVIDER_NOT_ACTIVATED", usage: ZERO_USAGE };
+      else ({ outcome, register: events } = await runProviderDiscovery(item, { store: deps.store, discovery: deps.discovery, providers: deps.structuredProviders, workerId, leaseSeconds }));
     } else {
-      ({ outcome, replayed, expansion } = await runSourceDiscovery(item, deps, workerId, leaseSeconds));
+      ({ outcome, replayed, expansion, events } = await runSourceDiscovery(item, deps, workerId, leaseSeconds));
     }
   } catch (error) {
     const code = error instanceof PipelineInputError ? error.code : (error as { code?: unknown })?.code;
@@ -137,7 +186,7 @@ export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId
   }
   try {
     const completed = await deps.store.complete(item.id, workerId, outcome);
-    return { workId: item.id, purpose: item.purpose, subjectKey: item.subject_key, outcome: outcome.kind, state: completed.state, errorCode: "errorCode" in outcome ? outcome.errorCode : undefined, replayed, expansion };
+    return { workId: item.id, purpose: item.purpose, subjectKey: item.subject_key, outcome: outcome.kind, state: completed.state, errorCode: "errorCode" in outcome ? outcome.errorCode : undefined, replayed, expansion, events };
   } catch (error) {
     const code = (error as { code?: unknown })?.code;
     return { workId: item.id, purpose: item.purpose, subjectKey: item.subject_key, outcome: outcome.kind, state: null, errorCode: typeof code === "string" ? code : "AIRE_PIPELINE_COMPLETE_FAILED", leaseLost: code === "AIRE_PIPELINE_LEASE_LOST" };

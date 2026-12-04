@@ -9,6 +9,7 @@ const items = [
   ["/operator/catalogue", "Catalogue"],
   ["/operator/incoming-leads", "Incoming leads"],
   ["/operator/pipeline", "Pipeline"],
+  ["/operator/discovery", "Discovery"],
   ["/operator/prospects", "Prospects"],
   ["/operator/outreach", "Communications"],
   ["/operator/runs", "Runs"],
@@ -28,7 +29,7 @@ export function OperatorShell({ children }: { children: React.ReactNode }) {
   return <div className="operator-app">
     <aside className="operator-sidebar">
       <Link href="/operator" className="operator-brand"><span className="brand-mark">RE</span><span><strong>AI Revenue Engine</strong><small>Operator workspace</small></span></Link>
-      <nav aria-label="Primary navigation" className="operator-nav">{items.filter(([href])=>!preview||href==='/operator/incoming-leads'||href==='/operator/pipeline').map(([href, label]) => {
+      <nav aria-label="Primary navigation" className="operator-nav">{items.filter(([href])=>!preview||href==='/operator/incoming-leads'||href==='/operator/pipeline'||href==='/operator/discovery').map(([href, label]) => {
         const active = href === "/operator" ? pathname === href : pathname.startsWith(href);
         return <Link className={active ? "operator-nav-link active" : "operator-nav-link"} href={href} key={href} aria-current={active ? "page" : undefined}><span className="nav-marker" />{label}</Link>;
       })}</nav>
