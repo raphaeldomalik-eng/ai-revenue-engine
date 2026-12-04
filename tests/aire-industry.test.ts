@@ -371,6 +371,15 @@ test("continuous acquisition: every reached source is recorded once as its own p
     globalThis.fetch = fetchBefore;
   }
 });
+test("least privilege: service_role cannot delete or truncate pipeline or catalogue tables, and keeps its writes", async () => {
+  const db = await createPreviewDatabase();
+  const tables = (await rows(db, "select tablename from pg_tables where schemaname = 'public' and (tablename like 'aire_industry_%' or tablename like 'aire_pipeline_%') order by 1")).map((r) => r.tablename);
+  assert.equal(tables.length, 14);
+  for (const table of tables) {
+    const p = (await rows(db, `select has_table_privilege('service_role', $1, 'DELETE') d, has_table_privilege('service_role', $1, 'TRUNCATE') t, has_table_privilege('service_role', $1, 'SELECT') s`, [`public.${table}`]))[0];
+    assert.deepEqual([p.d, p.t, p.s], [false, false, true], table);
+  }
+});
 test("replay attributes a market only where the stored evidence supports it", () => {
   const base = { events: [], contacts: [], facts: [] };
   assert.equal(marketFromEvidence("venue.co.uk", base).market, "GB", "UK domain");
