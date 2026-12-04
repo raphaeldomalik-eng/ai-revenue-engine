@@ -10,7 +10,7 @@ import { industryRead } from "../src/industry/api.ts";
 import { partyKeys } from "../src/industry/contracts.ts";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 import { processIndustryExtraction } from "../src/industry/process.ts";
-import { marketFromEvidence, replayRetainedResult, selectRetained, type RetainedResultRow } from "../src/industry/replay.ts";
+import { marketFromEvidence, replayRetainedResult, retainedRefFor, selectRetained, selectRetainedSources, type RetainedResultRow } from "../src/industry/replay.ts";
 import { entityHandoff, relationshipHandoff } from "../src/industry/projections.ts";
 import { IndustryStore } from "../src/industry/store.ts";
 import { CATALOGUE_READ_REQUEST, handleCatalogueReadRequest } from "../src/industry/nexus-read.ts";
@@ -334,6 +334,50 @@ test("cache-only replay of retained listings: real names only, one record per pa
     assert.equal(fetches, 0);
   } finally {
     globalThis.fetch = fetchBefore;
+  }
+});
+test("continuous acquisition: every reached source is recorded once as its own party, unresolved markets are reviewed once", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc);
+  const industry = new IndustryStore(rpc);
+  const fetchBefore = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = (async () => { fetches += 1; throw new Error("NETWORK_BLOCKED"); }) as typeof fetch;
+  const row = (key: string, url: string, facts: unknown[], crawlStatus = "COMPLETED", entityType = "VENUE"): RetainedResultRow =>
+    ({ key, createdAt: "2026-11-20T00:00:00.000Z", source: { verifiedUrl: url, observedAt: "2026-11-20T00:00:00.000Z" }, subject: { entityType }, crawlStatus, events: [], contacts: [], facts });
+  const rowsIn = [
+    row("quiet", "https://quietbar.example/", [{ fieldName: "explicitVenueName", value: "The Quiet Bar" }, { fieldName: "address", value: "4 Mill Road, Leeds, LS2 7EQ, United Kingdom" }]),
+    row("abroad", "https://elsewhere.example/", [{ fieldName: "siteName", value: "Elsewhere Hall" }]),
+    row("org", "https://someorg.example/", [{ fieldName: "siteName", value: "Some Org" }, { fieldName: "address", value: "1 Quay, Bristol, BS1 4DJ, United Kingdom" }], "COMPLETED", "ORGANISATION"),
+    row("broken", "https://broken.example/", [], "FAILED"),
+  ];
+  try {
+    const sources = selectRetainedSources(rowsIn);
+    assert.deepEqual(sources.map((s) => s.host), ["elsewhere.example", "quietbar.example", "someorg.example"], "every reached source, with or without listings; failed crawls excluded");
+    const results = [];
+    for (const { host, row: r } of sources) results.push(await replayRetainedResult({ store, industry, host, row: r, originatingProduct: "ai_revenue_engine" }));
+    assert.deepEqual(results.map((r) => r.skipped ?? "RECORDED"), ["MARKET_UNRESOLVED", "RECORDED", "NO_INDUSTRY_STATEMENTS"]);
+    const venue = await rows(db, "select e.label, e.kind, e.market, e.official_url, r.role, r.strength from aire_industry_entity e join aire_industry_role r on r.entity_id = e.id");
+    assert.deepEqual(venue.map((v) => `${v.label}|${v.kind}|${v.market}|${v.role}|${v.strength}`), ["The Quiet Bar|VENUE|GB|VENUE|STRONG"], "named from its own site, role from its own verified site");
+    for (const { row: r } of sources) assert.ok(await industry.retained(retainedRefFor(r.key)), `${r.key} is retained under the current version so it is not revisited`);
+    const before = (await rows(db, "select count(*)::int n from aire_industry_entity"))[0].n;
+    await replayRetainedResult({ store, industry, host: "quietbar.example", row: rowsIn[0]!, originatingProduct: "ai_revenue_engine" });
+    assert.equal((await rows(db, "select count(*)::int n from aire_industry_entity"))[0].n, before, "a repeat adds nothing");
+    assert.equal((await rows(db, "select count(*)::int n from aire_pipeline_work_item where state not in ('HELD','STOPPED')"))[0].n, 0, "no crawl is spawned");
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
+test("least privilege: service_role cannot delete or truncate pipeline or catalogue tables, and keeps its writes", async () => {
+  const db = await createPreviewDatabase();
+  const tables = (await rows(db, "select tablename from pg_tables where schemaname = 'public' and (tablename like 'aire_industry_%' or tablename like 'aire_pipeline_%') order by 1")).map((r) => r.tablename);
+  assert.equal(tables.length, 14);
+  for (const table of tables) {
+    const p = (await rows(db, `select has_table_privilege('service_role', $1, 'DELETE') d, has_table_privilege('service_role', $1, 'TRUNCATE') t, has_table_privilege('service_role', $1, 'SELECT') s`, [`public.${table}`]))[0];
+    assert.deepEqual([p.d, p.t, p.s], [false, false, true], table);
   }
 });
 test("replay attributes a market only where the stored evidence supports it", () => {
