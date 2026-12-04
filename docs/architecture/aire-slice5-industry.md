@@ -239,10 +239,10 @@ Prestige Nexus pulls AIRE's eligible industry proposals; AIRE never pushes and n
 
 ## Continuous acquisition (December 2026)
 
-The worker cron (`/api/cron/pipeline-worker`, every 10 minutes in `vercel.json`) runs one bounded worker batch and then, with its remaining time, `replayHostedPending`:
+The worker cron (`/api/cron/pipeline-worker`, every 10 minutes in `vercel.json`) runs, with a time budget, `replayHostedPending` (one bounded batch of retained research, `AIRE_INDUSTRY_ACQUISITION_BATCH`, default 50). Its crawl batch runs only when `AIRE_PIPELINE_SCHEDULED_CRAWL_ENABLED=true` (default off), so scheduled runs stay bounded research batches until full acquisition is separately activated:
 
 - **Sources.** Every first-party site the existing crawler reached: the latest `COMPLETED` or `PARTIAL` result per host across `nexus.source-discovery-result.v1` and `v2`, with or without event listings.
 - **Pending.** A source is pending until its extraction is retained under the current `LISTING_EXTRACTION_VERSION` (now 3). New crawl results join automatically; a version bump reprocesses everything once, and evidence fingerprints prevent duplicates.
 - **Own party.** A source with no statements is still recorded when its own verified site establishes its role: a venue's site makes it a `VENUE` (strong evidence, market from stored evidence, named from `explicitVenueName`, `placeName`, `tradingName` or `siteName`). An organisation with no role signal is not recorded.
 - **Reviewed once.** `MARKET_UNRESOLVED` and `NO_INDUSTRY_STATEMENTS` results are retained as reviewed under the version, so they are not revisited every run. A result that fails part-way is not retained and is retried on the next run without stalling the others.
-- **Bounds.** Cache-only: no request, no crawl, no provider. The same pause and kill switch stop it. `AIRE_INDUSTRY_ACQUISITION_BATCH` (default 200) caps results per run.
+- **Bounds.** Cache-only: no request, no crawl, no provider. The same pause and kill switch stop it. `AIRE_INDUSTRY_ACQUISITION_BATCH` (default 200) (default 50) caps results per run.

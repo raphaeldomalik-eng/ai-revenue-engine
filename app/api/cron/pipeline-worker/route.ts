@@ -13,7 +13,9 @@ const RUN_BUDGET_MS = 270_000;
  *  - `AIRE_PIPELINE_WORKER_ENABLED=true` is required, otherwise it returns before any database read;
  *  - the database control row (pause and kill switch) stops both steps.
  *
- * 1. One bounded worker batch. Only deterministic verified-source crawling executes. Paid providers
+ * 1. One bounded worker batch, only when `AIRE_PIPELINE_SCHEDULED_CRAWL_ENABLED=true` (default off:
+ *    bounded research batches until full acquisition is separately activated). Only deterministic
+ *    verified-source crawling executes. Paid providers
  *    stay disabled by a database check constraint, and no communication or publication path is
  *    reachable from here. Industry statements on crawled pages are recorded in the music industry
  *    catalogue (Slice 5).
@@ -36,14 +38,18 @@ export async function GET(request: Request) {
   if (!gate.ok) return Response.json({ code: gate.code }, { status: gate.code === "AIRE_PIPELINE_WORKER_DISABLED" ? 200 : gate.status });
   const runId = `cron:${crypto.randomUUID()}`;
   try {
-    const report = await runHostedBatch(gate.client, runId, Number(process.env.AIRE_PIPELINE_WORKER_BATCH ?? 3));
+    // Bounded research batches only: the scheduled run crawls nothing unless crawling is separately
+    // switched on. Operator-started batches (RUN_BATCH) are unaffected.
+    const crawl = process.env.AIRE_PIPELINE_SCHEDULED_CRAWL_ENABLED?.trim().toLowerCase() === "true";
+    const report = crawl ? await runHostedBatch(gate.client, runId, Number(process.env.AIRE_PIPELINE_WORKER_BATCH ?? 3)) : { claimed: 0, items: [] };
     const acquisition = await replayHostedPending(gate.client, {
       budgetMs: Math.max(0, RUN_BUDGET_MS - (Date.now() - started)),
-      maxResults: Number(process.env.AIRE_INDUSTRY_ACQUISITION_BATCH ?? 200),
+      maxResults: Number(process.env.AIRE_INDUSTRY_ACQUISITION_BATCH ?? 50),
     });
     return Response.json({
       code: "AIRE_PIPELINE_WORKER_RAN",
       runId,
+      scheduledCrawl: crawl,
       claimed: report.claimed,
       items: report.items.map(({ workId, purpose, outcome, state, errorCode, replayed }) => ({ workId, purpose, outcome, state, errorCode, replayed })),
       acquisition: { code: acquisition.code, sources: acquisition.sources, pending: acquisition.pending, processed: acquisition.processed, recorded: acquisition.recorded, skipped: acquisition.skipped },
