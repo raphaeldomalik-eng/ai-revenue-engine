@@ -1,0 +1,110 @@
+// Incoming entity classification and routing: validate -> reuse identity/evidence -> route ->
+// record the observation -> submit at most one bounded work item. Recording an observation never
+// creates a prospect, account, contact, opportunity or communication.
+import { createHash } from "node:crypto";
+import { validateObservation, type ObservationInput, type WorkSubmission } from "./contracts.ts";
+import { candidateSubjectKeys, resolveIdentity } from "./identity.ts";
+import { routeObservation, type RouteDecision } from "./routing.ts";
+import type { PipelineStore, RecordResult, SubmitResult } from "./store.ts";
+
+export type ExpansionContext = {
+  expansionBudgetId: string;
+  parentWorkId: string;
+  depth: number;
+  expansionMaxDepth: number;
+};
+
+export type IntakeResult = {
+  observationId: string;
+  observationOutcome: RecordResult["outcome"];
+  subjectKey: string;
+  identityState: string;
+  nextAction: string;
+  nextActionReason: string;
+  decision: RouteDecision;
+  work: SubmitResult | null;
+};
+
+// An operator-supplied subject. The key is stable per operator and content, so resubmitting the
+// same form replays the earlier decision instead of creating new work.
+export function operatorObservation(body: Record<string, unknown>, userId: string) {
+  const token = (value: string) => value.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const roles = Array.isArray(body.roles) ? body.roles : typeof body.roles === "string" ? body.roles.split(",") : [];
+  const fields = {
+    subjectLabel: body.subjectLabel, sourceUrl: body.sourceUrl || null, subjectEntityType: body.subjectEntityType || "UNKNOWN",
+    businessType: typeof body.businessType === "string" && body.businessType.trim() ? token(body.businessType) : null,
+    roles: roles.filter((role): role is string => typeof role === "string" && Boolean(role.trim())).map(token),
+    locality: body.locality || null, marketScope: body.marketScope || "GB",
+  };
+  const fingerprint = createHash("sha256").update(JSON.stringify(fields)).digest("hex").slice(0, 32);
+  return {
+    ...fields,
+    idempotencyKey: `operator:${userId}:${fingerprint}`,
+    originatingProduct: "ai_revenue_engine",
+    observationKind: "SOURCE_URL",
+    sourceClass: fields.sourceUrl ? "OPERATOR_SUPPLIED" : "SECONDARY_PUBLIC_WEB",
+    evidenceRefs: [`operator-intake:${fingerprint}`],
+  };
+}
+
+export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext): Promise<IntakeResult> {
+  const observation: ObservationInput = validateObservation(input);
+  const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
+  const identity = resolveIdentity(observation, lookup);
+  const decision = routeObservation(observation, identity);
+
+  const recorded = await store.recordObservation({
+    idempotencyKey: observation.idempotencyKey,
+    originatingProduct: observation.originatingProduct,
+    observationKind: observation.observationKind,
+    subjectEntityType: observation.subjectEntityType,
+    subjectKey: identity.subjectKey,
+    subjectLabel: observation.subjectLabel,
+    canonicalEntityId: identity.canonicalEntityId,
+    externalRefs: observation.externalRefs,
+    sourceUrl: observation.sourceUrl,
+    sourceClass: observation.sourceClass,
+    evidenceRefs: observation.evidenceRefs,
+    identityState: identity.identityState,
+    duplicateOf: identity.duplicateOf,
+    entityDisposition: decision.entityDisposition,
+    productDispositions: decision.productDispositions,
+    commercialDisposition: decision.commercialDisposition,
+    nextAction: decision.nextAction,
+    nextActionReason: decision.nextActionReason,
+    routeVersion: decision.routeVersion,
+    observedAt: observation.observedAt,
+  });
+
+  // A replay or a concurrently detected duplicate keeps the recorded decision and submits nothing new.
+  const effectiveAction = recorded.nextAction;
+  let work: SubmitResult | null = null;
+  if (recorded.outcome === "CREATED" && effectiveAction === decision.nextAction && decision.work) {
+    const submission: WorkSubmission = {
+      ...decision.work,
+      observationId: recorded.observationId,
+      ...(expansion ? {
+        expansion: null,
+        expansionBudgetId: expansion.expansionBudgetId,
+        parentWorkId: expansion.parentWorkId,
+        depth: expansion.depth,
+        priority: Math.max(0, decision.work.priority - 10 * expansion.depth),
+      } : {}),
+      payload: {
+        ...decision.work.payload,
+        expansionMaxDepth: expansion ? expansion.expansionMaxDepth : decision.work.expansion?.maxDepth ?? 0,
+      },
+    };
+    work = await store.submitWork(submission);
+  }
+  return {
+    observationId: recorded.observationId,
+    observationOutcome: recorded.outcome,
+    subjectKey: identity.subjectKey,
+    identityState: recorded.identityState,
+    nextAction: effectiveAction,
+    nextActionReason: recorded.outcome === "CREATED" && effectiveAction === decision.nextAction ? decision.nextActionReason : "Recorded decision retained.",
+    decision,
+    work,
+  };
+}

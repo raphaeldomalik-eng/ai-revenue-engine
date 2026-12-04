@@ -1,0 +1,72 @@
+/* Acquisition and enrichment pipeline: control, health, held/failed records, routing and budgets. */
+.pipeline { display: flex; flex-direction: column; gap: 18px; }
+.pipeline .operator-page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.pipeline .operator-page-header p { max-width: 760px; }
+.pipeline-status { font-weight: 700; font-size: 0.85rem; padding: 6px 12px; border: 2px solid currentColor; white-space: nowrap; }
+.pipeline-status.running { color: #1d6b3a; }
+.pipeline-status.paused { color: #9a5400; }
+.pipeline-status.killed { color: #b3261e; }
+.pipeline-toast { margin: 0; padding: 10px 12px; background: #eef6e2; border: 1px solid #b9d38f; color: #24401a; cursor: pointer; }
+.pipeline-control { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; background: #fff; border: 1px solid #d5ddd4; padding: 16px; }
+.pipeline-control-facts p { margin: 0 0 6px; color: #2d3b34; }
+.pipeline-control-actions { display: flex; flex-direction: column; gap: 8px; }
+.pipeline-control-actions label, .pipeline-intake label { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: #4a5a52; }
+.pipeline-control-actions input, .pipeline-intake input, .pipeline-intake select { font: inherit; padding: 7px 9px; border: 1px solid #b9c4bb; background: #fff; color: #14261f; }
+.pipeline-control-actions small, .pipeline-note { color: #65746c; }
+.pipeline-buttons, .pipeline-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pipeline .operator-button.danger { background: #b3261e !important; border-color: #b3261e !important; }
+.pipeline .operator-button.danger:hover { background: #8f1d17 !important; }
+.pipeline .operator-button { padding: 7px 12px; }
+.pipeline-readonly { margin: 0; color: #65746c; align-self: center; }
+.pipeline-metrics { display: grid !important; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin: 0 !important; }
+.pipeline-metrics .operator-stat { border: 1px solid #d5ddd4; }
+.pipeline-metrics .operator-stat strong { display: block; font-size: 1.5rem; color: #14261f; }
+.pipeline-section { background: #fff; border: 1px solid #d5ddd4; padding: 14px 16px; }
+.pipeline-section > header h2 { font-size: 1.05rem; margin: 0; display: flex; align-items: center; gap: 8px; color: #14261f; }
+.pipeline-section > header p { margin: 4px 0 10px; color: #65746c; font-size: 0.85rem; }
+.pipeline-count { font-size: 0.75rem; background: #eef2ee; color: #1d4034; padding: 1px 8px; border-radius: 10px; }
+.pipeline-empty { color: #65746c; margin: 6px 0 0; }
+.pipeline-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.pipeline-table th { text-align: left; font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; color: #65746c; border-bottom: 1px solid #d5ddd4; padding: 6px 8px; }
+.pipeline-table td { border-bottom: 1px solid #eef2ee; padding: 8px; vertical-align: top; color: #2d3b34; }
+.pipeline-table td small { display: block; color: #65746c; margin-top: 2px; }
+.pipeline-table code { font-size: 0.78rem; color: #8f1d17; }
+.pipeline-dead td:first-child { box-shadow: inset 4px 0 0 #b3261e; }
+.pipeline-subject { display: flex; flex-direction: column; }
+.pipeline-subject small { font-size: 0.72rem; color: #7a877f; word-break: break-all; }
+.pipeline-tag { display: inline-block; font-size: 0.72rem; font-weight: 600; padding: 1px 7px; border: 1px solid #c9d2cb; color: #4a5a52; margin: 0 4px 4px 0; }
+.pipeline-tag.product { border-color: #8db36b; color: #2f5a1a; background: #f3f8ec; }
+.pipeline-tag.identity-canonical_match { border-color: #1d4034; color: #1d4034; }
+.pipeline-tag.identity-duplicate_observation { color: #6b5bb3; border-color: #b7aee0; }
+.pipeline-tag.identity-ambiguous { color: #b3261e; border-color: #e0a29e; }
+.pipeline-next { display: inline-block; }
+.pipeline-next.next-stop { color: #8f1d17; }
+.pipeline-next.next-event_discovery, .pipeline-next.next-source_discovery, .pipeline-next.next-entity_classification { color: #1d6b3a; }
+.pipeline-next.next-website_resolution, .pipeline-next.next-identity_review { color: #9a5400; }
+.pipeline-intake { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.pipeline-routed { margin-top: 10px; padding: 10px 12px; background: #f6f8f4; border-left: 4px solid #1d4034; }
+.pipeline-budgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.pipeline-budget { border: 1px solid #d5ddd4; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.pipeline-budget header { display: flex; flex-direction: column; }
+.pipeline-budget header span, .pipeline-budget > small { color: #65746c; font-size: 0.78rem; }
+.pipeline-budget.exhausted { border-color: #d7c58e; background: #fbf6e8; }
+.pipeline-meter { display: grid; grid-template-columns: 84px minmax(0, 1fr) 90px; align-items: center; gap: 8px; font-size: 0.78rem; color: #4a5a52; }
+.pipeline-meter > div { height: 8px; background: #eef2ee; }
+.pipeline-meter i { display: block; height: 100%; background: #1d4034; }
+.pipeline-meter i.warn { background: #c26a00; }
+.pipeline-meter i.full { background: #b3261e; }
+.pipeline-meter small { text-align: right; }
+.pipeline-events { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font-size: 0.82rem; }
+.pipeline-events li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 5px 0; border-bottom: 1px solid #eef2ee; }
+.pipeline-events time { color: #65746c; min-width: 110px; }
+.pipeline-events small { color: #65746c; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.pipeline button:focus-visible, .pipeline input:focus-visible, .pipeline select:focus-visible { outline: 3px solid #c5e842; outline-offset: 1px; }
+@media (max-width: 900px) {
+  .pipeline-control, .pipeline-intake { grid-template-columns: 1fr; }
+  .pipeline-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pipeline-table thead { display: none; }
+  .pipeline-table tr { display: block; border-bottom: 1px solid #d5ddd4; padding: 6px 0; }
+  .pipeline-table td { display: block; border: 0; padding: 3px 0; }
+  .pipeline .operator-page-header { flex-direction: column; }
+}

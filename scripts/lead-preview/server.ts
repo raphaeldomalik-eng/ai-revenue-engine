@@ -2,9 +2,15 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import path from 'node:path';
-import { createPreviewDatabase, asMember, operatorId, viewerId, receiveScenario } from './database.ts';
+import { createPreviewDatabase, asMember, asService, operatorId, viewerId, adminId, receiveScenario } from './database.ts';
 import type { PGlite } from '@electric-sql/pglite';
 import { ATTENTION_SEGMENTS, buildAttentionBoard } from '../../src/incoming-leads/attention.ts';
+import { PipelineStore, PipelineStoreError, sqlRpc } from '../../src/pipeline/store.ts';
+import { intakeObservation, operatorObservation } from '../../src/pipeline/intake.ts';
+import { PipelineInputError } from '../../src/pipeline/contracts.ts';
+import { runPipelineWorker } from '../../src/pipeline/worker.ts';
+import { InMemoryNexusResultStore } from '../../src/nexus/executor.ts';
+import { pipelineSeedObservations, previewFixtureExecutor } from './pipeline-fixtures.ts';
 
 const state = globalThis as typeof globalThis & { aireLeadPreviewDb?: Promise<PGlite> };
 export function previewEnabled() {
@@ -17,8 +23,8 @@ function sign(role: string) { return createHmac('sha256', process.env.AIRE_LEAD_
 function identity(request: Request) {
   const cookie = request.headers.get('cookie')?.split(';').map(v => v.trim()).find(v => v.startsWith('aire_preview='))?.slice(13) ?? '';
   const [role, signature = ''] = cookie.split('.');
-  if (!['operator','viewer'].includes(role) || signature.length !== 64 || !timingSafeEqual(Buffer.from(signature), Buffer.from(sign(role)))) return null;
-  return { id: role === 'operator' ? operatorId : viewerId, role, access: role.toUpperCase() };
+  if (!['operator','viewer','admin'].includes(role) || signature.length !== 64 || !timingSafeEqual(Buffer.from(signature), Buffer.from(sign(role)))) return null;
+  return { id: role === 'operator' ? operatorId : role === 'admin' ? adminId : viewerId, role, access: role.toUpperCase() };
 }
 function localRequest(request: Request) {
   // Next dev can canonicalise request.url to localhost while the browser uses 127.0.0.1.
@@ -33,12 +39,12 @@ export async function previewSession(request: Request) {
   const origin=localRequest(request);
   if (request.method === 'POST') {
     const data = await request.formData(); const role = String(data.get('role'));
-    if (!['operator','viewer'].includes(role)) return new NextResponse('Invalid synthetic role', { status: 400 });
-    const response = NextResponse.redirect(new URL('/operator/incoming-leads?view=today',origin),303);
+    if (!['operator','viewer','admin'].includes(role)) return new NextResponse('Invalid synthetic role', { status: 400 });
+    const response = NextResponse.redirect(new URL(role==='admin'?'/operator/pipeline':'/operator/incoming-leads?view=today',origin),303);
     response.cookies.set('aire_preview',`${role}.${sign(role)}`,{ httpOnly:true,sameSite:'strict',path:'/',maxAge:28800 });
     return response;
   }
-  return new NextResponse(`<!doctype html><html><head><meta name="robots" content="noindex,nofollow"><title>AIRE isolated lead preview</title></head><body style="font:18px system-ui;background:#f4f7fb;color:#172b4d;padding:8vh 12%;max-width:780px"><p>AIRE #123 · LOCAL ACCEPTANCE PREVIEW</p><h1>Work a lead from evidence to opportunity</h1><p>This is the existing AIRE workspace with three fictional records in a separate local PostgreSQL database. No customer data, external messages, enrichment or paid providers.</p><form method="post"><button name="role" value="operator" style="padding:16px;font:inherit">Open synthetic operator</button> <button name="role" value="viewer" style="padding:16px;font:inherit">Open read-only viewer</button></form><p>Demo roles are acceptance fixtures, not real user authentication. Decisions persist locally across reloads and server restarts.</p></body></html>`,{headers:{'content-type':'text/html','x-robots-tag':'noindex, nofollow','cache-control':'no-store'}});
+  return new NextResponse(`<!doctype html><html><head><meta name="robots" content="noindex,nofollow"><title>AIRE isolated lead preview</title></head><body style="font:18px system-ui;background:#f4f7fb;color:#172b4d;padding:8vh 12%;max-width:780px"><p>AIRE #123 · LOCAL ACCEPTANCE PREVIEW</p><h1>Work a lead from evidence to opportunity</h1><p>This is the existing AIRE workspace with three fictional records in a separate local PostgreSQL database. No customer data, external messages, enrichment or paid providers.</p><form method="post"><button name="role" value="operator" style="padding:16px;font:inherit">Open synthetic operator</button> <button name="role" value="viewer" style="padding:16px;font:inherit">Open read-only viewer</button> <button name="role" value="admin" style="padding:16px;font:inherit">Open synthetic admin (pipeline)</button></form><p>Demo roles are acceptance fixtures, not real user authentication. Decisions persist locally across reloads and server restarts.</p></body></html>`,{headers:{'content-type':'text/html','x-robots-tag':'noindex, nofollow','cache-control':'no-store'}});
 }
 async function database() {
   state.aireLeadPreviewDb ??= (async () => {
@@ -46,10 +52,34 @@ async function database() {
     if(!/^(default|\d{13})$/.test(key)) throw Error('Invalid local preview data key');
     const db = await createPreviewDatabase(path.resolve(`scratch/aire-123-preview-${key}`));
     for (const scenario of ['demo','trial','held']) await receiveScenario(db,scenario);
+    // Fictional pipeline observations, routed by the real intake path. The pipeline stays paused.
+    await asService(db, async tx => { const store = new PipelineStore(sqlRpc((sql,args)=>tx.query(sql,args) as any)); for (const seed of pipelineSeedObservations) await intakeObservation(seed, store); });
     return db;
   })();
   return state.aireLeadPreviewDb;
 }
+// Same member-checked RPCs as /api/pipeline in Production; only the worker run is preview-specific,
+// and it uses the offline fixture executor instead of the network.
+async function pipelinePreview(db: PGlite, request: Request, actor: { id: string; role: string; access: string }) {
+  const memberStore = (tx: { query: PGlite['query'] }) => new PipelineStore(sqlRpc((sql,args)=>tx.query(sql,args) as any));
+  try {
+    if (request.method==='GET') return NextResponse.json({overview:await asMember(db,actor.id,tx=>memberStore(tx).overview()),preview:true});
+    const body=await request.json();
+    if (body.action==='PREVIEW_RUN_WORKER') {
+      if (!['operator','admin'].includes(actor.role)) return NextResponse.json({message:'Active operator access is required.'},{status:403});
+      const report=await asService(db,tx=>runPipelineWorker({store:memberStore(tx),resultStore:new InMemoryNexusResultStore(),executeSourceDiscovery:previewFixtureExecutor as any,workerId:'preview-fixture-worker',batchSize:5,leaseSeconds:120}));
+      return NextResponse.json({report});
+    }
+    if (body.action==='INTAKE') return NextResponse.json({result:await asMember(db,actor.id,tx=>intakeObservation(operatorObservation(body,actor.id),memberStore(tx)))});
+    return NextResponse.json({result:await asMember(db,actor.id,tx=>memberStore(tx).operatorAction(String(body.action),body.workId??null,String(body.reason??'')))});
+  } catch (error) {
+    if (error instanceof PipelineInputError) return NextResponse.json({code:error.code,message:'The observation is incomplete or invalid.'},{status:400});
+    const code=error instanceof PipelineStoreError?error.code:'AIRE_PIPELINE_STORE_FAILED';
+    const status=/REQUIRED$/.test(code)&&/(MEMBER|OPERATOR|WRITER|ADMIN)/.test(code)?403:409;
+    return NextResponse.json({code,message:code.replace(/^AIRE_PIPELINE_/,'').replace(/_/g,' ').toLowerCase()},{status});
+  }
+}
+
 export async function previewApi(request: Request) {
   try {
     if (!previewEnabled()) return NextResponse.json({message:'Not found'},{status:404});
@@ -59,8 +89,9 @@ export async function previewApi(request: Request) {
     const url=new URL(request.url);
     if (url.pathname==='/api/operator') return NextResponse.json({access:actor.access,preview:true});
     const db=await database();
+    if (url.pathname==='/api/pipeline') return await pipelinePreview(db,request,actor);
     if (request.method==='POST') {
-      if (actor.role!=='operator') return NextResponse.json({message:'Active operator access is required.'},{status:403});
+      if (!['operator','admin'].includes(actor.role)) return NextResponse.json({message:'Active operator access is required.'},{status:403});
       const body=await request.json();
       if (body.action==='PREVIEW_RECEIVE') return NextResponse.json(await receiveScenario(db,String(body.scenario)));
       // Same RPC used by the production route; database checks roles and records actor/before/after.
@@ -75,7 +106,8 @@ export async function previewApi(request: Request) {
     }
     return await asMember(db,actor.id,async tx=>{
       const rows=async(sql:string,args:unknown[]=[]) => (await tx.query<any>(sql,args)).rows;
-      const members=(await rows('select user_id,member_role,active from revenue_members where active')).map(m=>({...m,display_name:m.user_id===operatorId?'Alex · synthetic owner':'Read-only reviewer'}));
+      // Same Auth-backed directory as Production: name metadata, falling back to the email.
+      const members=await rows('select * from revenue_member_directory()');
       const leadId=url.searchParams.get('leadId');
       if (leadId) {
         const lead=(await rows('select * from incoming_leads where id=$1',[leadId]))[0];
