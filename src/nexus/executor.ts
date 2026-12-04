@@ -22,7 +22,9 @@ export type ResearchContext = ContractResearchContext & { googlePlacesEvidenceSt
 type Cost = { currency: string; amount: number } | null;
 export type ProviderResult = { provider: ProviderAllowance; purpose: string; facts: ProposedFact[]; evidence: Array<{ evidenceRef: string; provider: ProviderAllowance; externalRecordId: string; sourceUrl: string | null; observedAt: string; dataClassification: "PUBLIC" | "INTERNAL" | "RESTRICTED" | "CONFIDENTIAL" | "PII"; licenceType: string; payload: unknown }>; unknowns: string[]; conflicts: Array<Record<string, unknown>>; cost: Cost; providerUsage?: Array<{ provider: ProviderAllowance; callCount: number; purpose: string; cost: Cost }>; error?: { code: string; message: string; retryable: boolean } };
 export type ResearchExecutorOptions = { estimatedCosts?: Partial<Record<ProviderAllowance, number>>; now?: () => string; googlePlaces?: typeof searchGooglePlaces; googlePlaceDetails?: typeof getGooglePlaceDetails; googlePlacesEvidenceStore?: GooglePlacesEvidenceStore; onGooglePlacesCallTelemetry?: (telemetry: GooglePlacesCallTelemetry) => void | Promise<void>; companiesHouse?: typeof searchCompaniesHouse; publicWeb?: (input: { request: ResearchRequest; context: ResearchContext }) => Promise<ProviderResult>; openAI?: typeof researchCompany };
-export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHost?: ResolveHost; now?: () => string; documentCache?: DocumentCache; profiles?: CrawlInput["profiles"]; renderAdapter?: CrawlInput["renderAdapter"]; renderPolicy?: CrawlInput["renderPolicy"]; userAgent?: string; politeness?: CrawlInput["politeness"]; sleep?: (ms: number) => Promise<void>; allowedHosts?: string[]; onCrawlObservability?: (observability: CrawlObservability) => void | Promise<void> };
+export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHost?: ResolveHost; now?: () => string; documentCache?: DocumentCache; profiles?: CrawlInput["profiles"]; renderAdapter?: CrawlInput["renderAdapter"]; renderPolicy?: CrawlInput["renderPolicy"]; userAgent?: string; politeness?: CrawlInput["politeness"]; sleep?: (ms: number) => Promise<void>; allowedHosts?: string[]; onCrawlObservability?: (observability: CrawlObservability) => void | Promise<void>;
+  /** AIRE-local: hands the pages this crawl fetched to in-process extractors (no extra request, not part of the result contract). */
+  onDocuments?: (documents: CrawlOutput["documents"]) => void };
 
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
@@ -237,6 +239,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     await store.set(versionedKey, result);
     return result;
   }
+  options.onDocuments?.(crawl.documents);
   const extracted = extractFromFetchedDocuments(crawl.documents, requestedExtractors, venueName);
   const documentObservedAt = new Map(crawl.documents.map((document) => [document.url, document.observedAt]));
   const observedAtFor = (sourceUrl: string) => documentObservedAt.get(sourceUrl) ?? now;

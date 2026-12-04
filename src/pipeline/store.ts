@@ -14,7 +14,7 @@ export class PipelineStoreError extends Error {
   }
 }
 
-const KNOWN_CODE = /\b(AIRE_PIPELINE_[A-Z_]+|AIRE_DISCOVERY_[A-Z_]+|REVENUE_MEMBER_REQUIRED)\b/;
+const KNOWN_CODE = /\b(AIRE_PIPELINE_[A-Z_]+|AIRE_DISCOVERY_[A-Z_]+|AIRE_INDUSTRY_[A-Z_]+|REVENUE_MEMBER_REQUIRED)\b/;
 function storeError(message: string) {
   return new PipelineStoreError(KNOWN_CODE.exec(message)?.[1] ?? "AIRE_PIPELINE_STORE_FAILED", message);
 }

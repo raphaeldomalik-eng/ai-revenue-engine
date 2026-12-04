@@ -29,8 +29,10 @@ export function OperatorShell({ children }: { children: React.ReactNode }) {
   return <div className="operator-app">
     <aside className="operator-sidebar">
       <Link href="/operator" className="operator-brand"><span className="brand-mark">RE</span><span><strong>AI Revenue Engine</strong><small>Operator workspace</small></span></Link>
-      <nav aria-label="Primary navigation" className="operator-nav">{items.filter(([href])=>!preview||href==='/operator/incoming-leads'||href==='/operator/pipeline'||href==='/operator/discovery').map(([href, label]) => {
-        const active = href === "/operator" ? pathname === href : pathname.startsWith(href);
+      <nav aria-label="Primary navigation" className="operator-nav">{items.filter(([href])=>!preview||href==='/operator/catalogue'||href==='/operator/incoming-leads'||href==='/operator/pipeline'||href==='/operator/discovery').map(([item, label]) => {
+        // The isolated preview carries only the music industry part of the catalogue.
+        const href = preview && item === "/operator/catalogue" ? "/operator/catalogue/industry" : item;
+        const active = item === "/operator" ? pathname === item : pathname.startsWith(item);
         return <Link className={active ? "operator-nav-link active" : "operator-nav-link"} href={href} key={href} aria-current={active ? "page" : undefined}><span className="nav-marker" />{label}</Link>;
       })}</nav>
       <div className="operator-sidebar-note"><span className="operator-label">SUPERVISED PILOT</span><p>Review evidence and decide the next action.</p></div>

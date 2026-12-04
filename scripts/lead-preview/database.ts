@@ -8,6 +8,8 @@ export const viewerId = '12300000-0000-4000-8000-000000000002';
 export const adminId = '12300000-0000-4000-8000-000000000004';
 export const previewMigrations = [
   '20260818000000_foundation.sql', '20260819000001_secure_persistence_foundation.sql',
+  // The existing prospect qualification queue that industry referrals feed (Slice 5).
+  '20260819000004_autonomous_prospect_discovery_v1.sql',
   '20260828142049_incoming_leads_v1.sql', '20260828142543_incoming_leads_v1_activity_idempotency.sql',
   '20260831150000_incoming_leads_operator_workspace_v1.sql',
   '20260831180000_event_suite_incoming_leads_receiver_v1.sql',
@@ -15,6 +17,7 @@ export const previewMigrations = [
   '20261119064444_incoming_lead_accountability_contact_evidence.sql',
   '20261204180000_aire_pipeline_work_orchestration.sql',
   '20261205090000_aire_shared_event_discovery.sql',
+  '20261206090000_aire_music_industry_catalogue.sql',
 ];
 
 export async function createPreviewDatabase(dataDir?: string) {
