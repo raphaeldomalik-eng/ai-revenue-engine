@@ -3,6 +3,11 @@ import { useState } from 'react';
 
 type Data = { lead: Record<string, any>; members: Record<string, any>[]; opportunity?: Record<string, any> | null; opportunityCandidates?: Record<string, any>[] };
 const nextStages: Record<string,string[]> = { identified:['qualified','nurture','disqualified'],qualified:['contacted','demo_scheduled','nurture','lost','disqualified'],contacted:['demo_scheduled','proposal','nurture','lost','disqualified'],demo_scheduled:['proposal','nurture','lost','disqualified'],proposal:['converted','lost','nurture'],nurture:['qualified','lost','disqualified'] };
+const plainErrors: Record<string,string> = {
+  INCOMING_LEAD_CONTACT_EVIDENCE_INVALID: 'Contact evidence was not saved: the contact time must be in the past and the channel must be phone, in person, video or a previously sent email.',
+  INCOMING_LEAD_CONTACT_EVIDENCE_REQUIRED: 'Contact evidence was not saved: add when it happened, the channel, a receipt or log reference and a summary.',
+};
+function explain(message:string) { const code=message.match(/INCOMING_[A-Z_]+/)?.[0]; return (code&&plainErrors[code])||message; }
 function localDate(value?:string) { if(!value) return ''; const d=new Date(value); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16); }
 export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boolean;onUpdated:()=>Promise<void>}) {
   const {lead,members,opportunity}=data;
@@ -20,7 +25,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
       const result=await response.json(); if(!response.ok) throw Error(result.message??'Could not save');
       setMessage('Saved. Decision and previous values retained in audit history.');
       window.dispatchEvent(new Event('incoming-lead-updated')); await onUpdated();
-    }catch(error){setMessage(error instanceof Error?error.message:'Could not save');}finally{setBusy(false);}
+    }catch(error){setMessage(error instanceof Error?explain(error.message):'Could not save');}finally{setBusy(false);}
   };
   const customer=lead.lead_classification==='EXISTING_CUSTOMER'||lead.stage==='TRIAL_ACTIVE';
   return <section className="lead-work-plan"><h3>{customer?'Customer / trial service follow-up':'Ownership and next action'}</h3>
@@ -31,7 +36,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
     <button className="operator-button" disabled={!owner||!action.trim()||!due} onClick={()=>void save('SET_WORK_PLAN',{ownerId:owner,nextAction:action,followUpAt:due?new Date(due).toISOString():null})}>Save work plan</button>
     {!lead.hold_reason&&(!lead.next_action?.trim()||!lead.follow_up_at)?<p>Incomplete work plan — visible in the Incomplete work queue until an eligible owner and action / due date or reviewed hold are recorded.</p>:null}
     <details><summary>Record past manual contact</summary><p>Record an interaction that already happened outside AIRE, supported by a retained receipt or note. This does not send anything or verify delivery.</p>
-      <label>Contact occurred at<input type="datetime-local" value={contactAt} onChange={e=>setContactAt(e.target.value)}/></label>
+      <label>Contact occurred at<input type="datetime-local" max={localDate(new Date().toISOString())} value={contactAt} onChange={e=>setContactAt(e.target.value)}/></label>
       <label>Manual contact channel<select value={channel} onChange={e=>setChannel(e.target.value)}><option value="PHONE">Phone</option><option value="IN_PERSON">In person</option><option value="VIDEO">Video call</option><option value="EMAIL">Previously sent email</option></select></label>
       <label>Contact receipt / evidence reference<input value={contactReference} maxLength={1000} onChange={e=>setContactReference(e.target.value)} placeholder="Retained call log, meeting note or external receipt reference"/></label>
       <label>Manual contact summary<textarea value={contactSummary} maxLength={2000} onChange={e=>setContactSummary(e.target.value)}/></label>

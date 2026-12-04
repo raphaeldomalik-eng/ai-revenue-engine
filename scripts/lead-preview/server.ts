@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import path from 'node:path';
 import { createPreviewDatabase, asMember, operatorId, viewerId, receiveScenario } from './database.ts';
 import type { PGlite } from '@electric-sql/pglite';
+import { ATTENTION_SEGMENTS, buildAttentionBoard } from '../../src/incoming-leads/attention.ts';
 
 const state = globalThis as typeof globalThis & { aireLeadPreviewDb?: Promise<PGlite> };
 export function previewEnabled() {
@@ -33,7 +34,7 @@ export async function previewSession(request: Request) {
   if (request.method === 'POST') {
     const data = await request.formData(); const role = String(data.get('role'));
     if (!['operator','viewer'].includes(role)) return new NextResponse('Invalid synthetic role', { status: 400 });
-    const response = NextResponse.redirect(new URL('/operator/incoming-leads?view=all',origin),303);
+    const response = NextResponse.redirect(new URL('/operator/incoming-leads?view=today',origin),303);
     response.cookies.set('aire_preview',`${role}.${sign(role)}`,{ httpOnly:true,sameSite:'strict',path:'/',maxAge:28800 });
     return response;
   }
@@ -88,6 +89,12 @@ export async function previewApi(request: Request) {
           contact:(await rows('select * from contacts where id=$1',[lead.contact_id]))[0]??null,
           opportunity:(await rows('select * from product_opportunities where id=$1',[lead.product_opportunity_id]))[0]??null,
           opportunityCandidates:await rows("select id,stage from product_opportunities where account_id=$1 and product_id=$2 and stage not in ('converted','disqualified','lost')",[lead.account_id,lead.product_id])});
+      }
+      if (url.searchParams.get('view')==='today') {
+        const segment=url.searchParams.get('segment');
+        const open=await rows("select * from incoming_leads where not is_test and stage not in ('CONVERTED','DISQUALIFIED','LOST') order by last_activity_at desc limit 2000");
+        const board=buildAttentionBoard(open,{ownerId:url.searchParams.get('mine')==='1'?actor.id:null,segment:(ATTENTION_SEGMENTS as readonly string[]).includes(segment??'')?segment as any:null});
+        return NextResponse.json({access:actor.access,preview:true,userId:actor.id,members,board,truncated:false});
       }
       const p=url.searchParams; const owner=p.get('owner')??'ALL'; const page=Math.max(1,Number(p.get('page')??1)); const pageSize=25;
       const leads=await rows('select * from list_incoming_lead_queue($1,$2,$3,$4,$5,$6,$7,$8,null,null,$9,$10,$11,$12,$13)',[

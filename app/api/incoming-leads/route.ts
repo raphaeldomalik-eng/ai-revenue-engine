@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
+import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
+
+const TODAY_LEAD_LIMIT = 2000;
 
 const VIEWS = new Set(["needs-review", "active-leads", "high-intent", "follow-up-due", "incomplete-data", "incomplete-work", "existing-customers", "excluded", "all"]);
 const SOURCE_CATEGORIES = new Set(["ALL", "DEMO_REQUEST", "TALK_TO_SALES", "TRIAL_STARTED", "PRODUCT_ENQUIRY", "RESOURCE_DOWNLOAD", "TEMPLATE_DOWNLOAD", "NEWSLETTER_SIGNUP", "INTERNAL_TEST"]);
@@ -57,6 +60,19 @@ export async function GET(request: Request) {
     const candidates = lead.account_id ? await client.from('product_opportunities').select('id,stage').eq('account_id',lead.account_id).eq('product_id',lead.product_id).not('stage','in','(converted,disqualified,lost)') : {data:[],error:null};
     if (candidates.error) return NextResponse.json({message:'Opportunity candidates are unavailable.'},{status:503});
     return NextResponse.json({ access: access.access, lead, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
+  }
+
+  if (url.searchParams.get("view") === "today") {
+    const segment = url.searchParams.get("segment");
+    if (segment && !(ATTENTION_SEGMENTS as readonly string[]).includes(segment)) return NextResponse.json({ message: "Attention segment is invalid." }, { status: 400 });
+    // select("*") keeps the board readable before optional hold columns exist; RLS still governs every row.
+    const [open, membersResult] = await Promise.all([
+      client.from("incoming_leads").select("*").eq("is_test", false).not("stage", "in", "(CONVERTED,DISQUALIFIED,LOST)").order("last_activity_at", { ascending: false }).limit(TODAY_LEAD_LIMIT),
+      client.from("revenue_members").select("user_id,member_role,active").eq("active", true),
+    ]);
+    if (open.error || membersResult.error) return NextResponse.json({ message: "Today's sales priorities are unavailable." }, { status: 503 });
+    const board = buildAttentionBoard((open.data ?? []) as AttentionLead[], { ownerId: url.searchParams.get("mine") === "1" ? access.userId : null, segment: segment as AttentionSegment | null });
+    return NextResponse.json({ access: access.access, userId: access.userId, members: membersResult.data ?? [], board, truncated: (open.data?.length ?? 0) >= TODAY_LEAD_LIMIT });
   }
 
   const view = oneOf(url.searchParams.get("view"), VIEWS, "needs-review");

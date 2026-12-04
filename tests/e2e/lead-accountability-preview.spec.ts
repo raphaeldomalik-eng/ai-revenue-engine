@@ -5,6 +5,7 @@ test('partial work remains accountable and past manual contact retains evidence 
  const external:string[]=[];
  await context.route('**/*',route=>{if(!route.request().url().startsWith('http://127.0.0.1:3123/')){external.push(route.request().url());return route.abort();}return route.continue();});
  await page.goto('/lead-preview');await page.getByRole('button',{name:'Open synthetic operator',exact:true}).click();
+ await page.goto('/operator/incoming-leads?view=all');
  const initial=await page.evaluate(async()=>await(await fetch('/api/incoming-leads?view=all')).json());
  const demo=initial.leads.find((l:any)=>l.display_name==='Alex · synthetic demo'),owner=initial.members.find((m:any)=>m.member_role==='operator').user_id;
  const legacy=await page.evaluate(async({id,owner})=>{
