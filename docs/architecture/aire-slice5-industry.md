@@ -196,3 +196,43 @@ Retained first-party results (`nexus.source-discovery-result.v2`) are replayed i
 - **Advertised, not performed.** These relationships are advertised appearances. The excerpt says "Advertised", and the evidence keeps the crawl's observation date, not the show date. Cancelled and postponed listings are not evidence.
 - **Separate identities.** Promoter, act and venue are separate records. A venue named with its city is keyed by name and city only, so same-named venues in different cities never merge.
 - **Reprocessing.** Listing extraction is versioned (`LISTING_EXTRACTION_VERSION`), and each version's extraction is retained under its own ref. A result cached by an earlier extractor is re-extracted once and then reused. Statements are fingerprinted by content, so a repeated statement reuses its evidence, and an operator confirmation or rejection is kept.
+
+## Signed Nexus read of the industry catalogue (December 2026)
+
+Prestige Nexus pulls AIRE's eligible industry proposals; AIRE never pushes and never writes Nexus.
+
+**Route:** `POST /api/integrations/nexus/industry-catalogue`.
+- Off unless `AIRE_NEXUS_CATALOGUE_READ_ENABLED=true`.
+- Independent of `/api/integrations/nexus/execute`, so the general Production executor stays disabled.
+
+**Authentication:** the existing Nexus HMAC envelope.
+- Headers: `x-nexus-timestamp` and `x-nexus-signature`, with the same `NEXUS_HMAC_SECRET` and 300-second window.
+- Body: `{"payload":{…}}`.
+
+**Payload:**
+```json
+{"contractVersion":"aire-local/industry-catalogue-read@1","requestId":"…","originatingProduct":"prestige_nexus","dataScope":"SHARED_RESEARCH","section":"ENTITIES|RELATIONSHIPS","after":null,"limit":100}
+```
+- Any other product or scope gets 403. The catalogue is shared research and holds no tenant or private CRM data.
+
+**Response:** `aire-local/music-industry-read-model@1` with `section`, `snapshot`, `total`, `items` and `nextAfter`.
+- Keyset pages of at most 100 rows.
+- Pass `nextAfter` back as `after` until it is null.
+- If `snapshot` changes between pages, the catalogue changed during the pull, so restart from the beginning.
+- The same pull returns the same rows.
+
+**Entities offered:** organisations, creative entities and venues that are not in identity conflict.
+- People are held until Nexus has a person contract.
+- `identity.state` is `UNVERIFIED_CANDIDATE` unless Nexus has supplied a canonical id, in which case it is `NEXUS_CANONICAL`.
+- `nexusSubjectType` uses the source-entity-classification subject vocabulary: VENUE, ARTIST, PROMOTER or ORGANISATION.
+
+**Relationships offered:** current links between offered entities.
+- Excluded: anything rejected by an operator, disputed, ended or in conflict.
+- Each link carries:
+  - `verificationState`, plus a `verified` flag;
+  - observation dates;
+  - up to 20 evidence rows (source URL, domain, evidence ref, excerpt, `observedAt`), with `evidenceTotal`.
+- `PERFORMS_AT` and `PROMOTES_AT` come only from event listings, so their `occurrence` is `ADVERTISED`, never a completed performance. Other relations are `NOT_APPLICABLE`.
+
+**Data path:** the service-role-only function `aire_industry_nexus_catalogue` (STABLE, read only).
+- It reads only `aire_industry_*` tables: no leads, prospect candidates, referrals, members, work items or contact values.

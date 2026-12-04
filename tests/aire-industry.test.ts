@@ -13,6 +13,8 @@ import { processIndustryExtraction } from "../src/industry/process.ts";
 import { marketFromEvidence, replayRetainedResult, selectRetained, type RetainedResultRow } from "../src/industry/replay.ts";
 import { entityHandoff, relationshipHandoff } from "../src/industry/projections.ts";
 import { IndustryStore } from "../src/industry/store.ts";
+import { CATALOGUE_READ_REQUEST, handleCatalogueReadRequest } from "../src/industry/nexus-read.ts";
+import { buildNexusEnvelope } from "../src/nexus/transport.ts";
 import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
 import { resultStoreTerminalUrlHistory } from "../src/nexus/source-discovery/terminal-url-history.ts";
 import { intakeObservation } from "../src/pipeline/intake.ts";
@@ -408,4 +410,99 @@ test("promoter listings: promoter, act and venue stay separate, appearances stay
   } finally {
     globalThis.fetch = fetchBefore;
   }
+});
+
+test("signed Nexus catalogue read: shared research only, rejected and people excluded, advertised kept apart, repeatable pages", async () => {
+  const j = await journey();
+  const secret = "test-nexus-catalogue-secret";
+  const now = Date.parse("2026-12-07T10:00:00.000Z");
+  const operator = new IndustryStore(memberRpc(j.db, operatorId));
+  const rejectedId = (await j.relationship("Driftwood Artists", "MANAGES", "Ferrylight")).id;
+  await operator.reviewRelationship(rejectedId, "REJECT", "Superseded by the confirmed manager");
+  // Seed a promoter listing so an advertised appearance is present alongside first-party roster claims.
+  await replayRetainedResult({
+    store: j.store, industry: j.industry, host: "harbourpromotions.example", originatingProduct: "ai_revenue_engine",
+    row: {
+      key: "nexus-read-promoter", createdAt: "2026-12-05T09:00:00.000Z",
+      source: { verifiedUrl: "https://harbourpromotions.example/", observedAt: "2026-12-05T09:00:00.000Z" }, subject: { entityType: "ORGANISATION" }, crawlStatus: "COMPLETED",
+      facts: [{ fieldName: "siteName", value: "Harbour Promotions" }, { fieldName: "address", value: "2 Quay Street, Bristol, BS1 4DJ, United Kingdom" }], contacts: [],
+      events: [{ title: "Quiet Coast", performers: ["Quiet Coast"], organiser: null, venueText: "The Lantern Rooms, Bristol", eventStatus: null, startAt: "2027-01-15T20:00:00.000Z", sourceEventUrl: "https://harbourpromotions.example/shows/quiet-coast" }],
+    } as RetainedResultRow,
+  });
+
+  const signed = (payload: Record<string, unknown>, options: { key?: string; at?: number } = {}) => {
+    const { body, timestamp, signature } = buildNexusEnvelope(payload, options.key ?? secret, String(Math.floor((options.at ?? now) / 1000)));
+    return new Request("https://aire.test/api/integrations/nexus/industry-catalogue", { method: "POST", body, headers: { "content-type": "application/json", "x-nexus-timestamp": timestamp, "x-nexus-signature": signature } });
+  };
+  const ask = (section: string, after: string | null = null, limit = 7) =>
+    ({ contractVersion: CATALOGUE_READ_REQUEST, requestId: "nexus-pull-1", originatingProduct: "prestige_nexus", dataScope: "SHARED_RESEARCH", section, after, limit });
+  const options = { enabled: true, secret, rpc: j.rpc, now: () => now };
+  const call = async (request: Request, opts: Partial<typeof options> = {}) => {
+    const response = await handleCatalogueReadRequest(request, { ...options, ...opts });
+    return { status: response.status, body: await response.json() as any };
+  };
+
+  // Fail closed: off by default, unsigned, wrong key, stale, wrong scope or product, bad cursor.
+  assert.equal((await call(signed(ask("ENTITIES")), { enabled: false })).status, 404);
+  assert.equal((await call(new Request("https://aire.test/x", { method: "POST", body: JSON.stringify({ payload: ask("ENTITIES") }) }))).body.code, "NEXUS_SIGNATURE_REQUIRED");
+  assert.equal((await call(signed(ask("ENTITIES"), { key: "wrong" }))).body.code, "NEXUS_SIGNATURE_INVALID");
+  assert.equal((await call(signed(ask("ENTITIES"), { at: now - 10 * 60_000 }))).body.code, "NEXUS_TIMESTAMP_EXPIRED");
+  assert.equal((await call(signed({ ...ask("ENTITIES"), dataScope: "TENANT:acme" }))).status, 403);
+  assert.equal((await call(signed({ ...ask("ENTITIES"), originatingProduct: "event_suite_resources" }))).status, 403);
+  assert.equal((await call(signed({ ...ask("ENTITIES"), contractVersion: "nexus.research-request.v1" }))).status, 422);
+  assert.equal((await call(signed(ask("ENTITIES", "'; drop table x; --")))).body.code, "AIRE_CATALOGUE_CURSOR_INVALID");
+  // Members and anonymous callers cannot reach the database function directly.
+  await assert.rejects(memberRpc(j.db, operatorId)("aire_industry_nexus_catalogue", { p: { section: "ENTITIES" } }), /permission denied/);
+
+  const pull = async (section: string) => {
+    const items: any[] = []; const snapshots = new Set<string>(); let after: string | null = null; let total = 0; let pages = 0;
+    do {
+      const { status, body } = await call(signed(ask(section, after)));
+      assert.equal(status, 200);
+      assert.ok(body.items.length <= 7, "bounded page");
+      items.push(...body.items); snapshots.add(body.snapshot); total = body.total; after = body.nextAfter; pages += 1;
+    } while (after && pages < 50);
+    assert.equal(snapshots.size, 1, "one snapshot across all pages");
+    assert.equal(items.length, total);
+    assert.equal(new Set(items.map((i) => i.id)).size, items.length, "no row repeats across pages");
+    return { items, snapshot: [...snapshots][0] };
+  };
+  const entities = await pull("ENTITIES");
+  const relationships = await pull("RELATIONSHIPS");
+
+  // Eligibility matches the database: no people, no conflicts; no rejected, ended or disputed links.
+  const [{ n: eligibleEntities }] = await rows(j.db, "select count(*)::int n from aire_industry_entity where kind <> 'PERSON' and review_state = 'CANDIDATE'");
+  assert.equal(entities.items.length, eligibleEntities);
+  assert.ok(entities.items.every((e) => e.kind !== "PERSON"));
+  assert.ok(!relationships.items.some((r) => r.id === rejectedId), "operator rejection is never offered");
+  assert.ok(relationships.items.every((r) => r.isCurrent && !["REJECTED", "ENDED", "DISPUTED"].includes(r.verificationState)));
+  const ids = new Set(entities.items.map((e) => e.id));
+  assert.ok(relationships.items.every((r) => ids.has(r.fromEntityId) && ids.has(r.toEntityId)), "every link points at an offered entity");
+
+  // Unverified candidates stay separate from verified identity; advertised stays apart from completed.
+  assert.ok(entities.items.every((e) => e.identity.state === (e.identity.canonicalEntityId ? "NEXUS_CANONICAL" : "UNVERIFIED_CANDIDATE")));
+  const appearance = relationships.items.find((r) => r.relation === "PERFORMS_AT" && r.evidence.some((ev: any) => /Quiet Coast/.test(ev.excerpt ?? "") || /quiet-coast/.test(ev.sourceUrl ?? "")));
+  assert.ok(appearance, "the advertised appearance is offered");
+  assert.equal(appearance.occurrence, "ADVERTISED");
+  assert.equal(appearance.verified, false);
+  assert.ok(relationships.items.filter((r) => ["PERFORMS_AT", "PROMOTES_AT"].includes(r.relation)).every((r) => r.occurrence === "ADVERTISED"));
+  assert.ok(relationships.items.filter((r) => !["PERFORMS_AT", "PROMOTES_AT"].includes(r.relation)).every((r) => r.occurrence === "NOT_APPLICABLE"));
+  assert.ok(relationships.items.some((r) => r.verified === false) && relationships.items.every((r) => r.verified === ["CORROBORATED", "OPERATOR_CONFIRMED", "NEXUS_CONFIRMED"].includes(r.verificationState)));
+  // Source evidence and observation dates travel with every link.
+  assert.ok(relationships.items.every((r) => r.evidence.length >= 1 && r.evidence.length <= 20 && r.evidence.every((ev: any) => ev.evidenceRef && ev.observedAt)));
+
+  // Shared research only: no lead, prospect, member, referral or contact data in any page.
+  const text = JSON.stringify([entities.items, relationships.items]);
+  assert.doesNotMatch(text, /[\w.+-]+@[\w-]+\.[\w.]+/, "no e-mail address");
+  assert.doesNotMatch(text, /incoming_lead|prospect|candidateId|member:|referral/i);
+
+  // Repeatable: the same pull returns the same rows and snapshot; a change moves the snapshot.
+  const again = await pull("RELATIONSHIPS");
+  assert.equal(again.snapshot, relationships.snapshot);
+  assert.deepEqual(again.items, relationships.items);
+  const other = relationships.items.find((r) => r.verificationState === "UNVERIFIED" && r.relation !== "PERFORMS_AT")!;
+  await operator.reviewRelationship(other.id, "REJECT", "Removed after review for the catalogue read test");
+  const after = await pull("RELATIONSHIPS");
+  assert.notEqual(after.snapshot, relationships.snapshot);
+  assert.equal(after.items.length, relationships.items.length - 1);
 });
