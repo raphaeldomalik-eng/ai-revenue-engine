@@ -6,6 +6,18 @@ test('existing AIRE screens persist synthetic prospect, service and hold paths w
   await context.route('**/*',async route=>{const url=new URL(route.request().url());if(!['127.0.0.1','localhost'].includes(url.hostname)){external.push(url.origin);await route.abort();}else await route.continue();});
   await page.goto('/lead-preview');
   await page.getByRole('button',{name:'Open synthetic operator',exact:true}).click();
+  // Sales landing: ranked priorities with the reason and next step for each lead.
+  await expect(page.getByRole('heading',{name:'Today',exact:true})).toBeVisible();
+  const priorities=page.getByRole('region',{name:"Today's sales priorities"});
+  // The accountability spec may already have worked Alex in this shared preview database,
+  // so assert the guidance shape here; ranking rules are covered by incoming-leads-attention.test.ts.
+  const alexCard=priorities.getByRole('listitem').filter({hasText:'Alex · synthetic demo'});
+  await expect(alexCard).toContainText(/Overdue follow-up|New high-intent enquiry|Follow-up due today|No owner|Work plan incomplete/);
+  await expect(alexCard).toContainText('Next step');
+  await expect(priorities.getByRole('listitem').filter({hasText:'Sam · synthetic trial'})).toContainText('Trials');
+  await expect(priorities.getByRole('button',{name:/^Trials \d/})).toBeVisible();
+  await page.screenshot({path:'test-results/lead-workflow-today.png',fullPage:true});
+  await page.getByRole('button',{name:/^All records/}).click();
   await expect(page.getByRole('heading',{name:'Incoming leads',exact:true})).toBeVisible();
   await expect(page.getByText('3 records · source history retained')).toBeVisible();
   const demo=page.getByRole('row').filter({hasText:'Alex · synthetic demo'});
@@ -72,6 +84,8 @@ test('existing AIRE screens persist synthetic prospect, service and hold paths w
   await expect(page.getByText('1 records · source history retained')).toBeVisible();
   await page.screenshot({path:'test-results/lead-workflow-unassigned.png',fullPage:true});
   await page.goto('/lead-preview');await page.getByRole('button',{name:'Open read-only viewer',exact:true}).click();
+  await expect(page.getByText('Viewers can see priorities, reasons and history but cannot change classification, ownership or follow-up.')).toBeVisible();
+  await page.getByRole('button',{name:/^All records/}).click();
   await expect(page.getByText('Viewers can inspect evidence and history but cannot change classification, ownership or follow-up.')).toBeVisible();
   const denied=await page.evaluate(async id=>(await fetch('/api/incoming-leads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({leadId:id,action:'SET_NEXT_ACTION',value:{nextAction:'Forbidden viewer write'}})})).status,state.lead.id);
   expect(denied).toBe(403);

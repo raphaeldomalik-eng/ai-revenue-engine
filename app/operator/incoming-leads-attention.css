@@ -1,0 +1,42 @@
+/* Today board: daily sales priorities with reasons and next steps. */
+.attention-board { display: flex; flex-direction: column; gap: 16px; }
+.attention-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.attention-toggle { display: inline-flex; flex-wrap: wrap; border: 1px solid #d5ddd4; background: #fff; }
+.attention-toggle button { border: 0; background: transparent; color: #4a5a52; padding: 8px 14px; font: inherit; cursor: pointer; }
+.attention-toggle button + button { border-left: 1px solid #d5ddd4; }
+.attention-toggle button.active { background: #1d4034; color: #fff; }
+.attention-toggle button:focus-visible, .attention-card .operator-button:focus-visible { outline: 3px solid #c5e842; outline-offset: 1px; }
+.attention-metrics { margin-bottom: 0 !important; }
+.attention-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.attention-card { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 14px; align-items: start; background: #fff; border: 1px solid #d5ddd4; border-left: 5px solid #9aa7a0; padding: 14px 16px; }
+.attention-rank { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; background: #eef2ee; color: #1d4034; font-weight: 700; }
+.attention-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.attention-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.attention-title strong { font-size: 1.05rem; color: #14261f; }
+.attention-title > span { color: #65746c; }
+.attention-reason, .attention-segment { font-size: 0.78rem; font-weight: 600; letter-spacing: 0.02em; padding: 2px 8px; border: 1px solid currentColor; }
+.attention-segment { color: #4a5a52 !important; border-color: #c9d2cb; }
+.attention-why { margin: 0; color: #2d3b34; }
+.attention-step { margin: 0; color: #14261f; }
+.attention-step b { margin-right: 6px; }
+.attention-card small { color: #65746c; }
+.attention-urgent { border-left-color: #b3261e; }
+.attention-urgent .attention-reason { color: #b3261e; }
+.attention-hot { border-left-color: #c26a00; }
+.attention-hot .attention-reason { color: #9a5400; }
+.attention-due { border-left-color: #1d4034; }
+.attention-due .attention-reason { color: #1d4034; }
+.attention-gap { border-left-color: #6b5bb3; }
+.attention-gap .attention-reason { color: #574a99; }
+.attention-review .attention-reason { color: #4a5a52; }
+
+.attention-next-step { display: flex; flex-direction: column; gap: 6px; background: #f6f9f4; border: 1px solid #d5ddd4; border-left: 5px solid #9aa7a0; padding: 14px 16px; margin-bottom: 16px; }
+.attention-next-step strong, .incoming-drawer .attention-next-step strong { color: #14261f !important; font-family: inherit !important; font-size: 0.98rem !important; letter-spacing: normal !important; text-transform: none !important; font-weight: 700 !important; }
+.attention-next-step .attention-why { font-size: 1rem; }
+.attention-next-step small { color: #4a5a52; }
+.attention-next-step.attention-clear { border-left-color: #c5e842; }
+
+@media (max-width: 720px) {
+  .attention-card { grid-template-columns: minmax(0, 1fr); }
+  .attention-rank { display: none; }
+}
