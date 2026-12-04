@@ -15,6 +15,12 @@ import {
 import type { ChartmetricBrokerStore } from "./store.ts";
 import { createAireChartmetricTransport, type ChartmetricTransport } from "./transport.ts";
 import { planChartmetricCostPilot } from "./pilot.ts";
+import {
+  authorizeChartmetricConsumerRequest,
+  loadChartmetricConsumerPrincipals,
+  resolveChartmetricConsumerPrincipal,
+  type ChartmetricConsumerPrincipal,
+} from "./consumers.ts";
 
 export interface ChartmetricBrokerOptions {
   store: ChartmetricBrokerStore;
@@ -22,9 +28,17 @@ export interface ChartmetricBrokerOptions {
   transport?: ChartmetricTransport | null;
   fetcher?: typeof fetch;
   now?: () => number;
+  /**
+   * Authenticated external consumer. When present, the request is bound to this
+   * principal's product, isolation, tenants and intended uses, and is cache-only
+   * unless the principal is explicitly live-enabled. Omitted only for AIRE-internal
+   * callers (scheduler, operator pilot) that never accept an external identity.
+   */
+  principal?: ChartmetricConsumerPrincipal | null;
 }
 
 export interface ChartmetricBrokerHttpOptions extends ChartmetricBrokerOptions {
+  /** Legacy shared `NEXUS_HMAC_SECRET`; accepted for aggregate status only, never as a product identity. */
   secret: string;
 }
 
@@ -56,9 +70,37 @@ export async function executeChartmetricBrokerRequest(
   const nowIso = new Date(nowMs).toISOString();
 
   const { request, endpoint, isolationScope, cacheKeySha256, rights } = validateChartmetricBrokerRequest(input);
+  if (options.principal) authorizeChartmetricConsumerRequest(options.principal, request);
   const liveEnabled = isChartmetricLiveEnabled(env);
+  const consumerCacheOnly = Boolean(options.principal && !options.principal.liveExecutionAllowed);
   const token = env.CHARTMETRIC_REFRESH_TOKEN?.trim() || "";
-  const canExecuteLive = liveEnabled && Boolean(options.transport || token);
+  const canExecuteLive = liveEnabled && !consumerCacheOnly && Boolean(options.transport || token);
+  const deniedResult = (reasonCode: string): ChartmetricBrokerResult => ({
+    contractVersion: CHARTMETRIC_BROKER_CONTRACTS.RESULT,
+    requestId: request.requestId,
+    idempotencyKey: request.idempotencyKey,
+    correlationId: request.correlationId,
+    originatingProduct: request.originatingProduct,
+    operation: request.operation,
+    status: "DENIED",
+    reasonCode,
+    cacheHit: false,
+    cacheKeySha256,
+    isolationScope,
+    observedAt: null,
+    expiresAt: null,
+    rights,
+    usage: {
+      creditsReserved: 0,
+      creditsCharged: 0,
+      costMicroUsd: 0,
+      liveHttpCalls: 0,
+      authHttpCalls: 0,
+      rateLimitRemaining: null,
+      rateLimitResetAt: null,
+    },
+    payload: null,
+  });
 
   const reservation = await options.store.reserve({
     idempotencyKey: request.idempotencyKey,
@@ -132,6 +174,13 @@ export async function executeChartmetricBrokerRequest(
   }
 
   if (reservation.state === "REPLAYED") {
+    // Defence in depth: a replayed payload must belong to this request's own isolation scope and cache key.
+    if (
+      reservation.entry &&
+      (reservation.entry.isolationScope !== isolationScope || reservation.entry.cacheKeySha256 !== cacheKeySha256)
+    ) {
+      return deniedResult("CHARTMETRIC_IDEMPOTENCY_KEY_REUSED");
+    }
     return {
       contractVersion: CHARTMETRIC_BROKER_CONTRACTS.RESULT,
       requestId: request.requestId,
@@ -163,9 +212,11 @@ export async function executeChartmetricBrokerRequest(
   if (reservation.state === "DENIED") {
     const reasonCode =
       reservation.reason === "LIVE_EXECUTION_DISABLED"
-        ? liveEnabled
-          ? "CHARTMETRIC_CREDENTIAL_NOT_CONFIGURED"
-          : "CHARTMETRIC_LIVE_DISABLED"
+        ? !liveEnabled
+          ? "CHARTMETRIC_LIVE_DISABLED"
+          : consumerCacheOnly
+            ? "CHARTMETRIC_CONSUMER_CACHE_ONLY"
+            : "CHARTMETRIC_CREDENTIAL_NOT_CONFIGURED"
         : `CHARTMETRIC_${reservation.reason}`;
     return {
       contractVersion: CHARTMETRIC_BROKER_CONTRACTS.RESULT,
@@ -388,8 +439,27 @@ export async function handleChartmetricBrokerHttpRequest(
     return Response.json({ code: "NEXUS_BODY_READ_FAILED" }, { status: 400 });
   }
 
-  const authFailure = checkSignedHeaders(request, rawBody, options.secret, nowMs);
-  if (authFailure) return authFailure;
+  const consumers = loadChartmetricConsumerPrincipals(options.env ?? process.env);
+  if (!consumers.ok) {
+    return Response.json({ code: consumers.code }, { status: 503 });
+  }
+  const signature = request.headers.get("x-nexus-signature");
+  const timestamp = request.headers.get("x-nexus-timestamp");
+  if (!signature) return Response.json({ code: "NEXUS_SIGNATURE_REQUIRED" }, { status: 401 });
+  if (!timestamp || !Number.isInteger(Number(timestamp))) {
+    return Response.json({ code: "NEXUS_TIMESTAMP_INVALID" }, { status: 401 });
+  }
+  if (Math.abs(nowMs / 1000 - Number(timestamp)) > NEXUS_MAX_AGE_SECONDS) {
+    return Response.json({ code: "NEXUS_TIMESTAMP_EXPIRED" }, { status: 401 });
+  }
+  const principal = resolveChartmetricConsumerPrincipal(consumers.principals, signature, timestamp, rawBody, nowMs);
+  if (!principal) {
+    // The legacy shared secret authenticates a caller but identifies no product.
+    if (options.secret && verifyNexusSignature(signature, timestamp, rawBody, options.secret, nowMs)) {
+      return Response.json({ code: "CHARTMETRIC_CONSUMER_PRINCIPAL_REQUIRED" }, { status: 403 });
+    }
+    return Response.json({ code: "NEXUS_SIGNATURE_INVALID" }, { status: 401 });
+  }
 
   let payload: Record<string, unknown>;
   try {
@@ -403,7 +473,7 @@ export async function handleChartmetricBrokerHttpRequest(
   }
 
   try {
-    const result = await executeChartmetricBrokerRequest(payload, options);
+    const result = await executeChartmetricBrokerRequest(payload, { ...options, principal });
     const status =
       result.status === "COMPLETED" || result.status === "CACHED"
         ? 200
@@ -431,8 +501,16 @@ export async function handleChartmetricStatusHttpRequest(
   options: ChartmetricBrokerHttpOptions,
 ): Promise<Response> {
   const nowMs = options.now?.() ?? Date.now();
-  const authFailure = checkSignedHeaders(request, "", options.secret, nowMs);
-  if (authFailure) return authFailure;
+  // Aggregate status (no tenant data) accepts the legacy shared secret or any product principal.
+  const consumers = loadChartmetricConsumerPrincipals(options.env ?? process.env);
+  const signature = request.headers.get("x-nexus-signature");
+  const timestamp = request.headers.get("x-nexus-timestamp");
+  const principalVerified =
+    consumers.ok && resolveChartmetricConsumerPrincipal(consumers.principals, signature, timestamp, "", nowMs) !== null;
+  if (!principalVerified) {
+    const authFailure = checkSignedHeaders(request, "", options.secret, nowMs);
+    if (authFailure) return authFailure;
+  }
 
   try {
     const status = await readChartmetricBrokerStatus(options);

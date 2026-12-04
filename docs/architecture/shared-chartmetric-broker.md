@@ -34,7 +34,7 @@ Every request to `POST /api/integrations/nexus/chartmetric` (`aire.chartmetric-b
 1. Apply migration `20261202180000_aire_shared_chartmetric_broker.sql` to AIRE Supabase (`service_role` RLS verified).
 2. Provision `CHARTMETRIC_REFRESH_TOKEN` in AIRE Production Vercel env (copying from the retired local pilot token — never committed or logged).
 3. Keep `AIRE_CHARTMETRIC_LIVE_ENABLED=false` until inserting one explicitly capped row into `public.aire_chartmetric_allowance` (e.g. `max_credits <= 488`, explicit validity window).
-4. Update ACP's `createChartmetricService` to delegate to AIRE `POST /api/integrations/nexus/chartmetric` (signed with `NEXUS_HMAC_SECRET`), remove ACP's unconfigured `/api/cron/chartmetric-refresh` cron entry, and delete local `.env.local` `ACP_CHARTMETRIC_REFRESH_TOKEN`.
+4. Update ACP's `createChartmetricService` to delegate to AIRE `POST /api/integrations/nexus/chartmetric` (signed with ACP's own consumer secret, see §6), remove ACP's unconfigured `/api/cron/chartmetric-refresh` cron entry, and delete local `.env.local` `ACP_CHARTMETRIC_REFRESH_TOKEN`.
 5. Only when ready for live spend, set `AIRE_CHARTMETRIC_LIVE_ENABLED=true` in AIRE Production.
 
 ## 5. Dormant Two-Artist Cost-Pilot Interface
@@ -128,3 +128,66 @@ The script is fail-closed by default. Provider execution requires an explicit `-
 argument. Its receipt writes sanitized accounting only; raw provider payloads remain solely
 in the private local cache. This path does not create a second permanent broker, recurring
 schedule or ACP workspace writer.
+
+## 6. Product Consumer Principals (#138)
+
+`POST /api/integrations/nexus/chartmetric` no longer trusts the request body for identity. Each
+consumer signs the unchanged `x-nexus-timestamp` / `x-nexus-signature` envelope with its **own**
+server-only secret; the secret that verifies fixes the product and what it may ask for:
+
+| Principal | AIRE secret env | Isolation | Intended uses | Tenants | Live spend |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Prestige Intelligence | `AIRE_CHARTMETRIC_PI_HMAC_SECRET` | `SHARED_INTERNAL` only | `INTERNAL_RESEARCH_ANALYSIS`, `DERIVED_OUTPUT_INPUT` | none | cache-only unless `AIRE_CHARTMETRIC_PI_LIVE_ALLOWED=true` |
+| Prestige Nexus | `AIRE_CHARTMETRIC_NEXUS_HMAC_SECRET` | `SHARED_INTERNAL` only | same | none | cache-only unless `AIRE_CHARTMETRIC_NEXUS_LIVE_ALLOWED=true` |
+| Artist OS (ACP) | `AIRE_CHARTMETRIC_ACP_HMAC_SECRET` | `PRIVATE_TENANT_ONLY` | `NON_PUBLIC_CLIENT_WORKSPACE` | exactly `AIRE_CHARTMETRIC_ACP_TENANT_IDS` (comma list) | cache-only unless `AIRE_CHARTMETRIC_ACP_LIVE_ALLOWED=true` |
+
+- A mismatch of product, isolation mode, intended use or tenant is refused with HTTP 403 before any
+  cache lookup, replay, credit reservation or provider call.
+- The legacy shared `NEXUS_HMAC_SECRET` identifies no product: the broker returns
+  `403 CHARTMETRIC_CONSUMER_PRINCIPAL_REQUIRED`. It remains valid only for the aggregate
+  `GET …/status` route (no tenant data) and the separately gated pilot routes.
+- The registry fails closed (`503 CHARTMETRIC_CONSUMER_CONFIGURATION_INVALID`) if any consumer
+  secret is shorter than 32 characters, equals another consumer's secret, or equals
+  `NEXUS_HMAC_SECRET`.
+- Consumer live permission is additional to, never a substitute for, `AIRE_CHARTMETRIC_LIVE_ENABLED`,
+  the credential and an enabled allowance. A cache-only consumer's miss returns
+  `409 CHARTMETRIC_CONSUMER_CACHE_ONLY` with zero credits reserved.
+
+Consumer configuration stays in the consumer's protected environment: Prestige Intelligence
+already reads `AIRE_CHARTMETRIC_HMAC_SECRET` (falling back to `NEXUS_HMAC_SECRET`) for its broker
+bridge, so pairing PI means setting that key to the PI principal secret; no PI code change is needed.
+
+## 7. Replay Isolation
+
+An idempotency key is permanently bound to the request that first claimed it. A replay is honoured
+only when isolation scope, cache key, originating product, tenant, intended use and operation all
+match the original ledger row (`20261204090000_aire_chartmetric_replay_scope_binding.sql`, and the
+same rule in the in-memory and local file stores). Any variation returns
+`DENIED / CHARTMETRIC_IDEMPOTENCY_KEY_REUSED` without a payload, ledger row or credit.
+
+## 8. Central Refresh Scheduler Readiness
+
+`GET /api/cron/chartmetric-refresh` is implemented but **not scheduled** (no `vercel.json` entry).
+It requires the `CRON_SECRET` bearer and `AIRE_CHARTMETRIC_SCHEDULER_ENABLED=true`, otherwise it
+returns `CHARTMETRIC_SCHEDULER_DISABLED` before any database read. Each due schedule runs through the
+same broker path (global live switch, credential, allowance, per-run cap
+`AIRE_CHARTMETRIC_SCHEDULER_MAX_REQUESTS`, default 10). A schedule row whose stored isolation scope
+does not match its product/tenant is rejected (`CHARTMETRIC_SCHEDULE_SCOPE_INVALID`) and never
+executed. Activation (cron entry, schedule rows, live switch) remains a separately authorised step.
+
+## 9. Migration Ledger Reconciliation
+
+AIRE's remote migration history records the version assigned at apply time, not the source filename
+prefix. Reconciled 2026-12-04 against `cdcfmnlmshnustrqficy`:
+
+| Source file | Remote ledger version | State |
+| :--- | :--- | :--- |
+| `20261111100000_resources_inventory_search_acceleration.sql` | `20261112003447` | applied (function wiring verified) |
+| `20261117192332_incoming_lead_workflow.sql` | — | **unapplied; held under #123** |
+| `20261119064444_incoming_lead_accountability_contact_evidence.sql` | — | **unapplied; held under #123** |
+| `20261202180000_aire_shared_chartmetric_broker.sql` | `20261203052721` | applied |
+| `20261204090000_aire_chartmetric_replay_scope_binding.sql` | assigned at apply | see #138 receipt |
+
+The release candidate's incoming-leads queue read tolerates the absent #123 hold columns, so the
+Production lead list keeps working until those migrations are separately released; #123 write actions
+stay unavailable until then.

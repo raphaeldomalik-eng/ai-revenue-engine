@@ -8,6 +8,10 @@ const MIGRATION_SQL = readFileSync(
   "supabase/migrations/20261202180000_aire_shared_chartmetric_broker.sql",
   "utf8",
 );
+const REPLAY_BINDING_SQL = readFileSync(
+  "supabase/migrations/20261204090000_aire_chartmetric_replay_scope_binding.sql",
+  "utf8",
+);
 
 async function createBrokerTestDb() {
   const db = new PGlite();
@@ -23,6 +27,7 @@ async function createBrokerTestDb() {
     $$;
   `);
   await db.exec(MIGRATION_SQL);
+  await db.exec(`begin; ${REPLAY_BINDING_SQL}; commit;`);
   return db;
 }
 
@@ -147,6 +152,86 @@ test("SQL migration enforces service_role RLS, atomic credit cap, shared cache r
     await assert.rejects(db.query("select * from public.aire_chartmetric_cache"), /permission denied/);
     await assert.rejects(db.query("select * from public.aire_chartmetric_credit_ledger"), /permission denied/);
     await db.exec("reset role");
+  } finally {
+    await db.close();
+  }
+});
+
+test("SQL replay binding: an idempotency key replays only its original product, tenant, scope, use, operation and cache key", async () => {
+  const db = await createBrokerTestDb();
+  try {
+    await db.query("select set_config('request.jwt.claim.role', 'service_role', false)");
+    await db.query(`
+      insert into public.aire_chartmetric_allowance (allowance_id, enabled, max_credits, cost_per_credit_micro_usd, valid_from, valid_until, updated_by)
+      values ('test-replay', true, 5, 10000, now() - interval '1 hour', now() + interval '30 days', 'owner-test')
+    `);
+    const key = randomUUID();
+    const privateHash = "b".repeat(64);
+    const original = {
+      idempotencyKey: key,
+      cacheKeySha256: privateHash,
+      isolationScope: "PRIVATE_TENANT:artist_career_platform:tenant-a",
+      originatingProduct: "artist_career_platform",
+      tenantScopeId: "tenant-a",
+      intendedUse: "NON_PUBLIC_CLIENT_WORKSPACE",
+      operation: "ARTIST_CM_STATS",
+      creditsRequested: 1,
+      maxAgeHours: 168,
+      allowReserveLive: true,
+    };
+    const reserve = async (req: Record<string, unknown>) =>
+      (await db.query<{ r: Record<string, any> }>("select public.reserve_aire_chartmetric_request($1::jsonb) as r", [JSON.stringify(req)])).rows[0]!.r;
+
+    const reserved = await reserve(original);
+    assert.equal(reserved.state, "RESERVED");
+    await db.query("select public.settle_aire_chartmetric_request($1::jsonb)", [
+      JSON.stringify({
+        reservationId: reserved.reservationId,
+        outcome: "CONSUMED",
+        creditsCharged: 1,
+        costMicroUsd: 10000,
+        cacheEntry: {
+          isolationScope: original.isolationScope,
+          cacheKeySha256: privateHash,
+          operation: "ARTIST_CM_STATS",
+          payload: { obj: { private_marker: "tenant-a-only" } },
+          rights: { licenceClass: "STRICT_INTERNAL_DERIVED_OUTPUTS_ONLY_2026_11_05" },
+          originatingProduct: "artist_career_platform",
+          tenantScopeId: "tenant-a",
+          creditsCharged: 1,
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      }),
+    ]);
+
+    // The exact original request replays its own payload.
+    const replay = await reserve(original);
+    assert.equal(replay.state, "REPLAYED");
+    assert.equal(replay.entry.payload.obj.private_marker, "tenant-a-only");
+
+    // Every scope variation reusing the key is denied without a payload.
+    const variations: Array<Record<string, unknown>> = [
+      { tenantScopeId: "tenant-b", isolationScope: "PRIVATE_TENANT:artist_career_platform:tenant-b" },
+      { tenantScopeId: "tenant-b" },
+      { originatingProduct: "prestige_intelligence", tenantScopeId: null, isolationScope: "SHARED_INTERNAL", intendedUse: "DERIVED_OUTPUT_INPUT" },
+      { cacheKeySha256: "c".repeat(64) },
+      { intendedUse: "INTERNAL_RESEARCH_ANALYSIS" },
+      { operation: "ARTIST_PROFILE" },
+    ];
+    for (const variation of variations) {
+      const denied = await reserve({ ...original, ...variation });
+      assert.equal(denied.state, "DENIED", JSON.stringify(variation));
+      assert.equal(denied.reason, "IDEMPOTENCY_KEY_REUSED", JSON.stringify(variation));
+      assert.equal(denied.entry, undefined);
+    }
+
+    // Denied reuse reserved no credit and wrote no ledger row.
+    const ledger = await db.query<{ n: number }>("select count(*)::int as n from public.aire_chartmetric_credit_ledger");
+    assert.equal(ledger.rows[0]?.n, 1);
+    const allowance = await db.query<{ c: number; r: number }>(
+      "select credits_consumed as c, credits_reserved as r from public.aire_chartmetric_allowance where allowance_id = 'test-replay'",
+    );
+    assert.deepEqual(allowance.rows[0], { c: 1, r: 0 });
   } finally {
     await db.close();
   }

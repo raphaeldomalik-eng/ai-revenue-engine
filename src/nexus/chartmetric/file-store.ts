@@ -11,6 +11,7 @@ import type {
   ChartmetricSettleInput,
   ChartmetricStoreStatusSummary,
 } from "./store.ts";
+import { chartmetricReplayBindingMatches } from "./store.ts";
 import { CHARTMETRIC_CREDIT_COST_MICRO_USD } from "./contracts.ts";
 
 type LedgerRow = {
@@ -18,6 +19,10 @@ type LedgerRow = {
   idempotencyKey: string;
   cacheKeySha256: string;
   isolationScope: string;
+  originatingProduct?: string;
+  tenantScopeId?: string | null;
+  intendedUse?: string;
+  operation?: string;
   state: "RESERVED" | "CONSUMED" | "FAILED" | "RELEASED" | "DENIED";
   creditsReserved: number;
   creditsCharged: number;
@@ -125,6 +130,7 @@ export class FileChartmetricPilotStore implements ChartmetricBrokerStore {
     const nowMs = Date.parse(input.nowIso);
     const prior = state.ledger.find((row) => row.idempotencyKey === input.idempotencyKey);
     if (prior) {
+      if (!chartmetricReplayBindingMatches(prior, input)) return { state: "DENIED", reason: "IDEMPOTENCY_KEY_REUSED" };
       if (prior.state === "RESERVED") return { state: "DENIED", reason: "IN_FLIGHT_DUPLICATE" };
       const cached = state.cache.find((item) =>
         item.isolationScope === prior.isolationScope && item.cacheKeySha256 === prior.cacheKeySha256);
@@ -169,6 +175,10 @@ export class FileChartmetricPilotStore implements ChartmetricBrokerStore {
       idempotencyKey: input.idempotencyKey,
       cacheKeySha256: input.cacheKeySha256,
       isolationScope: input.isolationScope,
+      originatingProduct: input.originatingProduct,
+      tenantScopeId: input.tenantScopeId,
+      intendedUse: input.intendedUse,
+      operation: input.operation,
       state: "RESERVED",
       creditsReserved: input.creditsRequested,
       creditsCharged: 0,
