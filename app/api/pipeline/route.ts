@@ -75,7 +75,7 @@ export async function POST(request: Request) {
       if (!gate.ok) return NextResponse.json({ code: gate.code, message: "Hosted pipeline execution is not enabled in this deployment." }, { status: gate.status });
       const result = body.action === "RUN_BATCH"
         ? await runHostedBatch(gate.client, `operator:${s.userId}:${crypto.randomUUID()}`, Number(body.batchSize ?? 3))
-        : await replayHostedRetained(gate.client, { offset: Number(body.offset ?? 0), limit: Number(body.limit ?? 10), match: typeof body.match === "string" ? body.match.slice(0, 60) : null, market: "GB" });
+        : await replayHostedRetained(gate.client, { offset: Number(body.offset ?? 0), limit: Number(body.limit ?? 10), match: typeof body.match === "string" ? body.match.slice(0, 60) : null });
       return NextResponse.json({ result });
     }
     if (typeof body.action === "string" && CONTROL_ACTIONS.has(body.action)) {

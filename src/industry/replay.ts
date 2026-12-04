@@ -5,7 +5,7 @@
 // they retained (performers and organisers at each venue) through the same extraction and
 // relationship processing the worker uses. It makes no network request and spawns no crawl
 // (no expansion context); a party that has no official site is recorded and its website lookup
-// is held by the existing paid-provider policy. Each result's extraction is retained under its
+// is held by the existing paid-provider policy. The market is taken from the result's own evidence. Each result's extraction is retained under its
 // result ref and every statement is fingerprinted, so a repeat replay reuses the evidence.
 import { partyKeys, industryKindFor } from "./contracts.ts";
 import { extractIndustryMentions, type SourceSubject } from "./extract.ts";
@@ -24,9 +24,45 @@ export type RetainedResultRow = {
   crawlStatus: unknown;
   events: unknown;
   contacts: unknown;
+  facts?: unknown;
 };
 
-export type ReplayItem = { resultRef: string; host: string; label: string; mentions: number; industry?: IndustrySummary; skipped?: string };
+export type ReplayItem = { resultRef: string; host: string; label: string; market: string | null; marketSignals: string[]; mentions: number; industry?: IndustrySummary; skipped?: string };
+
+// The market a retained result evidences, or null. Every signal comes from the stored crawl of the
+// venue's own site: its domain, the postal addresses it publishes, international phone prefixes and
+// the timezone its listings state. Local-format numbers and unstated timezones are not signals. A
+// record is attributed to a market only when at least one signal names it and none names another.
+const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i;
+export function marketFromEvidence(host: string, row: Pick<RetainedResultRow, "events" | "contacts" | "facts">): { market: string | null; signals: string[] } {
+  const signals = new Set<string>();
+  if (/\.(uk|cymru|wales|scot)$/.test(host)) signals.add("GB:domain");
+  else if (/\.ie$/.test(host)) signals.add("IE:domain");
+  else if (/\.za$/.test(host)) signals.add("ZA:domain");
+  const list = (value: unknown) => (Array.isArray(value) ? value : []).filter((v): v is Record<string, unknown> => Boolean(v) && typeof v === "object");
+  for (const fact of list(row.facts)) {
+    if (!/^(address|addressCountry|postalCode|addressRegion|addressLocality|streetAddress)$/.test(String(fact.fieldName ?? ""))) continue;
+    const value = String(fact.value ?? "");
+    if (/united kingdom|\b(england|scotland|wales|northern ireland)\b|,\s*(GB|UK)\b/i.test(value) || UK_POSTCODE.test(value)) signals.add("GB:address");
+    else if (/south africa|,\s*ZA\b/i.test(value)) signals.add("ZA:address");
+    else if (/\bireland\b|,\s*IE\b/i.test(value)) signals.add("IE:address");
+    else if (/,\s*[A-Z]{2}\s*$/.test(value.trim())) signals.add(`OTHER:address:${value.trim().slice(-2)}`);
+  }
+  for (const contact of list(row.contacts)) {
+    if (contact.type !== "PHONE") continue;
+    const digits = String(contact.value ?? "").replace(/[^\d+]/g, "").replace(/^00/, "+");
+    if (!digits.startsWith("+")) continue;
+    signals.add(digits.startsWith("+44") ? "GB:phone" : digits.startsWith("+353") ? "IE:phone" : digits.startsWith("+27") ? "ZA:phone" : `OTHER:phone:${digits.slice(0, 4)}`);
+  }
+  for (const event of list(row.events)) {
+    const zone = event.timezone;
+    if (zone === "Europe/London") signals.add("GB:timezone");
+    else if (zone === "Europe/Dublin") signals.add("IE:timezone");
+    else if (zone === "Africa/Johannesburg") signals.add("ZA:timezone");
+  }
+  const markets = new Set([...signals].map((signal) => signal.split(":")[0]!));
+  return { market: markets.size === 1 && !markets.has("OTHER") ? [...markets][0]! : null, signals: [...signals].sort() };
+}
 
 function hostOf(url: string) {
   try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ""); } catch { return null; }
@@ -65,13 +101,15 @@ export async function replayRetainedResult(params: {
   industry: IndustryStore;
   host: string;
   row: RetainedResultRow;
-  market: string;
   originatingProduct: string;
 }): Promise<ReplayItem> {
   const { row, host } = params;
   const resultRef = `nexus_executor_results:${row.key}`;
   const events = (Array.isArray(row.events) ? row.events : []).filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object");
   const label = labelFor(host, events);
+  const { market, signals: marketSignals } = marketFromEvidence(host, row);
+  // No market is assumed: without consistent evidence the result is left for review, not recorded.
+  if (!market) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "MARKET_UNRESOLVED" };
   const verifiedUrl = String(row.source?.verifiedUrl ?? "");
   const entityType = typeof row.subject?.entityType === "string" ? row.subject.entityType : "VENUE";
   const kind = industryKindFor(entityType);
@@ -93,12 +131,12 @@ export async function replayRetainedResult(params: {
     extraction = extractIndustryMentions({ documents: [], result: { eventCandidates, publicContacts } as never, source, resultRef, observedAt });
     await params.industry.retainExtraction(resultRef, extraction);
   }
-  if (!extraction.mentions.length) return { resultRef, host, label, mentions: 0, skipped: "NO_INDUSTRY_STATEMENTS" };
+  if (!extraction.mentions.length) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "NO_INDUSTRY_STATEMENTS" };
   const industry = await processIndustryExtraction({
     store: params.store,
     industry: params.industry,
     extraction,
-    context: { originatingProduct: params.originatingProduct, market: params.market, workItemId: null, rootKey: `replay:${row.key}`, source, expansion: null },
+    context: { originatingProduct: params.originatingProduct, market, workItemId: null, rootKey: `replay:${row.key}`, source, expansion: null },
   });
-  return { resultRef, host, label, mentions: extraction.mentions.length, industry };
+  return { resultRef, host, label, market, marketSignals, mentions: extraction.mentions.length, industry };
 }

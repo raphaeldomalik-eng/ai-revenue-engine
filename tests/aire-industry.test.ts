@@ -10,7 +10,7 @@ import { industryRead } from "../src/industry/api.ts";
 import { partyKeys } from "../src/industry/contracts.ts";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 import { processIndustryExtraction } from "../src/industry/process.ts";
-import { replayRetainedResult, selectRetained, type RetainedResultRow } from "../src/industry/replay.ts";
+import { marketFromEvidence, replayRetainedResult, selectRetained, type RetainedResultRow } from "../src/industry/replay.ts";
 import { entityHandoff, relationshipHandoff } from "../src/industry/projections.ts";
 import { IndustryStore } from "../src/industry/store.ts";
 import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
@@ -299,7 +299,7 @@ test("cache-only replay of retained listings: real names only, one record per pa
   let fetches = 0;
   globalThis.fetch = (async () => { fetches += 1; throw new Error("NETWORK_BLOCKED"); }) as typeof fetch;
   const event = (title: string, performers: string[], organiser: string | null) => ({ title, performers, organiser, venueText: "The Harbour Room", sourceEventUrl: `https://harbourroom.example/events/${title.toLowerCase().replace(/\W+/g, "-")}`, startAt: "2026-12-12T20:00:00.000Z" });
-  const row = (key: string, createdAt: string, events: unknown[], url = "https://harbourroom.example/"): RetainedResultRow => ({ key, createdAt, source: { verifiedUrl: url, observedAt: createdAt }, subject: { entityType: "VENUE" }, crawlStatus: "COMPLETED", events, contacts: [] });
+  const row = (key: string, createdAt: string, events: unknown[], url = "https://harbourroom.example/"): RetainedResultRow => ({ key, createdAt, source: { verifiedUrl: url, observedAt: createdAt }, subject: { entityType: "VENUE" }, crawlStatus: "COMPLETED", events, contacts: [], facts: [{ fieldName: "address", value: "1 Harbour Lane, Bristol, BS1 4XX, United Kingdom" }] });
   const rowsIn = [
     row("old", "2026-11-01T00:00:00.000Z", [event("Old listing", ["Gone Act"], null)]),
     row("latest", "2026-11-20T00:00:00.000Z", [
@@ -314,8 +314,10 @@ test("cache-only replay of retained listings: real names only, one record per pa
     const selected = selectRetained(rowsIn, null);
     assert.deepEqual(selected.map((s) => [s.host, s.row.key]), [["harbourroom.example", "latest"]], "latest per host, with listings, completed only");
     assert.equal(selectRetained(rowsIn, "bristol").length, 0, "a market term narrows the selection");
-    const first = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, market: "GB", originatingProduct: "ai_revenue_engine" });
+    const first = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, originatingProduct: "ai_revenue_engine" });
     assert.equal(first.label, "The Harbour Room");
+    assert.equal(first.market, "GB");
+    assert.deepEqual((await rows(db, "select distinct market from aire_industry_entity")).map((r) => r.market), ["GB"]);
     const labels = (await rows(db, "select label from aire_industry_entity order by label")).map((r) => r.label);
     assert.deepEqual(labels, ["Cairn Echo", "Harbour Promotions", "The Harbour Room", "Tidewater"], "schema type names, ticket wording, titles and the venue as its own organiser are not parties");
     const relationships = await rows(db, `select f.label f, x.relation, t.label t from aire_industry_relationship x join aire_industry_entity f on f.id = x.from_entity_id join aire_industry_entity t on t.id = x.to_entity_id order by 1, 2`);
@@ -323,7 +325,7 @@ test("cache-only replay of retained listings: real names only, one record per pa
     const counts = async () => (await rows(db, `select (select count(*)::int from aire_industry_entity) e, (select count(*)::int from aire_industry_relationship) r,
       (select count(*)::int from aire_industry_relationship_evidence) ev, (select count(*)::int from aire_pipeline_work_item where state not in ('HELD','STOPPED')) runnable`))[0];
     const before = await counts();
-    const again = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, market: "GB", originatingProduct: "ai_revenue_engine" });
+    const again = await replayRetainedResult({ store, industry, host: selected[0]!.host, row: selected[0]!.row, originatingProduct: "ai_revenue_engine" });
     assert.deepEqual(await counts(), before, "a repeat replay adds no record, relationship or evidence");
     assert.equal(again.industry!.relationships.created, 0);
     assert.equal(before.runnable, 0, "replay spawns no crawl: parties without a site wait on the held lookup");
@@ -331,4 +333,17 @@ test("cache-only replay of retained listings: real names only, one record per pa
   } finally {
     globalThis.fetch = fetchBefore;
   }
+});
+test("replay attributes a market only where the stored evidence supports it", () => {
+  const base = { events: [], contacts: [], facts: [] };
+  assert.equal(marketFromEvidence("venue.co.uk", base).market, "GB", "UK domain");
+  assert.equal(marketFromEvidence("venue.com", { ...base, facts: [{ fieldName: "address", value: "25 Wharf Street, Leeds LS2 7EQ" }] }).market, "GB", "UK postcode");
+  assert.equal(marketFromEvidence("venue.com", { ...base, events: [{ timezone: "Europe/London" }] }).market, "GB", "stated timezone");
+  assert.equal(marketFromEvidence("venue.co.za", { ...base, contacts: [{ type: "PHONE", value: "+27 21 000 0000" }] }).market, "ZA", "South African venue");
+  assert.equal(marketFromEvidence("party.com", { ...base, facts: [{ fieldName: "address", value: "3 Link Road, Bothasig, Cape Town, Western Cape, 7441, ZA" }] }).market, "ZA");
+  const conflicting = marketFromEvidence("eventu.al", { ...base, facts: [{ fieldName: "address", value: "40 Stuart Rd, London, SE15 3BE, GB" }, { fieldName: "address", value: "Hämeentie 13 B, Helsinki, 00530, FI" }] });
+  assert.equal(conflicting.market, null, "two countries: no market is assumed");
+  assert.deepEqual(conflicting.signals, ["GB:address", "OTHER:address:FI"]);
+  assert.equal(marketFromEvidence("club.com", { ...base, contacts: [{ type: "PHONE", value: "024 7600 0000" }] }).market, null, "a local-format number is not evidence");
+  assert.equal(marketFromEvidence("venue.co.uk", { ...base, contacts: [{ type: "PHONE", value: "+27 21 000 0000" }] }).market, null, "domain and phone disagree");
 });

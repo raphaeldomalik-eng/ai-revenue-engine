@@ -39,11 +39,11 @@ export async function runHostedBatch(client: SupabaseClient, workerId: string, b
   };
 }
 
-const RETAINED_COLUMNS = "idempotency_key, created_at, source:result_payload->source, subject:result_payload->subjectReference, crawlStatus:result_payload->crawl->>status, events:result_payload->eventCandidates, contacts:result_payload->publicContacts";
+const RETAINED_COLUMNS = "idempotency_key, created_at, source:result_payload->source, subject:result_payload->subjectReference, crawlStatus:result_payload->crawl->>status, events:result_payload->eventCandidates, contacts:result_payload->publicContacts, facts:result_payload->identityFacts";
 
 // Replays up to MAX_REPLAY_RESULTS retained first-party results, page by page (offset), into the
 // catalogue. Refuses while the pipeline is paused or killed, so the same controls stop it.
-export async function replayHostedRetained(client: SupabaseClient, options: { offset: number; limit: number; match: string | null; market: string }) {
+export async function replayHostedRetained(client: SupabaseClient, options: { offset: number; limit: number; match: string | null }) {
   const { data: control, error: controlError } = await client.from("aire_pipeline_control").select("paused, kill_switch").maybeSingle();
   if (controlError || !control) throw new PipelineStoreError("AIRE_PIPELINE_STORE_FAILED");
   if (control.kill_switch) throw new PipelineStoreError("AIRE_PIPELINE_KILL_SWITCH_ACTIVE");
@@ -56,7 +56,7 @@ export async function replayHostedRetained(client: SupabaseClient, options: { of
     if (error) throw new PipelineStoreError("AIRE_PIPELINE_STORE_FAILED", error.message);
     for (const row of data ?? []) {
       const r = row as Record<string, unknown>;
-      rows.push({ key: String(r.idempotency_key), createdAt: String(r.created_at), source: r.source as RetainedResultRow["source"], subject: r.subject as RetainedResultRow["subject"], crawlStatus: r.crawlStatus, events: r.events, contacts: r.contacts });
+      rows.push({ key: String(r.idempotency_key), createdAt: String(r.created_at), source: r.source as RetainedResultRow["source"], subject: r.subject as RetainedResultRow["subject"], crawlStatus: r.crawlStatus, events: r.events, contacts: r.contacts, facts: r.facts });
     }
     if ((data ?? []).length < 500) break;
   }
@@ -68,7 +68,7 @@ export async function replayHostedRetained(client: SupabaseClient, options: { of
   const industry = new IndustryStore(rpc);
   const items: ReplayItem[] = [];
   for (const { host, row } of selected.slice(offset, offset + limit)) {
-    items.push(await replayRetainedResult({ store, industry, host, row, market: options.market, originatingProduct: "ai_revenue_engine" }));
+    items.push(await replayRetainedResult({ store, industry, host, row, originatingProduct: "ai_revenue_engine" }));
   }
   return { eligible: selected.length, offset, nextOffset: offset + items.length < selected.length ? offset + items.length : null, items };
 }
