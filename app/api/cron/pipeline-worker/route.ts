@@ -1,4 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
+import { structuredProvidersFromEnv } from "../../../../src/discovery/runtime.ts";
+import { DiscoveryStore } from "../../../../src/discovery/store.ts";
 import { SupabaseNexusResultStore } from "../../../../src/nexus/persistence.ts";
 import { PipelineStore, supabaseRpc } from "../../../../src/pipeline/store.ts";
 import { runPipelineWorker } from "../../../../src/pipeline/worker.ts";
@@ -17,6 +19,11 @@ export const maxDuration = 300;
  *  - the database control row starts paused, and an admin must resume it.
  * Only deterministic verified-source crawling executes. Paid providers stay disabled by a database
  * check constraint, and no communication or publication path is reachable from here.
+ *
+ * Structured-provider event discovery (Slice 4) needs three more independent gates: the database
+ * `structured_providers_enabled` flag (default false, no RPC sets it), and in this deployment
+ * `AIRE_TICKETMASTER_DISCOVERY_ENABLED=true` plus `AIRE_TICKETMASTER_API_KEY`. Without them the
+ * provider work stays HELD with no request made.
  */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET?.trim();
@@ -34,9 +41,12 @@ export async function GET(request: Request) {
   const batchSize = Number(process.env.AIRE_PIPELINE_WORKER_BATCH ?? 3);
   const client = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   try {
+    const rpc = supabaseRpc(client);
     const report = await runPipelineWorker({
-      store: new PipelineStore(supabaseRpc(client)),
+      store: new PipelineStore(rpc),
       resultStore: new SupabaseNexusResultStore(client),
+      discovery: new DiscoveryStore(rpc),
+      structuredProviders: structuredProvidersFromEnv(process.env),
       workerId: `cron:${crypto.randomUUID()}`,
       batchSize: Number.isFinite(batchSize) ? batchSize : 3,
       leaseSeconds: 240,

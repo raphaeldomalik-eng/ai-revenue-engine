@@ -8,7 +8,13 @@ export const PIPELINE_ROUTE_VERSION = "aire-pipeline-route-v1";
 
 export type EntityType = (typeof ENTITY_TYPES)[number];
 export type OriginatingProduct = (typeof ORIGINATING_PRODUCTS)[number];
-export type ProviderAllowance = (typeof PROVIDER_ALLOWANCES)[number];
+// The Nexus research contract's provider classes plus AIRE's structured event providers. Structured
+// providers are execution resources inside AIRE; they are not a Nexus contract provider class, so
+// their evidence cannot be handed to Nexus until Nexus versions a contract for it.
+export const STRUCTURED_EVENT_PROVIDERS = ["TICKETMASTER"] as const;
+export type StructuredEventProvider = (typeof STRUCTURED_EVENT_PROVIDERS)[number];
+export const PIPELINE_PROVIDER_ALLOWANCES = [...PROVIDER_ALLOWANCES, ...STRUCTURED_EVENT_PROVIDERS] as const;
+export type ProviderAllowance = (typeof PIPELINE_PROVIDER_ALLOWANCES)[number];
 
 export const OBSERVATION_KINDS = ["SOURCE_URL", "EVENT_CANDIDATE", "ENTITY_MENTION", "PROVIDER_RECORD", "EXPANSION_CANDIDATE"] as const;
 export type ObservationKind = (typeof OBSERVATION_KINDS)[number];
@@ -32,7 +38,7 @@ export const NEXT_ACTIONS = [
 export type NextAction = (typeof NEXT_ACTIONS)[number];
 
 export const WORK_PURPOSES = [
-  "SOURCE_DISCOVERY", "WEBSITE_RESOLUTION", "ENTITY_CLASSIFICATION", "IDENTITY_REVIEW",
+  "SOURCE_DISCOVERY", "EVENT_PROVIDER_DISCOVERY", "WEBSITE_RESOLUTION", "ENTITY_CLASSIFICATION", "IDENTITY_REVIEW",
   "LEGAL_IDENTITY_RESEARCH", "COMMERCIAL_RESEARCH", "BUYER_RESEARCH",
 ] as const;
 export type WorkPurpose = (typeof WORK_PURPOSES)[number];
@@ -44,8 +50,9 @@ export type WorkState = (typeof WORK_STATES)[number];
 // any work naming them, so this list is a second, not the only, guard.
 export const PAID_PROVIDERS: ReadonlySet<ProviderAllowance> = new Set(["GOOGLE_PLACES", "APOLLO", "OPENAI"]);
 export const ZERO_COST_PROVIDERS: ReadonlySet<ProviderAllowance> = new Set(["PUBLIC_WEB"]);
-// Phase 2 activates exactly one executable purpose: deterministic verified first-party crawling.
-export const EXECUTABLE_PURPOSES: ReadonlySet<WorkPurpose> = new Set(["SOURCE_DISCOVERY"]);
+// Phase 2: deterministic verified first-party crawling. Phase 3 adds structured-provider event
+// discovery, which the database still holds (PROVIDER_NOT_ACTIVATED) until providers are activated.
+export const EXECUTABLE_PURPOSES: ReadonlySet<WorkPurpose> = new Set(["SOURCE_DISCOVERY", "EVENT_PROVIDER_DISCOVERY"]);
 
 // Hard ceilings for any expansion budget, aligned with the existing bounded discovery loop
 // (PHASE3B: at most two hops).
@@ -103,6 +110,8 @@ export type ExpansionPolicy = {
   maxPages: number;
   maxBytes: number;
   costCeilingMicroUsd: number;
+  // Optional: allowances follow-up work may use (default: the root work's own allowances).
+  providerAllowances?: ProviderAllowance[];
 };
 
 export type WorkSubmission = {

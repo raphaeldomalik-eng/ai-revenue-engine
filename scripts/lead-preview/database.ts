@@ -14,6 +14,7 @@ export const previewMigrations = [
   '20261117192332_incoming_lead_workflow.sql',
   '20261119064444_incoming_lead_accountability_contact_evidence.sql',
   '20261204180000_aire_pipeline_work_orchestration.sql',
+  '20261205090000_aire_shared_event_discovery.sql',
 ];
 
 export async function createPreviewDatabase(dataDir?: string) {
