@@ -14,6 +14,11 @@ import type { IndustryStore } from "./store.ts";
 import type { PipelineStore } from "../pipeline/store.ts";
 
 export const MAX_REPLAY_RESULTS = 10;
+// Bumped whenever listing extraction changes. Each version's extraction is retained under its own
+// ref, so a result cached by an earlier extractor is re-extracted once from the stored listings and
+// then reused. Statements are fingerprinted from their content, so a re-extraction that repeats an
+// earlier statement reuses its evidence (and keeps any operator decision) instead of adding a record.
+export const LISTING_EXTRACTION_VERSION = 2;
 
 // The parts of a stored nexus.source-discovery-result.v2 payload the replay reads.
 export type RetainedResultRow = {
@@ -86,8 +91,17 @@ export function selectRetained(rows: RetainedResultRow[], match: string | null) 
     .map(([host, row]) => ({ host, row }));
 }
 
-// The venue's own name as its listings give it most often, otherwise its host.
-function labelFor(host: string, events: Array<Record<string, unknown>>) {
+// A venue's own name as its listings give it most often; any other source's name as its own site
+// states it (identity facts), otherwise its host. A promoter is never labelled with a venue's name.
+function labelFor(host: string, entityType: string, events: Array<Record<string, unknown>>, facts: unknown) {
+  if (entityType !== "VENUE") {
+    const list = (Array.isArray(facts) ? facts : []).filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === "object");
+    for (const field of ["tradingName", "siteName", "legalName"]) {
+      const value = list.find((f) => f.fieldName === field && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
+      if (typeof value === "string") return value.trim();
+    }
+    return host;
+  }
   const counts = new Map<string, number>();
   for (const event of events) {
     const text = typeof event.venueText === "string" ? event.venueText.trim() : "";
@@ -106,21 +120,24 @@ export async function replayRetainedResult(params: {
   const { row, host } = params;
   const resultRef = `nexus_executor_results:${row.key}`;
   const events = (Array.isArray(row.events) ? row.events : []).filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === "object");
-  const label = labelFor(host, events);
+  const entityType = typeof row.subject?.entityType === "string" ? row.subject.entityType : "VENUE";
+  const label = labelFor(host, entityType, events, row.facts);
   const { market, signals: marketSignals } = marketFromEvidence(host, row);
   // No market is assumed: without consistent evidence the result is left for review, not recorded.
   if (!market) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "MARKET_UNRESOLVED" };
   const verifiedUrl = String(row.source?.verifiedUrl ?? "");
-  const entityType = typeof row.subject?.entityType === "string" ? row.subject.entityType : "VENUE";
   const kind = industryKindFor(entityType);
   const subjectKey = partyKeys({ name: label, kind, roles: [], officialUrl: verifiedUrl, locality: null })[0] ?? `domain:${host}`;
   const source: SourceSubject = { subjectKey, entityType, label, sourceUrl: verifiedUrl, locality: null };
 
-  let extraction = await params.industry.retained(resultRef);
+  const retainedRef = `${resultRef}#listings:v${LISTING_EXTRACTION_VERSION}`;
+  let extraction = await params.industry.retained(retainedRef);
   if (!extraction) {
     const eventCandidates = events.map((event) => ({
       ...event,
       title: String(event.title ?? ""),
+      eventStatus: typeof event.eventStatus === "string" ? event.eventStatus : null,
+      startAt: typeof event.startAt === "string" ? event.startAt : null,
       performers: Array.isArray(event.performers) ? event.performers.filter((p): p is string => typeof p === "string") : [],
       organiser: typeof event.organiser === "string" ? event.organiser : null,
       venueText: typeof event.venueText === "string" ? event.venueText : null,
@@ -129,7 +146,7 @@ export async function replayRetainedResult(params: {
     const publicContacts = Array.isArray(row.contacts) ? row.contacts as never[] : [];
     const observedAt = typeof row.source?.observedAt === "string" ? row.source.observedAt : row.createdAt;
     extraction = extractIndustryMentions({ documents: [], result: { eventCandidates, publicContacts } as never, source, resultRef, observedAt });
-    await params.industry.retainExtraction(resultRef, extraction);
+    await params.industry.retainExtraction(retainedRef, extraction);
   }
   if (!extraction.mentions.length) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "NO_INDUSTRY_STATEMENTS" };
   const industry = await processIndustryExtraction({
