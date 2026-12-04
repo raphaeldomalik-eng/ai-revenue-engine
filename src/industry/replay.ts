@@ -18,7 +18,8 @@ export const MAX_REPLAY_RESULTS = 10;
 // ref, so a result cached by an earlier extractor is re-extracted once from the stored listings and
 // then reused. Statements are fingerprinted from their content, so a re-extraction that repeats an
 // earlier statement reuses its evidence (and keeps any operator decision) instead of adding a record.
-export const LISTING_EXTRACTION_VERSION = 2;
+// v3: every reached source is recorded as its own party (a venue's own site), with or without listings.
+export const LISTING_EXTRACTION_VERSION = 3;
 
 // The parts of a stored nexus.source-discovery-result.v2 payload the replay reads.
 export type RetainedResultRow = {
@@ -75,14 +76,25 @@ function hostOf(url: string) {
 
 // Latest COMPLETED or PARTIAL result per host that carries event listings, optionally narrowed to
 // rows whose retained text mentions a market term (for example a city), in a stable order.
-export function selectRetained(rows: RetainedResultRow[], match: string | null) {
-  const latest = new Map<string, RetainedResultRow>();
+function latestPerHost<T extends Pick<RetainedResultRow, "source" | "crawlStatus" | "createdAt">>(rows: T[]) {
+  const latest = new Map<string, T>();
   for (const row of rows) {
     const host = hostOf(String(row.source?.verifiedUrl ?? ""));
     if (!host || (row.crawlStatus !== "COMPLETED" && row.crawlStatus !== "PARTIAL")) continue;
     const seen = latest.get(host);
     if (!seen || seen.createdAt < row.createdAt) latest.set(host, row);
   }
+  return latest;
+}
+
+// Every first-party source the crawler reached (latest COMPLETED or PARTIAL result per host), with or
+// without listings, in a stable order. Continuous acquisition records each source as its own party.
+export function selectRetainedSources<T extends Pick<RetainedResultRow, "source" | "crawlStatus" | "createdAt">>(rows: T[]) {
+  return [...latestPerHost(rows).entries()].sort(([a], [b]) => a.localeCompare(b)).map(([host, row]) => ({ host, row }));
+}
+
+export function selectRetained(rows: RetainedResultRow[], match: string | null) {
+  const latest = latestPerHost(rows);
   const term = match?.trim().toLowerCase() || null;
   return [...latest.entries()]
     .filter(([, row]) => Array.isArray(row.events) && row.events.length > 0)
@@ -93,21 +105,30 @@ export function selectRetained(rows: RetainedResultRow[], match: string | null) 
 
 // A venue's own name as its listings give it most often; any other source's name as its own site
 // states it (identity facts), otherwise its host. A promoter is never labelled with a venue's name.
-function labelFor(host: string, entityType: string, events: Array<Record<string, unknown>>, facts: unknown) {
-  if (entityType !== "VENUE") {
-    const list = (Array.isArray(facts) ? facts : []).filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === "object");
-    for (const field of ["tradingName", "siteName", "legalName"]) {
-      const value = list.find((f) => f.fieldName === field && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
-      if (typeof value === "string") return value.trim();
-    }
-    return host;
+function identityName(facts: unknown, fields: string[]) {
+  const list = (Array.isArray(facts) ? facts : []).filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === "object");
+  for (const field of fields) {
+    const value = list.find((f) => f.fieldName === field && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
+    if (typeof value === "string") return value.trim();
   }
+  return null;
+}
+
+// A venue with no listings is named from its own site: the name it states for itself, then its site name.
+const VENUE_NAME_FIELDS = ["explicitVenueName", "placeName", "tradingName", "siteName"];
+
+function labelFor(host: string, entityType: string, events: Array<Record<string, unknown>>, facts: unknown) {
+  if (entityType !== "VENUE") return identityName(facts, ["tradingName", "siteName", "legalName"]) ?? host;
   const counts = new Map<string, number>();
   for (const event of events) {
     const text = typeof event.venueText === "string" ? event.venueText.trim() : "";
     if (text.length >= 2 && text.length <= 80) counts.set(text, (counts.get(text) ?? 0) + 1);
   }
-  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? host;
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? identityName(facts, VENUE_NAME_FIELDS) ?? host;
+}
+
+export function retainedRefFor(key: string) {
+  return `nexus_executor_results:${key}#listings:v${LISTING_EXTRACTION_VERSION}`;
 }
 
 export async function replayRetainedResult(params: {
@@ -124,14 +145,19 @@ export async function replayRetainedResult(params: {
   const label = labelFor(host, entityType, events, row.facts);
   const { market, signals: marketSignals } = marketFromEvidence(host, row);
   // No market is assumed: without consistent evidence the result is left for review, not recorded.
-  if (!market) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "MARKET_UNRESOLVED" };
+  const retainedRef = retainedRefFor(row.key);
+  if (!market) {
+    // Retained as reviewed under this version, so continuous acquisition does not revisit it every run.
+    await params.industry.retainExtraction(retainedRef, { source: { roles: [], genres: [], evidenceRef: null }, mentions: [], truncated: 0, skipped: "MARKET_UNRESOLVED", marketSignals } as never);
+    return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "MARKET_UNRESOLVED" };
+  }
   const verifiedUrl = String(row.source?.verifiedUrl ?? "");
   const kind = industryKindFor(entityType);
   const subjectKey = partyKeys({ name: label, kind, roles: [], officialUrl: verifiedUrl, locality: null })[0] ?? `domain:${host}`;
   const source: SourceSubject = { subjectKey, entityType, label, sourceUrl: verifiedUrl, locality: null };
 
-  const retainedRef = `${resultRef}#listings:v${LISTING_EXTRACTION_VERSION}`;
   let extraction = await params.industry.retained(retainedRef);
+  const cached = Boolean(extraction);
   if (!extraction) {
     const eventCandidates = events.map((event) => ({
       ...event,
@@ -146,14 +172,20 @@ export async function replayRetainedResult(params: {
     const publicContacts = Array.isArray(row.contacts) ? row.contacts as never[] : [];
     const observedAt = typeof row.source?.observedAt === "string" ? row.source.observedAt : row.createdAt;
     extraction = extractIndustryMentions({ documents: [], result: { eventCandidates, publicContacts } as never, source, resultRef, observedAt });
-    await params.industry.retainExtraction(retainedRef, extraction);
   }
-  if (!extraction.mentions.length) return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "NO_INDUSTRY_STATEMENTS" };
+  // A source with no statements is still a party when its own verified site establishes its role
+  // (a venue's site is evidence that it is a venue). Otherwise there is nothing to record.
+  if (!extraction.mentions.length && !extraction.source.roles.length) {
+    if (!cached) await params.industry.retainExtraction(retainedRef, extraction);
+    return { resultRef, host, label, market, marketSignals, mentions: 0, skipped: "NO_INDUSTRY_STATEMENTS" };
+  }
   const industry = await processIndustryExtraction({
     store: params.store,
     industry: params.industry,
     extraction,
     context: { originatingProduct: params.originatingProduct, market, workItemId: null, rootKey: `replay:${row.key}`, source, expansion: null },
   });
+  // Retained only once processed, so a failure part-way leaves the result pending for the next run.
+  if (!cached) await params.industry.retainExtraction(retainedRef, extraction);
   return { resultRef, host, label, market, marketSignals, mentions: extraction.mentions.length, industry };
 }

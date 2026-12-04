@@ -7,6 +7,10 @@
     {
       "path": "/api/cron/nexus-content-retention",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/pipeline-worker",
+      "schedule": "*/10 * * * *"
     }
   ],
   "git": {
