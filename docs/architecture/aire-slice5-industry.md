@@ -184,3 +184,15 @@ Intelligence, qualification and opportunities stay distinct. Nothing is sent.
 - **Boundary scan.**
 
 Browser acceptance at `/operator/catalogue/industry` on the loopback preview is recorded in the PR and in register #123.
+
+## Retained research replay and promoter listings (operational, December 2026)
+
+Retained first-party results (`nexus.source-discovery-result.v2`) are replayed into the catalogue by the admin `REPLAY_RETAINED` control on `/api/pipeline`. It is cache-only: no request is made and no crawl is spawned. It runs at most 10 results per call and is refused while the pipeline is paused or killed.
+
+- **Market.** The market comes only from the stored evidence: domain, published address or postcode, international phone prefix, or stated timezone. A result with no market evidence, or with conflicting evidence, is skipped as `MARKET_UNRESOLVED`.
+- **Promoter listings.** An organisation that lists shows at third-party venues produces, for each listing:
+  - `PROMOTES_AT` from the promoter to the venue (its own first-party claim);
+  - `PERFORMS_AT` from the act to the venue (a first-party claim about a third party).
+- **Advertised, not performed.** These relationships are advertised appearances. The excerpt says "Advertised", and the evidence keeps the crawl's observation date, not the show date. Cancelled and postponed listings are not evidence.
+- **Separate identities.** Promoter, act and venue are separate records. A venue named with its city is keyed by name and city only, so same-named venues in different cities never merge.
+- **Reprocessing.** Listing extraction is versioned (`LISTING_EXTRACTION_VERSION`), and each version's extraction is retained under its own ref. A result cached by an earlier extractor is re-extracted once and then reused. Statements are fingerprinted by content, so a repeated statement reuses its evidence, and an operator confirmation or rejection is kept.

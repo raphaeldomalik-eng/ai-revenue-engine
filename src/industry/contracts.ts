@@ -88,7 +88,9 @@ export function partyKeys(party: Exclude<PartyRef, { ref: "SOURCE" }>): string[]
   } else if (name.length >= 3) {
     const pipelineType = party.kind === "VENUE" ? "venue" : party.kind === "CREATIVE_ENTITY" ? "creative_entity" : "organisation";
     keys.push(`name:${pipelineType}:${name}:${party.locality ? slug(party.locality) : "any"}`);
-    if (party.locality) keys.push(`name:${pipelineType}:${name}:any`);
+    // A venue named with its city is keyed by that city only: "Albert Hall, Manchester" and an Albert
+    // Hall elsewhere are different places, so no city-agnostic key may join them.
+    if (party.locality && party.kind !== "VENUE") keys.push(`name:${pipelineType}:${name}:any`);
   }
   return [...new Set(keys)];
 }

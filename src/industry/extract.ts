@@ -73,6 +73,23 @@ function listedName(raw: string, sourceLabel: string): string | null {
 
 type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 
+// Promoter listings can be long (a national promoter's tour calendar); they are bounded separately
+// from page statements so one listing page cannot crowd out the rest.
+export const MAX_PROMOTER_LISTINGS = 150;
+export const MAX_LISTING_MENTIONS = 300;
+const WITHDRAWN_EVENT = /cancel|postpon/i;
+
+// "The Garage, London" or "Blue Note, London (Late Show)" -> venue "The Garage" in London. The city is
+// kept so venues sharing a name in different cities stay separate records.
+function venueFromListing(raw: string, sourceLabel: string): Party | null {
+  const text = raw.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  const parts = text.split(/\s*,\s*/).filter(Boolean);
+  const city = parts.length > 1 && /^[A-Za-z][A-Za-z .'’-]{1,40}$/.test(parts[parts.length - 1]!) ? parts.pop()! : null;
+  const name = listedName(parts.join(", "), sourceLabel);
+  if (!name || name.length < 3) return null;
+  return party(name, "VENUE", ["VENUE"], { locality: city });
+}
+
 function party(name: string, kind: IndustryKind, roles: IndustryRole[], extra: Partial<Party> = {}): Party {
   return { name: name.slice(0, 200), kind, roles, officialUrl: null, locality: null, ...extra };
 }
@@ -184,17 +201,18 @@ export function extractIndustryMentions(params: {
   const genres = new Set<string>();
   let roleEvidence: string | null = null;
 
-  const add = (mention: Omit<IndustryMention, "evidenceRef" | "observedAt"> & { observedAt?: string }) => {
+  const partyId = (p: PartyRef) => p.ref ?? `${(p as Party).name.toLowerCase()}${(p as Party).locality ? `@${(p as Party).locality!.toLowerCase()}` : ""}`;
+  const add = (mention: Omit<IndustryMention, "evidenceRef" | "observedAt"> & { observedAt?: string }, cap = MAX_MENTIONS_PER_RESULT) => {
     const otherName = mention.from.ref === "SOURCE" ? (mention.to as Party).name : (mention.from as Party).name;
-    const dedupe = `${mention.relation}:${mention.from.ref ?? (mention.from as Party).name.toLowerCase()}:${mention.to.ref ?? (mention.to as Party).name.toLowerCase()}:${mention.assertion}`;
+    const dedupe = `${mention.relation}:${partyId(mention.from)}:${partyId(mention.to)}:${mention.assertion}`;
     if (seen.has(dedupe) || !otherName) return;
     seen.add(dedupe);
-    if (mentions.length >= MAX_MENTIONS_PER_RESULT) { truncated += 1; return; }
+    if (mentions.length >= cap) { truncated += 1; return; }
     mentions.push({ ...mention, observedAt: mention.observedAt ?? params.observedAt, evidenceRef: `${params.resultRef}#industry:${sha(`${dedupe}:${mention.sourceUrl}`, 24)}` });
   };
-  const link = (p: Party, relation: Relation, direction: LabelRule["direction"], assertion: Assertion, strength: Strength, confidence: number, sourceUrl: string, excerpt: string) => {
+  const link = (p: Party, relation: Relation, direction: LabelRule["direction"], assertion: Assertion, strength: Strength, confidence: number, sourceUrl: string, excerpt: string, cap?: number) => {
     const [from, to]: [PartyRef, PartyRef] = direction === "PARTY_TO_SOURCE" ? [p, { ref: "SOURCE" }] : [{ ref: "SOURCE" }, p];
-    add({ from, relation, to, assertion, strength, confidence, sourceUrl, excerpt: excerpt.slice(0, 280) });
+    add({ from, relation, to, assertion, strength, confidence, sourceUrl, excerpt: excerpt.slice(0, 280) }, cap);
   };
 
   const sourceKind = source.entityType;
@@ -284,6 +302,7 @@ export function extractIndustryMentions(params: {
   // Event listings already in the stored result: performers and organisers at the venue.
   for (const event of params.result.eventCandidates.slice(0, 20)) {
     const url = event.sourceEventUrl;
+    if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
       for (const performer of event.performers.slice(0, 6)) {
         const name = listedName(performer, sourceLabel);
@@ -295,6 +314,38 @@ export function extractIndustryMentions(params: {
       }
     } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
       link(party(cleanName(event.venueText), "VENUE", ["VENUE"]), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
+    }
+  }
+
+  // A promoter's own listings: an organisation (not a venue or festival) advertising shows at named
+  // third-party venues. The listing is the promoter's first-party claim that it promotes the show
+  // there, and a third-party claim that the act is advertised to play that venue. These are
+  // advertised appearances, never completed performances: the excerpt says so and the evidence
+  // keeps the crawl's observation date, not the show date. Promoter, act and venue stay three
+  // separate identities; a venue is keyed by name and city, so same-named venues in different
+  // cities never merge. Withdrawn (cancelled or postponed) listings are not evidence.
+  if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL")) {
+    let listings = 0;
+    for (const event of params.result.eventCandidates.slice(0, MAX_PROMOTER_LISTINGS)) {
+      if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
+      const venue = event.venueText ? venueFromListing(event.venueText, sourceLabel) : null;
+      if (!venue) continue;
+      const url = event.sourceEventUrl || event.sourcePageUrl || source.sourceUrl;
+      const when = typeof event.startAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(event.startAt) ? ` on ${event.startAt.slice(0, 10)}` : "";
+      const at = `${venue.name}${venue.locality ? `, ${venue.locality}` : ""}`;
+      const before = mentions.length;
+      link(venue, "PROMOTES_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Advertised listing by ${sourceLabel}: ${event.title} at ${at}${when}`, MAX_LISTING_MENTIONS);
+      for (const performer of event.performers.slice(0, 6)) {
+        const name = listedName(performer, sourceLabel);
+        if (!name || comparable(name) === comparable(venue.name)) continue;
+        add({ from: party(name, "CREATIVE_ENTITY", ["ARTIST"]), relation: "PERFORMS_AT", to: venue, assertion: "CURRENT", strength: "MODERATE", confidence: 0.6,
+          sourceUrl: url, excerpt: `Advertised to perform at ${at}${when} (listing by ${sourceLabel}: ${event.title})`.slice(0, 280) }, MAX_LISTING_MENTIONS);
+      }
+      if (mentions.length > before) listings += 1;
+    }
+    if (listings > 0) {
+      sourceRoles.add("PROMOTER");
+      roleEvidence ??= `${params.resultRef}#industry-role:promoter-listings`;
     }
   }
 

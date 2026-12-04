@@ -347,3 +347,65 @@ test("replay attributes a market only where the stored evidence supports it", ()
   assert.equal(marketFromEvidence("club.com", { ...base, contacts: [{ type: "PHONE", value: "024 7600 0000" }] }).market, null, "a local-format number is not evidence");
   assert.equal(marketFromEvidence("venue.co.uk", { ...base, contacts: [{ type: "PHONE", value: "+27 21 000 0000" }] }).market, null, "domain and phone disagree");
 });
+test("promoter listings: promoter, act and venue stay separate, appearances stay advertised, reprocessing keeps decisions", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc);
+  const industry = new IndustryStore(rpc);
+  const operator = new IndustryStore(memberRpc(db, operatorId));
+  const fetchBefore = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = (async () => { fetches += 1; throw new Error("NETWORK_BLOCKED"); }) as typeof fetch;
+  const listing = (title: string, performers: string[], venueText: string, eventStatus: string | null = null) => ({ title, performers, organiser: null, venueText, eventStatus, startAt: "2027-02-11T19:30:00.000Z", sourceEventUrl: `https://northlightpresents.example/shows/${title.toLowerCase().replace(/\W+/g, "-")}` });
+  const row: RetainedResultRow = {
+    key: "promoter-listings", createdAt: "2026-11-20T00:00:00.000Z",
+    source: { verifiedUrl: "https://northlightpresents.example/", observedAt: "2026-11-20T00:00:00.000Z" }, subject: { entityType: "ORGANISATION" }, crawlStatus: "COMPLETED",
+    facts: [{ fieldName: "siteName", value: "Northlight Presents" }, { fieldName: "address", value: "1 Mill Lane, London, E1 6AA, United Kingdom" }], contacts: [],
+    events: [
+      listing("Cairn Echo", ["Cairn Echo"], "The Garage, London"),
+      listing("Tidewater", ["Tidewater"], "The Garage, Glasgow"),
+      listing("Cairn Echo (Late Show)", ["Cairn Echo"], "Blue Lantern, London (Late Show)"),
+      listing("Gone Act", ["Gone Act"], "The Garage, London", "https://schema.org/EventCancelled"),
+      listing("Organization", ["Organization"], "Northlight Presents, London"),
+    ],
+  };
+  const replay = () => replayRetainedResult({ store, industry, host: "northlightpresents.example", row, originatingProduct: "ai_revenue_engine" });
+  try {
+    // A result cached by an earlier extractor (here: nothing found) is re-extracted under the current version.
+    await industry.retainExtraction("nexus_executor_results:promoter-listings", { source: { roles: [], genres: [], evidenceRef: null }, mentions: [], truncated: 0 });
+    const first = await replay();
+    assert.equal(first.label, "Northlight Presents", "a promoter is labelled from its own site, never from a venue");
+    assert.equal(first.market, "GB");
+    const entities = await rows(db, "select label, kind, locality from aire_industry_entity order by label, locality");
+    assert.deepEqual(entities.map((e) => `${e.label}|${e.kind}|${e.locality ?? ""}`), [
+      "Blue Lantern|VENUE|London", "Cairn Echo|CREATIVE_ENTITY|", "Northlight Presents|ORGANISATION|", "The Garage|VENUE|Glasgow", "The Garage|VENUE|London", "Tidewater|CREATIVE_ENTITY|",
+    ], "same-named venues in two cities are two records; cancelled acts, type names and the promoter's own name are not parties");
+    assert.deepEqual((await rows(db, "select r.role from aire_industry_role r join aire_industry_entity e on e.id = r.entity_id where e.label = 'Northlight Presents'")).map((r) => r.role), ["PROMOTER"]);
+    const rels = await rows(db, `select f.label f, x.relation, t.label t, t.locality, x.id, (select e.excerpt from aire_industry_relationship_evidence e where e.relationship_id = x.id limit 1) excerpt
+      from aire_industry_relationship x join aire_industry_entity f on f.id = x.from_entity_id join aire_industry_entity t on t.id = x.to_entity_id order by 1, 2, 3, 4`);
+    assert.deepEqual(rels.map((r) => `${r.f} ${r.relation} ${r.t} ${r.locality}`), [
+      "Cairn Echo PERFORMS_AT Blue Lantern London", "Cairn Echo PERFORMS_AT The Garage London",
+      "Northlight Presents PROMOTES_AT Blue Lantern London", "Northlight Presents PROMOTES_AT The Garage Glasgow", "Northlight Presents PROMOTES_AT The Garage London",
+      "Tidewater PERFORMS_AT The Garage Glasgow",
+    ]);
+    assert.ok(rels.every((r) => /^Advertised/.test(r.excerpt)), "listing evidence says advertised, not performed");
+    const observed = await rows(db, "select distinct observed_at::date::text d from aire_industry_relationship_evidence");
+    assert.deepEqual(observed.map((r) => r.d), ["2026-11-20"], "evidence keeps the crawl observation date, not the show date");
+
+    const rejected = rels.find((r) => r.f === "Tidewater")!;
+    await operator.reviewRelationship(rejected.id, "REJECT", "Wrong act for this listing in review");
+    const counts = async () => (await rows(db, `select (select count(*)::int from aire_industry_entity) e, (select count(*)::int from aire_industry_relationship) r,
+      (select count(*)::int from aire_industry_relationship_evidence) ev, (select count(*)::int from aire_pipeline_work_item where state not in ('HELD','STOPPED')) runnable`))[0];
+    const before = await counts();
+    const again = await replay();
+    assert.deepEqual(await counts(), before, "reprocessing the cached extraction adds no record, relationship or evidence");
+    assert.equal(again.industry!.relationships.created, 0);
+    const state = (await rows(db, "select verification_state, confirmation from aire_industry_relationship where id = $1", [rejected.id]))[0];
+    assert.deepEqual([state.verification_state, state.confirmation], ["REJECTED", "OPERATOR_REJECTED"], "an operator rejection survives reprocessing");
+    assert.equal(before.runnable, 0, "no crawl is spawned");
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.fetch = fetchBefore;
+  }
+});
