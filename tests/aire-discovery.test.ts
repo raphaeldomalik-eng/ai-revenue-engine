@@ -91,11 +91,11 @@ test("scopes are admin-managed; planning holds provider work until providers are
   // After the custodian activates structured providers (a direct, separately authorised change),
   // planning again releases the held item instead of being blocked by it.
   await db.exec("update aire_pipeline_control set structured_providers_enabled = true");
-  const released = await planScope({ store: new PipelineStore(memberRpc(db, operatorId)), discovery: operator, scopeKey: "gb-bristol-live", reason: "Plan after activation" });
+  const released = await planScope({ store: new PipelineStore(memberRpc(db, operatorId)), discovery: operator, scopeKey: "gb-bristol-live", reason: "Plan after activation", now: new Date("2026-12-04T18:00:00Z") });
   assert.deepEqual([released.providerWork[0]!.outcome, released.providerWork[0]!.state], ["RELEASED", "QUEUED"]);
   const [releasedEvent] = await rows(db, "select count(*)::int as n from aire_pipeline_work_event where event = 'RELEASED'");
   assert.equal(releasedEvent.n, 1);
-  const repeat = await planScope({ store: new PipelineStore(memberRpc(db, operatorId)), discovery: operator, scopeKey: "gb-bristol-live", reason: "Plan after activation" });
+  const repeat = await planScope({ store: new PipelineStore(memberRpc(db, operatorId)), discovery: operator, scopeKey: "gb-bristol-live", reason: "Plan after activation", now: new Date("2026-12-04T18:00:00Z") });
   assert.equal(repeat.providerWork[0]!.outcome, "REPLAYED", "release happens once; the queued item is not duplicated");
 });
 
