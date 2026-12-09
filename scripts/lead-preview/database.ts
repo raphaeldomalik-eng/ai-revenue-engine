@@ -19,6 +19,7 @@ export const previewMigrations = [
   '20261205090000_aire_shared_event_discovery.sql',
   '20261206090000_aire_music_industry_catalogue.sql',
   '20261207090000_aire_industry_nexus_catalogue_read.sql',
+  '20261209090000_aire_intake_aggregate_read.sql',
 ];
 
 export async function createPreviewDatabase(dataDir?: string) {
