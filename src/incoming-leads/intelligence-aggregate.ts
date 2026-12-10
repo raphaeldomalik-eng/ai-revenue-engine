@@ -129,12 +129,18 @@ export function shapeIntakeAggregate(raw: unknown, from: string, to: string) {
   const l = obj(root.leads);
   const o = obj(root.opportunities);
   const coverage = obj(s.attributionCoverage);
+  const c = obj(root.conversions);
   if (!Array.isArray(s.series)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  const registrationTypes = buckets(s.byRegistrationType);
+  for (const row of registrationTypes) {
+    if (!REGISTRATION_TYPES.has(row.key)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  }
   return {
     range: { from, to },
     submissions: {
       total: count(s.total),
       bySourceCategory: buckets(s.bySourceCategory),
+      byRegistrationType: registrationTypes,
       byUtmSource: buckets(s.byUtmSource),
       byUtmMedium: buckets(s.byUtmMedium),
       byUtmCampaign: buckets(s.byUtmCampaign),
@@ -158,5 +164,16 @@ export function shapeIntakeAggregate(raw: unknown, from: string, to: string) {
       withOpportunity: count(l.withOpportunity),
     },
     opportunities: { total: count(o.total), byStage: buckets(o.byStage), withAttribution: count(o.withAttribution) },
+    conversions: {
+      // incoming-lead.v1 cannot carry a paid conversion, so it is reported as not measured, never as zero.
+      paidConversionFeed: "NOT_MEASURED" as const,
+      convertedOpportunities: count(c.convertedOpportunities),
+    },
   };
 }
+
+// Controlled registration types (see migration 20261211090000). Anything else fails closed.
+export const REGISTRATION_TYPES = new Set([
+  "resource_download", "demo_request", "sales_enquiry",
+  "ticketing_free_registration", "product_trial", "trial_unclassified", "(unclassified)", "(other)",
+]);
