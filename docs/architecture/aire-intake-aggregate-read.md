@@ -40,12 +40,28 @@
   - `byStage`.
   - `withAttribution`.
 
-How keys are normalised:
+The response is an explicit allowlist. The route returns only the fields above, as `{key, count}` or `{period, count}` rows with non-negative integer counts. If the database returns any other field, the route drops it. If it returns an unexpected shape, the route answers 503.
+
+How keys are normalised (controlled labels only, migration `20261210090000`):
 - UTM values use the first touch, falling back to the latest touch.
-- Keys are lower-cased and truncated to 80 characters.
-- `(none)` means the value is missing.
-- `(redacted)` replaces any value that looks like a contact value (contains `@`, or 7 or more consecutive digits).
+- A value is reported as itself only if it is a controlled label:
+  - lower-cased;
+  - at most 80 characters;
+  - made of letters, digits, `.`, `_` and `-`;
+  - starting with a letter or digit.
+  For example `chatgpt.com`, `winter-venues` or `production-schedule-template`.
+- `(none)` means the value is missing or blank.
+- `(redacted)` replaces anything that looks like a contact value: it contains `@`, or 7 or more consecutive digits.
+- `(unclassified)` replaces any other free-form value, such as one with spaces or punctuation (for example a typed name). Such values are counted, never echoed.
+- `attributionCoverage` counts values that are present, excluding `(none)` and `(redacted)`.
 - Each breakdown keeps its 50 largest keys and folds the rest into `(other)`.
+
+## Reporting policy (owner-approved, 10 December 2026, AIRE #123)
+- Prestige Intelligence is an internal management system. Exact aggregate counts are approved for authorised internal management reporting.
+- There is no small-number suppression on this interface. Day, week and month series stay available.
+- This interface never exposes individual lead records, names, e-mail addresses, telephone numbers or other personal information.
+- The dedicated signing secret, server-side authentication, access restrictions and tenant isolation stay in place.
+- Small-number suppression remains a requirement to consider for any future external or customer-facing reporting. It is not part of this internal interface.
 
 ## Attribution on opportunities
 - **When it is copied:** when an incoming lead first gains a product opportunity, a trigger copies the lead's submission attribution into `product_opportunities.metadata.attribution`. This happens whichever way the link is made.
@@ -57,6 +73,8 @@ How keys are normalised:
   - first and latest occurrence times.
 - **Never overwritten:** the trigger writes only when `attribution` is absent. Other metadata keys are kept.
 - **No side effects:** it sends no message and changes no lead.
+- **Kept through to conversion:** the guarded lifecycle (`PROGRESS_OPPORTUNITY`: identified, qualified, contacted, proposal, converted) changes only `stage`, so attribution stays on the opportunity through to a converted customer. This is covered by `tests/aire-intake-aggregate.test.ts`.
+- **Production state at release (9–10 December 2026):** 49 product opportunities existed, but none was linked to an incoming lead. No attribution was therefore backfilled; it is copied as leads are linked.
 
 ## Known limit
 Event Suite currently sends only `source` in first-touch attribution. Medium and campaign therefore read as `(none)` until the sending forms supply them. That is a change for the sending product, not for AIRE.

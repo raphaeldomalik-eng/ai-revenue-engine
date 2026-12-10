@@ -26,7 +26,7 @@ async function ingest(db: PGlite, n: number, extra: Record<string, unknown>) {
 async function fixture() {
   const db = await createPreviewDatabase();
   await ingest(db, 1, { resourceIdentifier: "venue-checklist", firstTouchAttribution: { source: "LinkedIn", medium: "social", campaign: "Winter-Venues", referralCode: "REF-ALEX-1" } });
-  await ingest(db, 2, { resourceIdentifier: "venue-checklist", firstTouchAttribution: { source: "linkedin" } });
+  await ingest(db, 2, { resourceIdentifier: "venue-checklist", firstTouchAttribution: { source: "linkedin", campaign: "Jo Bloggs" } });
   await ingest(db, 3, { resourceIdentifier: "ticketing-guide", firstTouchAttribution: { source: "newsletter-jo@example.com", campaign: "07700900123" } });
   await ingest(db, 4, { resourceIdentifier: "ticketing-guide", occurredAt: "2026-10-01T10:00:00.000Z" });
   const demo = await ingest(db, 5, {
@@ -34,6 +34,8 @@ async function fixture() {
     firstTouchAttribution: { source: "google", medium: "cpc", campaign: "brand", referralCode: "LINK-42" },
     currentTouchAttribution: { source: "email", medium: "newsletter", campaign: "december" },
   });
+  // Leads are created at the wall clock; pin them inside the fixed test range so the test is date-independent.
+  await db.query("update incoming_leads set created_at = '2026-12-03T10:00:00Z'");
   return { db, demo, rpc: sqlRpc((sql, params) => db.query(sql, params) as any) };
 }
 
@@ -91,10 +93,10 @@ test("signed intake aggregate: gated, authenticated, scoped, counts only and no 
     assert.deepEqual(map(s.bySourceCategory), { RESOURCE_DOWNLOAD: 3, DEMO_REQUEST: 1 });
     assert.deepEqual(map(s.byUtmSource), { linkedin: 2, "(redacted)": 1, google: 1 });
     assert.deepEqual(map(s.byUtmMedium), { "(none)": 2, social: 1, cpc: 1 });
-    assert.deepEqual(map(s.byUtmCampaign), { "(redacted)": 1, brand: 1, "winter-venues": 1, "(none)": 1 });
+    assert.deepEqual(map(s.byUtmCampaign), { "(redacted)": 1, "(unclassified)": 1, brand: 1, "winter-venues": 1 }, "free-form labels are classified, never echoed");
     assert.deepEqual(map(s.byResourceIdentifier), { "venue-checklist": 2, "(none)": 1, "ticketing-guide": 1 });
     assert.equal(s.withLinkCode, 2);
-    assert.deepEqual(s.attributionCoverage, { utmSource: 3, utmMedium: 2, utmCampaign: 2 });
+    assert.deepEqual(s.attributionCoverage, { utmSource: 3, utmMedium: 2, utmCampaign: 3 });
     assert.equal(s.series.reduce((n: number, p: any) => n + p.count, 0), 4);
     assert.equal(body.leads.total, 5);
     assert.equal(body.leads.withOpportunity, 0);
@@ -102,7 +104,7 @@ test("signed intake aggregate: gated, authenticated, scoped, counts only and no 
     // No personal data, identifiers or link codes anywhere in the response.
     const text = JSON.stringify(body);
     assert.equal(/[\w.+-]+@[\w-]+\.[\w.]+/.test(text), false, "response leaked an e-mail address");
-    for (const forbidden of ["aggregate.invalid", "example.com", "Synthetic person", "Synthetic organisation", "REF-ALEX-1", "LINK-42", "07700900123"]) {
+    for (const forbidden of ["aggregate.invalid", "example.com", "Synthetic person", "Jo Bloggs", "jo bloggs", "Synthetic organisation", "REF-ALEX-1", "LINK-42", "07700900123"]) {
       assert.equal(text.includes(forbidden), false, `response leaked ${forbidden}`);
     }
     assert.equal(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(text), false, "response leaked a record id");
@@ -136,13 +138,45 @@ test("linking an opportunity copies the lead's attribution and link code once, w
     const again = (await db.query<any>("select metadata from product_opportunities")).rows[0];
     assert.equal(again.metadata.attribution.linkCode, "KEEP");
 
+    // Through the guarded lifecycle to conversion: attribution and existing metadata survive every stage.
+    for (const stage of ["qualified", "contacted", "proposal", "converted"]) {
+      await mutate("PROGRESS_OPPORTUNITY", { stage, reason: `Synthetic progression to ${stage}.` });
+    }
+    const converted = (await db.query<any>("select stage, metadata from product_opportunities")).rows[0];
+    assert.equal(converted.stage, "converted");
+    assert.equal(converted.metadata.fitEvidence, "Synthetic Event Suite fit.");
+    assert.equal(converted.metadata.attribution.firstTouch.campaign, "brand");
+    assert.equal(converted.metadata.attribution.firstSourceCategory, "DEMO_REQUEST");
+
     const { body } = await (await handleIntakeAggregateRequest(signed(ask()), {
       enabled: true, config: loadIntakeAggregatePrincipal({ AIRE_INTAKE_PI_HMAC_SECRET: PI_SECRET }), rpc, now: () => NOW,
     })).json().then((b) => ({ body: b as any }));
     assert.equal(body.leads.withOpportunity, 1);
     assert.equal(body.opportunities.total, 1);
+    assert.deepEqual(body.opportunities.byStage, [{ key: "converted", count: 1 }]);
     assert.equal(body.opportunities.withAttribution, 1);
   } finally {
     await db.close();
   }
+});
+
+test("the outward response is an allowlist: unexpected database fields never reach Prestige Intelligence", async () => {
+  const leaky = {
+    submissions: { total: 1, bySourceCategory: [{ key: "DEMO_REQUEST", count: 1, email: "x@y.invalid" }], byUtmSource: [], byUtmMedium: [], byUtmCampaign: [],
+      byCampaignIdentifier: [], byResourceIdentifier: [], byTemplateIdentifier: [], withLinkCode: 0,
+      attributionCoverage: { utmSource: 0, utmMedium: 0, utmCampaign: 0, contact: "x@y.invalid" }, series: [], rows: [{ email: "x@y.invalid" }] },
+    leads: { total: 1, byStage: [], byClassification: [], byOriginatingSourceCategory: [], withOwner: 0, withOpportunity: 0, names: ["Jo"] },
+    opportunities: { total: 0, byStage: [], withAttribution: 0 },
+    debug: { email: "x@y.invalid" },
+  };
+  const response = await handleIntakeAggregateRequest(signed(ask()), {
+    enabled: true, config: loadIntakeAggregatePrincipal({ AIRE_INTAKE_PI_HMAC_SECRET: PI_SECRET }), rpc: async () => leaky, now: () => NOW,
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  for (const leaked of ["x@y.invalid", "debug", "rows", "names", "contact"]) assert.equal(text.includes(leaked), false, `leaked ${leaked}`);
+  const bad = await handleIntakeAggregateRequest(signed(ask()), {
+    enabled: true, config: loadIntakeAggregatePrincipal({ AIRE_INTAKE_PI_HMAC_SECRET: PI_SECRET }), rpc: async () => ({ submissions: "x" }), now: () => NOW,
+  });
+  assert.equal(bad.status, 503, "an unexpected shape fails closed");
 });
