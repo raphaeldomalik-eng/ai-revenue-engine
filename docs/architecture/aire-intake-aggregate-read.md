@@ -39,6 +39,27 @@
   - `total`.
   - `byStage`.
   - `withAttribution`.
+- **`conversions`** (added by migration `20261211090000`):
+  - `paidConversionFeed: "NOT_MEASURED"`. `incoming-lead.v1` cannot carry a paid conversion, so it is never reported as zero.
+  - `convertedOpportunities`: operator-recorded conversions on opportunities linked to leads in range.
+
+### Registration type (`submissions.byRegistrationType`, added by migration `20261211090000`)
+Owner-approved on 10 December 2026. This is an additive field; `bySourceCategory` and every other field are unchanged. It uses controlled labels only and never echoes caller text.
+
+| Key | Meaning |
+|---|---|
+| `resource_download` | `RESOURCE_DOWNLOAD` |
+| `demo_request` | `DEMO_REQUEST` |
+| `sales_enquiry` | `TALK_TO_SALES` |
+| `ticketing_free_registration` | `TRIAL_STARTED` with `originalPayload.enquiryType = ticketing_free_registration` (free Ticketing sign-up) |
+| `product_trial` | `TRIAL_STARTED` with `originalPayload.enquiryType = trial_interest` (Event Suite product trial) |
+| `trial_unclassified` | `TRIAL_STARTED` with no `enquiryType`, or an unknown one. This includes every trial delivered before Event Suite started sending `enquiryType`; they are never assumed to be product trials. |
+
+`enquiryType` is matched case-insensitively after trimming. Event Suite derives it from `attribution_context.registrationType`, falling back to the lead's `inquiry_type`. No existing row is changed: historical dates and records are kept as received.
+
+### Date filters
+- `submissions` (including `series`) filter on `occurred_at`, the payload's `occurredAt`. Before Event Suite's attribution release, `occurredAt` was the first-touch date; after it, it is the submission date. Rows already delivered are not restated.
+- `leads` filter on `created_at`, when AIRE first received the lead.
 
 The response is an explicit allowlist. The route returns only the fields above, as `{key, count}` or `{period, count}` rows with non-negative integer counts. If the database returns any other field, the route drops it. If it returns an unexpected shape, the route answers 503.
 

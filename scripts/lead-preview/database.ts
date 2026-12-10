@@ -21,6 +21,7 @@ export const previewMigrations = [
   '20261207090000_aire_industry_nexus_catalogue_read.sql',
   '20261209090000_aire_intake_aggregate_read.sql',
   '20261210090000_aire_intake_aggregate_controlled_labels.sql',
+  '20261211090000_aire_intake_registration_type.sql',
 ];
 
 export async function createPreviewDatabase(dataDir?: string) {

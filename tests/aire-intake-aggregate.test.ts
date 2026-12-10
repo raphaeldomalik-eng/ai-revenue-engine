@@ -162,11 +162,12 @@ test("linking an opportunity copies the lead's attribution and link code once, w
 
 test("the outward response is an allowlist: unexpected database fields never reach Prestige Intelligence", async () => {
   const leaky = {
-    submissions: { total: 1, bySourceCategory: [{ key: "DEMO_REQUEST", count: 1, email: "x@y.invalid" }], byUtmSource: [], byUtmMedium: [], byUtmCampaign: [],
+    submissions: { total: 1, bySourceCategory: [{ key: "DEMO_REQUEST", count: 1, email: "x@y.invalid" }], byRegistrationType: [{ key: "demo_request", count: 1 }], byUtmSource: [], byUtmMedium: [], byUtmCampaign: [],
       byCampaignIdentifier: [], byResourceIdentifier: [], byTemplateIdentifier: [], withLinkCode: 0,
       attributionCoverage: { utmSource: 0, utmMedium: 0, utmCampaign: 0, contact: "x@y.invalid" }, series: [], rows: [{ email: "x@y.invalid" }] },
     leads: { total: 1, byStage: [], byClassification: [], byOriginatingSourceCategory: [], withOwner: 0, withOpportunity: 0, names: ["Jo"] },
     opportunities: { total: 0, byStage: [], withAttribution: 0 },
+    conversions: { paidConversionFeed: "NOT_MEASURED", convertedOpportunities: 0, revenue: "secret" },
     debug: { email: "x@y.invalid" },
   };
   const response = await handleIntakeAggregateRequest(signed(ask()), {
@@ -174,9 +175,56 @@ test("the outward response is an allowlist: unexpected database fields never rea
   });
   assert.equal(response.status, 200);
   const text = await response.text();
-  for (const leaked of ["x@y.invalid", "debug", "rows", "names", "contact"]) assert.equal(text.includes(leaked), false, `leaked ${leaked}`);
+  for (const leaked of ["x@y.invalid", "debug", "rows", "names", "contact", "revenue"]) assert.equal(text.includes(leaked), false, `leaked ${leaked}`);
   const bad = await handleIntakeAggregateRequest(signed(ask()), {
     enabled: true, config: loadIntakeAggregatePrincipal({ AIRE_INTAKE_PI_HMAC_SECRET: PI_SECRET }), rpc: async () => ({ submissions: "x" }), now: () => NOW,
   });
   assert.equal(bad.status, 503, "an unexpected shape fails closed");
+});
+
+test("registration types: free Ticketing sign-ups, product trials and unlabelled historical trials are reported apart", async () => {
+  const db = await createPreviewDatabase();
+  try {
+    await ingest(db, 11, { resourceIdentifier: "venue-checklist" });
+    const demo = await ingest(db, 12, { sourceCategory: "DEMO_REQUEST", originalPayload: { organisationConfidence: "HIGH", enquiryType: "book_demo" } });
+    await ingest(db, 13, { sourceCategory: "TALK_TO_SALES", originalPayload: { organisationConfidence: "HIGH", enquiryType: "talk_to_sales" } });
+    await ingest(db, 14, { sourceCategory: "TRIAL_STARTED", originalPayload: { organisationConfidence: "HIGH", enquiryType: "ticketing_free_registration" } });
+    await ingest(db, 15, { sourceCategory: "TRIAL_STARTED", originalPayload: { organisationConfidence: "HIGH", enquiryType: "Ticketing_Free_Registration " } });
+    await ingest(db, 16, { sourceCategory: "TRIAL_STARTED", originalPayload: { organisationConfidence: "HIGH", enquiryType: "trial_interest" } });
+    // Delivered before Event Suite sent enquiryType: never assumed to be a product trial.
+    await ingest(db, 17, { sourceCategory: "TRIAL_STARTED", originalPayload: { organisationConfidence: "HIGH", inquiryType: "trial_interest" } });
+    await ingest(db, 18, { sourceCategory: "TRIAL_STARTED", originalPayload: { organisationConfidence: "HIGH", enquiryType: "Jo Bloggs free trial" } });
+    await db.query("update incoming_leads set created_at = '2026-12-03T10:00:00Z'");
+    const before = (await db.query<any>("select md5(string_agg(id::text || occurred_at::text || source_category, ',' order by id)) h from incoming_submissions")).rows[0].h;
+
+    const mutate = (action: string, value = {}) =>
+      asMember(db, operatorId, (tx) => tx.query("select * from update_incoming_lead($1,$2,$3::jsonb)", [demo.lead_id, action, JSON.stringify(value)]));
+    await mutate("CLASSIFY", { classification: "GENUINE_PROSPECT", reason: "Synthetic demo fit reviewed." });
+    await mutate("SET_WORK_PLAN", { ownerId: operatorId, nextAction: "Prepare demo brief", followUpAt: "2026-12-10T09:00:00Z" });
+    await mutate("LINK_OPPORTUNITY", { reason: "Synthetic Event Suite fit." });
+    for (const stage of ["qualified", "contacted", "proposal", "converted"]) {
+      await mutate("PROGRESS_OPPORTUNITY", { stage, reason: `Synthetic progression to ${stage}.` });
+    }
+
+    const response = await handleIntakeAggregateRequest(signed(ask()), {
+      enabled: true, config: loadIntakeAggregatePrincipal({ AIRE_INTAKE_PI_HMAC_SECRET: PI_SECRET }), rpc: sqlRpc((sql, params) => db.query(sql, params) as any), now: () => NOW,
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as any;
+    const map = (rows: { key: string; count: number }[]) => Object.fromEntries(rows.map((r) => [r.key, r.count]));
+    assert.deepEqual(map(body.submissions.byRegistrationType), {
+      resource_download: 1, demo_request: 1, sales_enquiry: 1,
+      ticketing_free_registration: 2, product_trial: 1, trial_unclassified: 2,
+    });
+    // Backward compatible: the existing breakdown is unchanged and still lumps all trials together.
+    assert.deepEqual(map(body.submissions.bySourceCategory), { TRIAL_STARTED: 5, DEMO_REQUEST: 1, RESOURCE_DOWNLOAD: 1, TALK_TO_SALES: 1 });
+    assert.equal(body.submissions.total, 8);
+    assert.deepEqual(body.conversions, { paidConversionFeed: "NOT_MEASURED", convertedOpportunities: 1 });
+    assert.equal(JSON.stringify(body).includes("Jo Bloggs"), false, "caller text is never echoed");
+    // Reading changes nothing: historical dates and records are preserved.
+    const after = (await db.query<any>("select md5(string_agg(id::text || occurred_at::text || source_category, ',' order by id)) h from incoming_submissions")).rows[0].h;
+    assert.equal(after, before);
+  } finally {
+    await db.close();
+  }
 });
