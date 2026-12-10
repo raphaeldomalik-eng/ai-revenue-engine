@@ -86,9 +86,9 @@ export async function handleIntakeAggregateRequest(request: Request, options: In
   const granularity = payload.granularity ?? "none";
   if (typeof granularity !== "string" || !GRANULARITIES.has(granularity)) return json(422, { code: "AIRE_INTAKE_AGGREGATE_GRANULARITY_INVALID" });
 
-  let result: Record<string, unknown>;
+  let result: AggregateDto;
   try {
-    result = await options.rpc("aire_intake_aggregate", { p: { from, to, granularity } }) as Record<string, unknown>;
+    result = shapeIntakeAggregate(await options.rpc("aire_intake_aggregate", { p: { from, to, granularity } }), from, to);
   } catch {
     return json(503, { code: "AIRE_INTAKE_AGGREGATE_READ_FAILED" });
   }
@@ -99,4 +99,64 @@ export async function handleIntakeAggregateRequest(request: Request, options: In
     generatedAt: new Date(now).toISOString(),
     ...result,
   });
+}
+
+// The outward response is an explicit allowlist: only these fields, only {key, count} / {period, count}
+// rows, only finite non-negative integer counts. Anything else the database returns is dropped.
+type Bucket = { key: string; count: number };
+type AggregateDto = ReturnType<typeof shapeIntakeAggregate>;
+const count = (value: unknown): number => {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  return n;
+};
+const obj = (value: unknown): Record<string, unknown> => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  return value as Record<string, unknown>;
+};
+const buckets = (value: unknown): Bucket[] => {
+  if (!Array.isArray(value)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  return value.map((row) => {
+    const r = obj(row);
+    if (typeof r.key !== "string") throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+    return { key: r.key.slice(0, 80), count: count(r.count) };
+  });
+};
+
+export function shapeIntakeAggregate(raw: unknown, from: string, to: string) {
+  const root = obj(raw);
+  const s = obj(root.submissions);
+  const l = obj(root.leads);
+  const o = obj(root.opportunities);
+  const coverage = obj(s.attributionCoverage);
+  if (!Array.isArray(s.series)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+  return {
+    range: { from, to },
+    submissions: {
+      total: count(s.total),
+      bySourceCategory: buckets(s.bySourceCategory),
+      byUtmSource: buckets(s.byUtmSource),
+      byUtmMedium: buckets(s.byUtmMedium),
+      byUtmCampaign: buckets(s.byUtmCampaign),
+      byCampaignIdentifier: buckets(s.byCampaignIdentifier),
+      byResourceIdentifier: buckets(s.byResourceIdentifier),
+      byTemplateIdentifier: buckets(s.byTemplateIdentifier),
+      withLinkCode: count(s.withLinkCode),
+      attributionCoverage: { utmSource: count(coverage.utmSource), utmMedium: count(coverage.utmMedium), utmCampaign: count(coverage.utmCampaign) },
+      series: s.series.map((row) => {
+        const r = obj(row);
+        if (typeof r.period !== "string" || !DATE.test(r.period)) throw new Error("AIRE_INTAKE_AGGREGATE_SHAPE_INVALID");
+        return { period: r.period, count: count(r.count) };
+      }),
+    },
+    leads: {
+      total: count(l.total),
+      byStage: buckets(l.byStage),
+      byClassification: buckets(l.byClassification),
+      byOriginatingSourceCategory: buckets(l.byOriginatingSourceCategory),
+      withOwner: count(l.withOwner),
+      withOpportunity: count(l.withOpportunity),
+    },
+    opportunities: { total: count(o.total), byStage: buckets(o.byStage), withAttribution: count(o.withAttribution) },
+  };
 }
