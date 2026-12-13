@@ -17,7 +17,8 @@ import { decodeHtml, visibleText } from "../html.ts";
 import { buildVenueEvidencePackage, classifyVenueSpace } from "./evidence.ts";
 
 export type Polarity = "POSITIVE" | "NEGATIVE" | "LIMITED";
-export type ContactRole = "EVENTS_HIRE" | "GENERAL" | "BOX_OFFICE" | "TABLE_BOOKINGS" | "OTHER_PURPOSE";
+/** UNCLASSIFIED: the contact is published but nothing on the pages read says what it is for; no purpose is asserted. */
+export type ContactRole = "EVENTS_HIRE" | "GENERAL" | "BOX_OFFICE" | "TABLE_BOOKINGS" | "OTHER_PURPOSE" | "UNCLASSIFIED";
 export type MissingReason =
   | "NOT_PUBLISHED_ON_PAGES_READ" | "LINKED_PAGE_NOT_READ" | "DOCUMENT_NOT_READ" | "CONFLICTING_SOURCES"
   | "ROUTING_NOT_CONFIRMED" | "RIGHTS_NOT_CLEARED";
@@ -306,7 +307,7 @@ function onlyInComments(documents: FetchedDocument[], value: string): boolean {
   return anywhere && !documents.some((d) => pattern.test(d.body.replace(/<!--[\s\S]*?-->/g, " ")));
 }
 
-const ROLE_RANK: Record<ContactRole, number> = { EVENTS_HIRE: 0, BOX_OFFICE: 1, TABLE_BOOKINGS: 2, GENERAL: 3, OTHER_PURPOSE: 4 };
+const ROLE_RANK: Record<ContactRole, number> = { EVENTS_HIRE: 0, BOX_OFFICE: 1, TABLE_BOOKINGS: 2, GENERAL: 3, OTHER_PURPOSE: 4, UNCLASSIFIED: 5 };
 
 export function selectVenueProfile(
   documents: FetchedDocument[], extraction: ResourceExtraction, venueName: string, options: { locality?: string | null } = {},
@@ -507,13 +508,18 @@ export function selectVenueProfile(
     const personal = c.type === "EMAIL" && personalMailbox(local, venueName);
     const seen = html.map((doc) => ({ doc, context: contextOf(doc, c.value) })).filter((x): x is { doc: FetchedDocument; context: { label: string; note: string } } => !!x.context);
     const hireOnly = seen.length > 0 && seen.every((x) => hirePage(x.doc.url));
-    const judged = seen.map((x) => ({ role: labelRole(x.context.label, x.context.note), context: `${x.context.label}${x.context.note ? ` (${x.context.note})` : ""}`, url: x.doc.url }))
-      .map((x) => ({ ...x, role: x.role ?? (hireOnly && !personal ? "EVENTS_HIRE" : "GENERAL") as ContactRole }))
+    const offSite = c.type === "EMAIL" && !!site && !c.value.toLowerCase().endsWith(site);
+    const labelled = seen.map((x) => ({ role: labelRole(x.context.label, x.context.note), context: `${x.context.label}${x.context.note ? ` (${x.context.note})` : ""}`, url: x.doc.url, hire: hirePage(x.doc.url) }));
+    // A mailbox on another domain with no label of its own (a DJ's or a sister business's inbox) is withheld from routing.
+    const fallback: ContactRole = offSite && !labelled.some((x) => x.role) ? "UNCLASSIFIED" : hireOnly && !personal ? "EVENTS_HIRE" : "GENERAL";
+    // A contact that is also the published contact on the hire page is not narrowed to tickets or tables by another page's wording.
+    const narrowedElsewhere = (x: { role: ContactRole | null; hire: boolean }) => (x.role === "BOX_OFFICE" || x.role === "TABLE_BOOKINGS") && !x.hire
+      && labelled.some((y) => y.hire && !y.role);
+    const judged = labelled.map((x) => ({ ...x, role: (narrowedElsewhere(x) ? "GENERAL" : x.role ?? fallback) as ContactRole }))
       .sort((a, b) => ROLE_RANK[a.role] - ROLE_RANK[b.role]);
     const mailbox = c.type === "EMAIL" ? mailboxRole(local) : null;
     const best = mailbox ? { role: mailbox, context: judged[0]?.context ?? "", url: judged[0]?.url ?? c.sourceUrl }
-      : judged[0] ?? { role: "GENERAL" as ContactRole, context: "", url: c.sourceUrl };
-    const offSite = c.type === "EMAIL" && !!site && !c.value.toLowerCase().endsWith(site);
+      : judged[0] ?? { role: fallback, context: "", url: c.sourceUrl };
     contacts.push({ type: c.type, value: c.value, role: best.role, context: best.context.slice(-200), sourceUrl: best.url, offSite });
   }
 

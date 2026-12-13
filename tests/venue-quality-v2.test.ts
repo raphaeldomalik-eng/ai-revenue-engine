@@ -47,6 +47,22 @@ test("a site-wide number is general, not a hire contact, unless its label says h
   assert.notEqual(role("andy.grays@guildexample.org.uk"), "EVENTS_HIRE", "'Corporate giving' is fundraising, not corporate hire");
 });
 
+test("ambiguous contacts are withheld, and another page's ticket wording does not narrow the hire contact", () => {
+  const home = doc("https://hallexample.co.uk/", `<h1>Hall Example</h1>
+    <p>Tickets are £15. If you'd like to reserve some tickets in advance please email hello@hallexample.co.uk</p>
+    <p>Our resident DJ: <a href="mailto:aaron@djexample.net">aaron@djexample.net</a></p>`);
+  // As on the real page: the enquiry form and its notices sit between the heading and the footer address block.
+  const notice = "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply. ".repeat(3);
+  const hire = doc("https://hallexample.co.uk/private-hire-enquiries", `<h1>Private hire</h1><p>Weddings and parties.</p><form>Name Email Message Send</form>
+    <p>${notice}</p><footer>Hall Example 6 High Street, Brewood 01902 900000 hello@hallexample.co.uk</footer>
+    <p>${notice}</p><p>Stay nearby: <a href="mailto:rooms@bunkexample.com">rooms@bunkexample.com</a></p>`);
+  const p = profileOf([home, hire], "Hall Example");
+  const role = (v: string) => p.contacts.find((c) => c.value === v)?.role;
+  assert.equal(role("hello@hallexample.co.uk"), "GENERAL");
+  assert.equal(role("rooms@bunkexample.com"), "UNCLASSIFIED", "an unlabelled mailbox on another domain asserts no purpose");
+  assert.equal(p.contacts.some((c) => c.role === "EVENTS_HIRE" && c.offSite), false);
+});
+
 test("commented-out numbers are not published; labelled footer and 'by calling' numbers are", () => {
   const page = doc("https://clubexample.co.uk/", `<h1>Club Example</h1>
     <div id="telephone">For more information call<br /><!-- <span>0121 742 5490</span> --><span>0121 742 7155</span></div>

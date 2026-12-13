@@ -243,7 +243,9 @@ export function scoreFields(truth: TruthVenue, profile: VenueProfile, mode: "bas
     const t = truthDirect.find((x) => same(x, c.value));
     if (t) {
       if (!contactFound.includes(t)) contactFound.push(t);
-      if (purposeRoles(t.purpose).has(c.role)) contactCorrect += 1; else contactWrong.push(`${c.value}=${c.role} (site: ${t.purpose})`);
+      // A withheld (UNCLASSIFIED) role asserts no purpose: found, but outside accuracy.
+      if (c.role === "UNCLASSIFIED") contactUnverified += 1;
+      else if (purposeRoles(t.purpose).has(c.role)) contactCorrect += 1; else contactWrong.push(`${c.value}=${c.role} (site: ${t.purpose})`);
     } else if (c.role === "EVENTS_HIRE") contactWrong.push(`${c.value}=EVENTS_HIRE (not published as a hire contact)`);
     else contactUnverified += 1;
   }

@@ -13,6 +13,11 @@ import { CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance,
 import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import { deriveEmailAcquisitionOutcome } from "./source-discovery/email-outcome.ts";
 import { acceptVenueEmail, candidateRejection } from "./venue-email.ts";
+import { selectVenueProfile } from "./source-discovery/venue/profile-synthesis.ts";
+
+/** Additive VENUE_FACTS fact carrying the synthesised venue profile; consumers that do not know it ignore it. */
+export const VENUE_PROFILE_FACT = "venueProfile";
+export const VENUE_PROFILE_VERSION = "aire.venue-profile.v1";
 import { crawlLogLine, extractorYields } from "./source-discovery/observability.ts";
 import type { CrawlInput, CrawlOutput, DocumentCache, TerminalUrlHistory } from "./source-discovery/types.ts";
 import { storeWithWebsiteOpportunity } from "./source-discovery/website-opportunity.ts";
@@ -267,6 +272,15 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     return { type: item.type, value: item.value, sourceUrl: item.sourceUrl, observedAt: observedAtFor(item.sourceUrl), evidenceRef: item.evidenceRef, confidence: item.confidence, reviewRequired: item.type === "EMAIL" ? item.reviewRequired || !verdict!.accepted || boxOfficeHold : item.reviewRequired, ...(reviewReason ? { reviewReason } : {}), ...(item.label ? { label: item.label } : {}), purpose: item.purpose, ...(item.type === "EMAIL" ? { sourceVerification: "PUBLISHED_ON_SOURCE" as const, deliveryVerified: false } : {}) };
   });
   const venueFacts = extracted.venueFacts.map((item) => ({ fieldName: item.fieldName, value: item.value, sourceUrl: item.sourceUrl, observedAt: observedAtFor(item.sourceUrl), evidenceRef: item.evidenceRef, confidence: item.confidence, reviewRequired: item.reviewRequired }));
+  // The venue profile (description, rooms, capacities, facilities, contact purposes, photo counts and missing reasons)
+  // is assembled only from statements on the verified site's own pages. It is a reviewable proposal: it makes no identity,
+  // publication, image-rights or contact-delivery decision. Resources applies its own publication requirements.
+  if (requestedExtractors.includes("VENUE_FACTS") && venueName && !rejectedSource && crawl.documents.length) {
+    const profile = selectVenueProfile(crawl.documents, extracted, venueName, {});
+    const evidenceRef = `venue-profile:${sourceHash.slice(0, 32)}`;
+    venueFacts.push({ fieldName: VENUE_PROFILE_FACT, value: { version: VENUE_PROFILE_VERSION, ...profile }, sourceUrl: crawl.documents[0]!.url, observedAt: now, evidenceRef, confidence: null, reviewRequired: true });
+    extracted.evidenceRefs.push(evidenceRef);
+  }
   const warnings = boundCrawlWarnings([...crawl.stats.warnings, ...extracted.warnings]);
   const crawlStatus = crawl.stats.status === "COMPLETED" && warnings.length ? "PARTIAL" : crawl.stats.status;
   const disposition = classifyCrawlDisposition(crawl,{identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
