@@ -90,3 +90,25 @@ test('standing Production execution follows its existing www/apex canonical redi
   else{assert.equal(output.result.publicContacts.length,0);assert.ok(!calls.some(value=>new URL(value).hostname===to));}
  }}finally{if(previous===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=previous;}
 });
+
+test('adaptive extension is reserved in full and an extended crawl completes within it',async()=>{
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
+ try{
+  const extension={maxExtraPages:12,maxExtraRequests:26,maxElapsedMs:120000,maxTotalBytes:20000000,dimensions:['VENUE_FACTS:SPACES','VENUE_FACTS:CAPACITY'],tiers:[2]};
+  const adaptive={...payload,crawlBudget:{...payload.crawlBudget,adaptiveExtension:extension}};
+  const signed=(body:string)=>{const timestamp=String(now/1000);return new Request('https://aire.example/api/integrations/nexus/directory-execute',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body});};
+  const run=async(requestCount:number)=>{
+   const reservations:Array<{requestBudget:number}>=[],completions:Array<{state:string;error?:string}>=[];let scopeBudget=0;
+   const executor={secret,store:new InMemoryNexusResultStore(),executeSourceDiscovery:async(input:any)=>{scopeBudget=input.crawlBudget.maxRequests+(input.crawlBudget.adaptiveExtension?.maxExtraRequests??0);return {contractVersion:'nexus.source-discovery-result.v1',discoveryRequestId:payload.discoveryRequestId,idempotencyKey:payload.idempotencyKey,subjectReference:payload.subjectReference,source:{verifiedUrl:payload.verifiedSourceUrl,finalUrl:payload.verifiedSourceUrl,observedAt:new Date(now).toISOString(),sourceHash:'abc'},crawl:{status:'COMPLETED',warnings:[],requestCount,pageCount:9,bytesRead:10,redirects:0,blockedCount:0,retryable:false},identityFacts:[],publicContacts:[],venueFacts:[],imageCandidates:[],eventCandidates:[],evidenceRefs:[]}}};
+   const response=await handleContinuousDirectoryRequest(signed(JSON.stringify({payload:adaptive,directoryContext:context})),{policy,approvedPolicyHash:policyHash(policy),now:()=>now,ledger:{reserve:async(r:any)=>{reservations.push(r);return true},complete:async(r:any)=>{completions.push(r)}},executor});
+   return {response,reservations,completions,scopeBudget};
+  };
+  const ok=await run(31);
+  assert.equal(ok.response.status,200,JSON.stringify(ok.completions));assert.equal(ok.reservations[0].requestBudget,40);assert.equal(ok.scopeBudget,40);assert.equal(ok.completions[0].state,'COMPLETED');
+  const over=await run(41);
+  assert.equal(over.completions[0].state,'QUARANTINED');assert.equal(over.completions[0].error,'EXECUTOR_BUDGET_VIOLATION');
+  // Without the extension the existing 14-request bound is unchanged.
+  let reserved=0;const plain=await handleContinuousDirectoryRequest(request(),{policy,approvedPolicyHash:policyHash(policy),now:()=>now,ledger:{reserve:async(r:any)=>{reserved=r.requestBudget;return false},complete:async()=>{}},executor:{secret,store:new InMemoryNexusResultStore()}});
+  assert.equal(plain.status,409);assert.equal(reserved,14);
+ }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+});

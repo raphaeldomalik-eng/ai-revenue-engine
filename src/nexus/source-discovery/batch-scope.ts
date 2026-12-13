@@ -28,12 +28,16 @@ export function sourceDiscoveryRequestSha256(request: Record<string, unknown>) {
   return createHash("sha256").update(stableJson(unbound)).digest("hex");
 }
 
+/** Base venue budget (14 requests) plus the largest adaptive extension (26). A request's base budget stays at most 14. */
+export const BATCH_SCOPE_BASE_VENUE_REQUESTS = 14;
+export const BATCH_SCOPE_MAX_VENUE_REQUESTS = 40;
+
 export function validateBatchScope(scope: SourceDiscoveryBatchScope, now = Date.now()) {
   if (!/^[0-9a-f]{64}$/i.test(scope.manifestSha256) || !scope.scopeId) throw new Error("BATCH_SCOPE_INVALID");
   const from = Date.parse(scope.validFrom), until = Date.parse(scope.validUntil);
   if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until) throw new Error("BATCH_SCOPE_WINDOW_INVALID");
   if (!Number.isInteger(scope.maxVenues) || !Number.isInteger(scope.maxRequestsPerVenue) || !Number.isInteger(scope.maxTotalRequests)
-    || scope.maxVenues < 1 || scope.maxVenues > 50 || scope.maxRequestsPerVenue < 1 || scope.maxRequestsPerVenue > 14
+    || scope.maxVenues < 1 || scope.maxVenues > 50 || scope.maxRequestsPerVenue < 1 || scope.maxRequestsPerVenue > BATCH_SCOPE_MAX_VENUE_REQUESTS
     || scope.maxTotalRequests < 1 || scope.maxTotalRequests > 700
     || scope.maxTotalRequests > scope.maxVenues * scope.maxRequestsPerVenue || scope.paidProviderBudgetUsd !== 0) {
     throw new Error("BATCH_SCOPE_BUDGET_INVALID");
@@ -66,7 +70,7 @@ export function authorizeBatchRequest(scope: SourceDiscoveryBatchScope, request:
   if (!record) throw new Error("BATCH_SCOPE_ORIGIN_OR_RECORD_DENIED");
   if (sourceDiscoveryRequestSha256(request as Record<string, unknown>) !== record.requestSha256.toLowerCase()) throw new Error("BATCH_SCOPE_REQUEST_MISMATCH");
   const budget = request.crawlBudget ?? ({} as typeof request.crawlBudget);
-  if (budget.maxRequests < 1 || budget.maxRequests > scope.maxRequestsPerVenue) throw new Error("BATCH_SCOPE_HOST_BUDGET_EXCEEDED");
+  if (budget.maxRequests < 1 || budget.maxRequests > Math.min(scope.maxRequestsPerVenue, BATCH_SCOPE_BASE_VENUE_REQUESTS)) throw new Error("BATCH_SCOPE_HOST_BUDGET_EXCEEDED");
   if (budget.maxPages > 8 || budget.maxBytesPerResponse > 1_500_000 || budget.maxRedirects > 4 || budget.maxRetries > 1) throw new Error("BATCH_SCOPE_REQUEST_BUDGET_EXCEEDED");
   // An adaptive extension counts against the scope's per-venue request ceiling in full.
   const extension = request.crawlBudget?.adaptiveExtension;

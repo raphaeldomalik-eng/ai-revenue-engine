@@ -3,6 +3,8 @@ import {SupabaseDirectoryResultStore,SupabaseContinuousDirectoryLedger} from '..
 import {handleContinuousDirectoryRequest} from '../../../../../src/nexus/source-discovery/continuous-directory-http.ts';
 import type {RecoveryPolicy} from '../../../../../src/nexus/source-discovery/continuous-directory-recovery.ts';
 export const runtime='nodejs';
+// An adaptive venue crawl may take up to 120 s after its base pages; keep the function alive past the platform default.
+export const maxDuration=300;
 export async function POST(request:Request){
  const policyId=process.env.NEXUS_DIRECTORY_STANDING_POLICY_ID?.trim(),approvedPolicyHash=process.env.NEXUS_DIRECTORY_STANDING_POLICY_SHA256?.trim();
  if(!policyId||!approvedPolicyHash)return Response.json({code:'DIRECTORY_STANDING_POLICY_INACTIVE'},{status:404});

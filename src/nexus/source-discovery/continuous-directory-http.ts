@@ -23,6 +23,10 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
  try{
   const payload=parseNexusEnvelope(body),input=validateSourceDiscoveryRequest(payload);
   if(input.originatingProduct!=='event_suite_resources'||input.subjectReference.entityType!=='VENUE'||input.acquisitionGoal!=='VENUE_EMAIL'||input.crawlBudget.minRequestDelayMs<options.policy.minHostDelayMs)return Response.json({code:'DIRECTORY_REQUEST_SCOPE'},{status:403});
+  // An adaptive extension is reserved in full: the venue's reservation, batch scope and receipt bound are the base
+  // budget plus the extension's extra requests. The database reservation refuses it unless the extension is enabled.
+  const adaptiveExtraRequests=input.crawlBudget.adaptiveExtension?.maxExtraRequests??0;
+  const venueRequestBudget=input.crawlBudget.maxRequests+adaptiveExtraRequests;
   const context=JSON.parse(body).directoryContext as (Partial<DirectoryWork>&{policyId?:string;policySha256?:string;action?:string})|undefined;
   if((context?.action??'ENRICH_VERIFIED_VENUE')!=='ENRICH_VERIFIED_VENUE')return Response.json({code:'DIRECTORY_POLICY_BINDING_REQUIRED'},{status:403});
   if(!context?.queueId||!context.identityKey||!context.country||!context.verifiedAt||!context.evidenceRef||!Array.isArray(context.gaps)||!Number.isSafeInteger(context.attempts)||context.attempts!<0)return Response.json({code:'DIRECTORY_QUEUE_CONTEXT_REQUIRED'},{status:400});
@@ -32,6 +36,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
   if(context.identityKey!==expectedIdentity||!options.policy.countries.includes(context.country))return Response.json({code:'DIRECTORY_SUBJECT_BINDING_REQUIRED'},{status:403});
   if(options.policy.allowedIdentityKeys&&!options.policy.allowedIdentityKeys.includes(context.identityKey))return Response.json({code:'DIRECTORY_COHORT_BINDING_REQUIRED'},{status:403});
   if(recovery){
+   if(adaptiveExtraRequests)return Response.json({code:'DIRECTORY_RECOVERY_PARENT_BINDING_REQUIRED'},{status:403});
    const parentRequestId=(context as typeof context&{parentVerificationRequestId?:string}).parentVerificationRequestId;
    const entry=recovery.entries.find(value=>value.requestId===parentRequestId);
    if(!entry||context?.policyId!==entry.sourcePolicyId||context?.policySha256!==entry.sourcePolicySha256
@@ -50,7 +55,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
     return Response.json({code:'DIRECTORY_RECOVERY_PARENT_NOT_VERIFIED'},{status:409});
   }else if(context.policyId!==options.policy.policyId||context.policySha256!==options.approvedPolicyHash)
    return Response.json({code:'DIRECTORY_POLICY_BINDING_REQUIRED'},{status:403});
-  const item:DirectoryWork={...context,queueId:context.queueId,identityKey:context.identityKey,country:context.country,verifiedAt:context.verifiedAt,evidenceRef:context.evidenceRef,gaps:context.gaps,attempts:context.attempts!,verifiedSourceUrl:input.verifiedSourceUrl,entityType:'VENUE',ownership:context.ownership||'INTERNAL',status:context.status||'PENDING',requestBudget:input.crawlBudget.maxRequests,runId:context.runId};
+  const item:DirectoryWork={...context,queueId:context.queueId,identityKey:context.identityKey,country:context.country,verifiedAt:context.verifiedAt,evidenceRef:context.evidenceRef,gaps:context.gaps,attempts:context.attempts!,verifiedSourceUrl:input.verifiedSourceUrl,entityType:'VENUE',ownership:context.ownership||'INTERNAL',status:context.status||'PENDING',requestBudget:venueRequestBudget,...(adaptiveExtraRequests?{adaptiveExtraRequests}:{}),runId:context.runId};
   const cacheKey=sourceDiscoveryExecutionKey(input.idempotencyKey,undefined,input.acquisitionGoal);
   const cached=await options.executor.store.get(cacheKey);
   if(sourceDiscoveryReplayable(cached)){
@@ -68,7 +73,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
    const scopeId=uuid(reservation.reservationKey),listingId=uuid(item.identityKey),manifestSha256=createHash('sha256').update(JSON.stringify({policySha256:options.approvedPolicyHash,reservation,input})).digest('hex');
    const scoped={...input,batchExecution:{scopeId,listingId,manifestSha256}};
-   const scope:SourceDiscoveryBatchScope={scopeId,manifestSha256,validFrom:now,validUntil:new Date(Math.min(options.policy.validUntil===null?Infinity:Date.parse(options.policy.validUntil),nowMs+6*3600000)).toISOString(),maxVenues:1,maxRequestsPerVenue:input.crawlBudget.maxRequests,maxTotalRequests:input.crawlBudget.maxRequests,paidProviderBudgetUsd:0,records:[{listingId,host:reservation.host,idempotencyKey:input.idempotencyKey,requestSha256:sourceDiscoveryRequestSha256(scoped)}]};
+   const scope:SourceDiscoveryBatchScope={scopeId,manifestSha256,validFrom:now,validUntil:new Date(Math.min(options.policy.validUntil===null?Infinity:Date.parse(options.policy.validUntil),nowMs+6*3600000)).toISOString(),maxVenues:1,maxRequestsPerVenue:venueRequestBudget,maxTotalRequests:venueRequestBudget,paidProviderBudgetUsd:0,records:[{listingId,host:reservation.host,idempotencyKey:input.idempotencyKey,requestSha256:sourceDiscoveryRequestSha256(scoped)}]};
    const envelope=buildNexusEnvelope(scoped,secret,String(Math.floor(nowMs/1000)));
    const response=await handleNexusExecuteRequest(new Request(request.url,{method:'POST',headers:{'content-type':'application/json','x-nexus-timestamp':envelope.timestamp,'x-nexus-signature':envelope.signature},body:envelope.body}),{...options.executor,now:()=>nowMs,allowResearch:false,allowSourceDiscovery:process.env.VERCEL_ENV!=='production',allowContentInterpretation:false,allowScopedSourceDiscovery:true,sourceDiscoveryBatchScope:scope});
    if(!response.ok)throw Error(`EXISTING_EXECUTOR_${response.status}`);

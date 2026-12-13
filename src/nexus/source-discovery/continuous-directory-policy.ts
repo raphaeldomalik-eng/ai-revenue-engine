@@ -1,7 +1,10 @@
 import {createHash} from 'node:crypto';
 export type DirectoryAction='ENRICH_VERIFIED_VENUE'|'VERIFY_WEBSITE'|'DISCOVER_WEBSITE';
 export type StandingPolicy={policyId:string;version:number;enabled:boolean;validFrom:string;validUntil:string|null;standing?:boolean;productPublicationAllowed?:boolean;providerLimits?:{brave:{monthlyUsd:number;dailyRequests:number;reserveUsd:number};serper:{allocationUsd:number;dailyRequests:number}};countries:string[];actions?:string[];allowedIdentityKeys?:string[];maxVenuesPerDay?:number;maxRequestsPerDay?:number;quotaMode?:'PER_RUN';maxVenuesPerRun?:number;maxRequestsPerRun?:number;braveMaxRequestsPerRun?:number;serperMaxRequestsPerRun?:number;maxRequestsPerVenue:number;maxBatchVenues:number;paidProviderBudgetUsd:number;minHostDelayMs:number;freshnessHours:number;maxAttempts:number;retryBackoffHours:number;stopAfterConsecutiveFailures:number;publicationAllowed:boolean;outreachAllowed:boolean};
-export type DirectoryWork={queueId:string;identityKey:string;country:string;verifiedSourceUrl:string;verifiedAt:string|null;evidenceRef:string;entityType:string;gaps:string[];ownership:string;status:string;attempts:number;requestBudget:number;runId?:string;cacheObservedAt?:string;cacheSatisfiedGaps?:string[];nextAttemptAt?:string;identityConflict?:boolean;suppressed?:boolean};
+/** Requests an adaptive crawl extension may add above the policy's per-venue budget. The database reservation
+ * (nexus_directory_adaptive_budget) remains the authority on whether the extension is enabled. */
+export const ADAPTIVE_MAX_EXTRA_REQUESTS=26;
+export type DirectoryWork={queueId:string;identityKey:string;country:string;verifiedSourceUrl:string;verifiedAt:string|null;evidenceRef:string;entityType:string;gaps:string[];ownership:string;status:string;attempts:number;requestBudget:number;adaptiveExtraRequests?:number;runId?:string;cacheObservedAt?:string;cacheSatisfiedGaps?:string[];nextAttemptAt?:string;identityConflict?:boolean;suppressed?:boolean};
 export type Reservation={policyId:string;policySha256:string;queueId:string;identityKey:string;country:string;host:string;reservationKey:string;requestBudget:number;day:string;runId?:string;action?:DirectoryAction};
 export type ExecutionReceipt={requestCount:number;costUsd:number;status:string;retryable?:boolean;resultRef?:string;nextAttemptAt?:string;failureCode?:string};
 export type Completion=Reservation&{state:string;requestCount:number|null;costUsd:number|null;nextAttemptAt:string|null;error?:string;resultRef?:string};
@@ -36,7 +39,8 @@ export function selectContinuousWork(items:DirectoryWork[],p:StandingPolicy,now:
   if(!standingPolicyAllows(p,action))throw Error('STANDING_POLICY_ACTION_DENIED');
   if(u.protocol!=='https:'||u.username||u.password||!item.evidenceRef||(action==='VERIFY_WEBSITE'?item.entityType!=='UNKNOWN':!item.verifiedAt||!Number.isFinite(Date.parse(item.verifiedAt))||Date.parse(item.verifiedAt)>time||item.entityType!=='VENUE')){websiteResolution.push(item);continue;}
   if(item.nextAttemptAt&&(!Number.isFinite(Date.parse(item.nextAttemptAt))||Date.parse(item.nextAttemptAt)>time)){deferred.push(item);continue;}
-  if(!Number.isInteger(item.requestBudget)||item.requestBudget<1||item.requestBudget>p.maxRequestsPerVenue)throw Error('WORK_REQUEST_BUDGET_INVALID');
+  const adaptiveExtra=item.adaptiveExtraRequests??0;
+  if(!Number.isInteger(adaptiveExtra)||adaptiveExtra<0||adaptiveExtra>ADAPTIVE_MAX_EXTRA_REQUESTS||!Number.isInteger(item.requestBudget)||item.requestBudget<1||item.requestBudget>p.maxRequestsPerVenue+adaptiveExtra)throw Error('WORK_REQUEST_BUDGET_INVALID');
   const host=u.hostname.toLowerCase();if(hosts.has(host)||identities.has(item.identityKey)||selected.length>=p.maxBatchVenues){deferred.push(item);continue;}
   hosts.add(host);identities.add(item.identityKey);selected.push(item);
  }
