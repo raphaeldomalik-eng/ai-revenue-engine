@@ -5,9 +5,10 @@ import {classifyCrawlDisposition} from './crawl-disposition.ts';
 import {storedDirectoryVerifierAcquisition} from './stored-directory-verifier.ts';
 import {createHash} from 'node:crypto';
 import {validateResearchRequest,validateResearchResult} from '../contracts.ts';
-import {executeResearchRequest,InMemoryNexusResultStore,retryableProviderFailure,type NexusResultStore,type ProviderResult} from '../executor.ts';
+import {boundCrawlWarnings,executeResearchRequest,InMemoryNexusResultStore,retryableProviderFailure,type NexusResultStore,type ProviderResult} from '../executor.ts';
 import {createPublicWebProvider,withVerifiedNexusOrigin} from '../public-web.ts';
 import {assessWebsiteIdentity,candidateRejection} from '../official-website-discovery.ts';
+import {cleanVenueName} from '../search/discovery-ladder.ts';
 import {visibleText} from './html.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
 import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
@@ -135,7 +136,11 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const facts=extractFromFetchedDocuments(crawl.documents,['IDENTITY','SOURCE_CLASSIFICATION']).identityFacts;
     const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
     const observed=extractFromFetchedDocuments(crawl.documents,['PUBLIC_CONTACT']).publicContacts;
-    const assessment=assessWebsiteIdentity({venueName:research.targetName!,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??''))});
+    // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
+    // only when the held name fails; location, operator and conflict checks are unchanged.
+    const assess=(venueName:string)=>assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??''))});
+    const tradingName=cleanVenueName(research.targetName!);let assessment=assess(research.targetName!);
+    if(!assessment.verified&&assessment.reason!=='ADDRESS_POSTCODE_CONFLICT'&&tradingName!==research.targetName)assessment=assess(tradingName);
     const siteEvidence=value.evidence.find(e=>(e.payload as {kind?:string})?.kind==='FIRST_PARTY_WEBSITE');
     const state=crawl.stats.status==='BLOCKED'?'BLOCKED':assessment.verified?'VERIFIED':'UNVERIFIED';
     verification={state,url:assessment.verified?crawl.finalUrl:null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
@@ -143,7 +148,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     // additional contact acceptance policy. Rejected observations stay evidence.
     const accepted=(siteEvidence?.payload as {contacts?:Array<{type:string;value:string;sourceUrl:string}>})?.contacts??[];
     const disposition=classifyCrawlDisposition(crawl,{identityVerified:assessment.verified,contactAccepted:accepted.some(c=>c.type==='EMAIL')});
-    crawlReceipt={...crawl.stats,disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
+    crawlReceipt={...crawl.stats,warnings:boundCrawlWarnings(crawl.stats.warnings),disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
       contactObservations:observed.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;
        const supported=assessment.verified&&accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl);
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
@@ -161,7 +166,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const acquisition=extracted&&siteEvidence&&['COMPLETED','PARTIAL'].includes(crawl.stats.status)?{
       version:1,requestId:input.requestId,
       source:{verifiedUrl:seed,finalUrl:crawl.finalUrl,observedAt:now,sourceHash:createHash('sha256').update(crawl.documents.map(d=>`${d.url}:${d.sourceHash}`).join('\n')).digest('hex')},
-      crawl:{...crawl.stats,retryable:false,evidenceManifest:crawl.evidenceManifest?{...crawl.evidenceManifest,pages:crawl.evidenceManifest.pages.map(p=>({...p,evidenceRefs:[...new Set([...([...extracted.identityFacts,...extracted.publicContacts,...extracted.venueFacts].filter(f=>f.sourceUrl===p.url).map(f=>f.evidenceRef)),...extracted.imageCandidates.filter(i=>i.sourcePageUrl===p.url).map(i=>'image:'+createHash('sha256').update(i.sourceImageUrl).digest('hex').slice(0,24))])]}))}:null},
+      crawl:{...crawl.stats,warnings:boundCrawlWarnings(crawl.stats.warnings),retryable:false,evidenceManifest:crawl.evidenceManifest?{...crawl.evidenceManifest,pages:crawl.evidenceManifest.pages.map(p=>({...p,evidenceRefs:[...new Set([...([...extracted.identityFacts,...extracted.publicContacts,...extracted.venueFacts].filter(f=>f.sourceUrl===p.url).map(f=>f.evidenceRef)),...extracted.imageCandidates.filter(i=>i.sourcePageUrl===p.url).map(i=>'image:'+createHash('sha256').update(i.sourceImageUrl).digest('hex').slice(0,24))])]}))}:null},
       identityFacts:extracted.identityFacts.slice(0,100).map(f=>({...f,subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,confidence:0.8,observedAt:now})),
       publicContacts:extracted.publicContacts.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;return {...c,observedAt:now,reviewRequired:c.reviewRequired||!accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl),...(verdict&&!verdict.accepted?{reviewReason:verdict.reason}:{})};}),
       imageCandidates:extracted.imageCandidates.slice(0,100).map(i=>({...i,discoveredAt:now})),eventCandidates:extracted.eventCandidates.slice(0,100),

@@ -42,7 +42,7 @@ export type PublicWebSearchProvider = {
   id: string;
   costModel: PublicWebSearchCostModel;
   usage?: {requests:number;cacheReused:number;reservedCreditMicroUsd:number;observedAt?:string};
-  search(input: { query: string; country: "GB" | "ZA"; maxResults: number }): Promise<PublicWebSearchResult[]>;
+  search(input: { query: string; country: "GB" | "ZA"; maxResults: number; includeKnowledgeGraph?: boolean }): Promise<PublicWebSearchResult[]>;
 };
 
 /**
@@ -79,7 +79,7 @@ const EVENT_DETAIL_PATH = /\/(?:events?|tickets?|whats-?on|gigs?|shows?|listings
 const COUNTRY_NAMES = { GB: "United Kingdom", ZA: "South Africa" } as const;
 
 function nowOf(options: OfficialWebsiteDiscoveryOptions) { return options.now?.() ?? new Date().toISOString(); }
-function normalise(value: string) { return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+function normalise(value: string) { return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function hash(value: string, length = 16) { return createHash("sha256").update(value).digest("hex").slice(0, length); }
 function versionedUuid(seed: string) {
   const hex = createHash("sha256").update(seed).digest("hex").slice(0, 32).split("");
@@ -254,7 +254,7 @@ function searchQueries(request: OfficialWebsiteDiscoveryRequest, heldAddress: st
 
 type Candidate = { url: string; origin: string | null; source: "RESOURCES_HELD" | "PUBLIC_WEB_SEARCH" | "STORED_GOOGLE_EVIDENCE"; rank: number; state: "SELECTED" | "REJECTED" | "UNVERIFIED" | "NOT_EVALUATED"; reasons: string[]; score: number };
 
-function candidateFrom(result: PublicWebSearchResult, rank: number, name: string): Candidate {
+export function candidateFrom(result: PublicWebSearchResult, rank: number, name: string): Candidate {
   const rejection = candidateRejection(result.url);
   if (rejection) return { url: result.url.slice(0, 4096), origin: null, source: "PUBLIC_WEB_SEARCH", rank, state: "REJECTED", reasons: [rejection], score: 0 };
   const parsed = new URL(result.url);

@@ -11,7 +11,7 @@ export function createGovernedSerperSearch(options:BraveSearchOptions):PublicWeb
  return {id:'serper-google-search',usage,costModel:{kind:'ZERO_INCREMENTAL',currency:'USD',amountPerCall:0},async search(input){
   if(!options.apiKey?.trim()||!options.allowanceId||!options.requestKey)throw Error('SERPER_CONFIGURATION_REQUIRED');
   if(!['GB','ZA'].includes(input.country)||!input.query.trim()||input.query.length>400||!Number.isSafeInteger(input.maxResults)||input.maxResults<1)throw Error('SERPER_QUERY_INVALID');
-  const parameters={provider:'serper-google-search',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??''};
+  const parameters={provider:'serper-google-search',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??'',...(input.includeKnowledgeGraph?{knowledgeGraph:1}:{})};
   const querySha256=createHash('sha256').update(JSON.stringify(parameters)).digest('hex');
   const reservation={allowanceId:options.allowanceId,requestKey:options.requestKey,querySha256,parameters,...(options.runId?{runId:options.runId}:{})};
   const reserved=await options.reserve(reservation);
@@ -30,7 +30,8 @@ export function createGovernedSerperSearch(options:BraveSearchOptions):PublicWeb
     if(!resolving&&response.ok)try{responsePayload=JSON.parse(body.toString('utf8'));}catch{}
     return new Response(body,{status:response.status,headers:response.headers});
    };
-   const results=await createSerperPublicWebSearchProvider({apiKey:options.apiKey,budget:createPublicWebSearchBudget(1),fetchImpl}).search(input);
+   let results=await createSerperPublicWebSearchProvider({apiKey:options.apiKey,budget:createPublicWebSearchBudget(1),fetchImpl}).search(input);
+   if(input.includeKnowledgeGraph)results=withKnowledgeGraphWebsite(results,responsePayload,input.maxResults);
    usage.observedAt=new Date().toISOString();await options.complete?.(reservation,results,{provider:'serper-google-search',observedAt:usage.observedAt,requests:1,resolutionRequests:usage.resolutionRequests,responsePayload});return results;
   }catch{await options.fail?.(reservation,'SERPER_PROVIDER_FAILURE');throw Error('SERPER_PROVIDER_FAILURE');}
  }};
@@ -55,4 +56,53 @@ export function preferGovernedSearch(brave:PublicWebSearchProvider|null,serper:P
   for(const key of ['requests','cacheReused','reservedCreditMicroUsd'] as const)usage[key]=(primary.usage?.[key]??0)+(alternative.usage?.[key]??0);
   usage.observedAt=chosen.usage?.observedAt;return results;
  }};return combined;
+}
+
+/** Google's business panel names the venue's own website; it is offered first and still verified like any result. */
+export function withKnowledgeGraphWebsite(results:PublicWebSearchResult[],payload:unknown,maxResults:number):PublicWebSearchResult[]{
+ const kg=payload&&typeof payload==='object'?(payload as {knowledgeGraph?:{website?:unknown;title?:unknown;type?:unknown;description?:unknown}}).knowledgeGraph:null;
+ if(!kg||typeof kg.website!=='string'||typeof kg.title!=='string')return results;
+ let url:URL;try{url=new URL(kg.website);}catch{return results;}
+ if(!['http:','https:'].includes(url.protocol)||url.username||url.password)return results;
+ const entry={url:url.href,title:kg.title.slice(0,500),snippet:('Google business profile website'+(typeof kg.type==='string'?': '+kg.type:'')).slice(0,500)};
+ return [entry,...results.filter(r=>r.url!==entry.url)].slice(0,Math.max(1,Math.min(10,maxResults)));
+}
+
+export const SERPER_PLACES_URL='https://google.serper.dev/places';
+/** Website, name and address of Google Maps listings. Listing websites are search evidence, never identity. */
+export function mapSerperPlaces(payload:unknown,maxResults:number):PublicWebSearchResult[]{
+ const places=payload&&typeof payload==='object'?(payload as {places?:unknown}).places:null;if(!Array.isArray(places))return [];
+ const out:PublicWebSearchResult[]=[];
+ for(const p of places){
+  if(out.length>=Math.min(10,maxResults))break;
+  if(!p||typeof p!=='object')continue;const {website,title,address}=p as {website?:unknown;title?:unknown;address?:unknown};
+  if(typeof website!=='string'||typeof title!=='string')continue;
+  try{const u=new URL(website);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)continue;out.push({url:u.href,title:title.slice(0,500),snippet:typeof address==='string'?address.slice(0,500):null});}catch{continue;}
+ }
+ return out;
+}
+/** Serper Places under the same durable reservation, cache and per-run budget as web search. */
+export function createGovernedSerperPlacesSearch(options:BraveSearchOptions):PublicWebSearchProvider{
+ const usage={requests:0,cacheReused:0,reservedCreditMicroUsd:0,observedAt:undefined as string|undefined};
+ return {id:'serper-google-search',usage,costModel:{kind:'ZERO_INCREMENTAL',currency:'USD',amountPerCall:0},async search(input){
+  if(!options.apiKey?.trim()||!options.allowanceId||!options.requestKey)throw Error('SERPER_CONFIGURATION_REQUIRED');
+  if(input.country!=='GB'&&input.country!=='ZA'||!input.query.trim()||input.query.length>400)throw Error('SERPER_QUERY_INVALID');
+  const parameters={provider:'serper-google-search',endpoint:'places',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??''};
+  const querySha256=createHash('sha256').update(JSON.stringify(parameters)).digest('hex');
+  const reservation={allowanceId:options.allowanceId,requestKey:options.requestKey,querySha256,parameters,...(options.runId?{runId:options.runId}:{})};
+  const reserved=await options.reserve(reservation);
+  if(typeof reserved==='object'&&reserved.state==='CACHED'&&Array.isArray(reserved.results)){usage.cacheReused++;usage.observedAt=reserved.observedAt;return reserved.results;}
+  if(reserved!==true&&(typeof reserved!=='object'||reserved.state!=='RESERVED'))throw new DirectorySearchAllocationDeniedError(typeof reserved==='object'&&'reason' in reserved?String(reserved.reason):'ALLOCATION_DENIED');
+  usage.requests++;usage.reservedCreditMicroUsd+=typeof reserved==='object'?Number(reserved.reservedMicroUsd??0):0;
+  try{
+   const response=await (options.fetchImpl??fetch)(SERPER_PLACES_URL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+    headers:{'X-API-KEY':options.apiKey,'Content-Type':'application/json',Accept:'application/json'},
+    body:JSON.stringify({q:input.query,gl:input.country==='GB'?'uk':'za',hl:'en'})});
+   let bytes=0;const chunks:Uint8Array[]=[];const reader=response.body?.getReader();
+   if(reader)while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>131072){await reader.cancel();throw Error('SERPER_RESPONSE_TOO_LARGE');}chunks.push(part.value);}
+   if(!response.ok)throw Error('SERPER_PROVIDER_FAILURE');
+   const results=mapSerperPlaces(JSON.parse(Buffer.concat(chunks).toString('utf8')),input.maxResults);
+   usage.observedAt=new Date().toISOString();await options.complete?.(reservation,results,{provider:'serper-google-search',endpoint:'places',observedAt:usage.observedAt,requests:1});return results;
+  }catch{await options.fail?.(reservation,'SERPER_PROVIDER_FAILURE');throw Error('SERPER_PROVIDER_FAILURE');}
+ }};
 }

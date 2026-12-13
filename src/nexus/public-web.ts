@@ -67,7 +67,7 @@ function text(value: unknown): string | null { return typeof value === "string" 
 function normalise(value: string) {
   const small=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
   const tens=['twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
-  let text=value.toLowerCase().replace(/&(?:amp;)?/g,' and ').replace(/[^a-z0-9]+/g,' ').trim();
+  let text=value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&(?:amp;)?/g,' and ').replace(/[^a-z0-9]+/g,' ').trim();
   text=text.replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:\s+(one|two|three|four|five|six|seven|eight|nine))?\b/g,(_,a:string,b:string)=>String((tens.indexOf(a)+2)*10+(b?small.indexOf(b):0)));
   return text;
 }
