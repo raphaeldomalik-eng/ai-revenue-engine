@@ -16,6 +16,17 @@ test('reads only governed AIRE budget RPC and distinguishes account observation 
  assert.equal(result.providers[0].verifiedAt,'2026-10-30T12:00:00Z');assert.equal(result.providers[0].remainingAllowanceUsd,9.5);
  assert.equal(result.providers[0].stage,'healthy');assert(!JSON.stringify(result).includes('MUST_NOT_RETURN'));
 });
+test('reports balance-bounded throughput usage, unbounded daily limits and detected replenishment',async()=>{
+ const result=await fetchResourcesProviderBudgetStatus({env,createClientImpl:()=>({rpc:async()=>({error:null,data:{state:'READ',providers:[
+  {providerId:'serper-google-search',internalCeilingMicroUsd:47539000,currentStage:'healthy',throughput:{mode:'BALANCE_BOUNDED',dailyLimit:null,todayRequestCount:812,replenishedMicroUsd:10000000,replenishmentObservedAt:'2026-12-13T09:00:00Z',authorisationRef:'internal-ref'}},
+  {providerId:'brave-web-search',internalCeilingMicroUsd:10000000,currentStage:'healthy',throughput:{mode:'FIXED_DAILY_CEILING',dailyLimit:50,todayRequestCount:3,replenishedMicroUsd:0}}]}})})});
+ const brave=result.providers.find(p=>p.providerId==='brave-web-search')!,serper=result.providers.find(p=>p.providerId==='serper-google-search')!;
+ assert.deepEqual(serper.throughput,{mode:'Balance bounded',internalCeilingUsd:47.539,dailyLimit:null,dailyLimitUnbounded:true,todayRequests:812,replenishedUsd:10,replenishmentObservedAt:'2026-12-13T09:00:00Z'});
+ assert.deepEqual(brave.throughput,{mode:'Fixed daily ceiling',internalCeilingUsd:10,dailyLimit:50,dailyLimitUnbounded:false,todayRequests:3,replenishedUsd:0,replenishmentObservedAt:null});
+ assert(!JSON.stringify(result).includes('internal-ref'),'authorisation references stay server-side');
+ const before=await fetchResourcesProviderBudgetStatus({env,createClientImpl:()=>({rpc:async()=>({error:null,data:{state:'READ',providers:[{providerId:'brave-web-search',currentStage:'healthy'}]}})})});
+ assert.equal(before.providers[0].throughput.mode,'Unknown');assert.equal(before.providers[0].throughput.dailyLimitUnbounded,false);
+});
 test('unconfigured, denied and unavailable migrations preserve the existing dashboard with safe explanation',async()=>{
  const missing=await fetchResourcesProviderBudgetStatus({env:{}});assert.equal(missing.available,false);assert(missing.message.includes('unavailable'));
  const denied=await fetchResourcesProviderBudgetStatus({env,createClientImpl:()=>({rpc:async()=>({data:{state:'DENIED',reason:'POLICY_SCOPE'},error:null})})});assert.equal(denied.available,false);

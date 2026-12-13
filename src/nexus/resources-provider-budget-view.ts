@@ -4,6 +4,12 @@ export interface ResourcesProviderBudget {
  providerId:string;name:string;stage:string;reason:string|null;verifiedAt:string|null;
  authoritativeBalanceUsd:number|null;projectedBalanceUsd:number|null;spendableUsd:number|null;remainingAllowanceUsd:number|null;
  remainingRequests:number|null;monthlyConsumedUsd:number|null;lifetimeConsumedUsd:number|null;lifetimeRequests:number|null;last24hBurnUsd:number|null;budgetPeriod:string;
+ /** Balance-bounded throughput control (2026-12-13). Unknown when the AIRE migration is not yet applied. */
+ throughput:ResourcesProviderThroughput;
+}
+export interface ResourcesProviderThroughput {
+ mode:'Balance bounded'|'Fixed daily ceiling'|'Unknown';internalCeilingUsd:number|null;dailyLimit:number|null;dailyLimitUnbounded:boolean;
+ todayRequests:number|null;replenishedUsd:number|null;replenishmentObservedAt:string|null;
 }
 export interface ResourcesProviderBudgetStatus {
  available:boolean;message:string;observedAt:string|null;providers:ResourcesProviderBudget[];
@@ -15,6 +21,12 @@ const numeric=(value:unknown):number|null=>typeof value==='number'&&Number.isFin
 const usd=(value:unknown):number|null=>{const n=numeric(value);return n===null?null:n/1000000;};
 const instant=(value:unknown):string|null=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:null;
 const record=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
+const throughputOf=(row:Record<string,unknown>):ResourcesProviderThroughput=>{
+ const t=record(row.throughput),mode=t.mode==='BALANCE_BOUNDED'?'Balance bounded':t.mode==='FIXED_DAILY_CEILING'?'Fixed daily ceiling':'Unknown';
+ const known=mode!=='Unknown',daily=numeric(t.dailyLimit);
+ return {mode,internalCeilingUsd:usd(row.internalCeilingMicroUsd),dailyLimit:known?daily:null,dailyLimitUnbounded:mode==='Balance bounded'&&t.dailyLimit===null,
+  todayRequests:known?numeric(t.todayRequestCount):null,replenishedUsd:known?usd(t.replenishedMicroUsd):null,replenishmentObservedAt:instant(t.replenishmentObservedAt)};
+};
 
 /** Server-only read using AIRE's existing service client. The operator catalogue
  * API must authenticate before invoking this helper. Raw RPC data stays server-side. */
@@ -33,7 +45,7 @@ export async function fetchResourcesProviderBudgetStatus({env=process.env,create
    const row=entries.find(value=>value.providerId===providerId)??{},verifiedAt=instant(row.verifiedAt);
    return {providerId,name,stage:['healthy','25_percent','10_percent','blocked'].includes(String(row.currentStage))?String(row.currentStage):'unknown',reason:typeof row.reason==='string'?row.reason:null,verifiedAt,
     authoritativeBalanceUsd:verifiedAt?usd(row.authoritativeBalanceMicroUsd):null,projectedBalanceUsd:usd(row.projectedBalanceMicroUsd),spendableUsd:usd(row.conservativeRemainingMicroUsd),remainingAllowanceUsd:usd(row.actualRemainingAllowanceMicroUsd),
-    remainingRequests:numeric(row.remainingRequests),monthlyConsumedUsd:usd(row.currentMonthConsumptionMicroUsd),lifetimeConsumedUsd:usd(row.lifetimeReservedMicroUsd),lifetimeRequests:numeric(row.lifetimeRequestCount),last24hBurnUsd:usd(row.last24hBurnMicroUsd),budgetPeriod:row.budgetPeriod==='MONTHLY'?'Monthly':row.budgetPeriod==='LIFETIME'?'Lifetime':'Unknown'};
+    remainingRequests:numeric(row.remainingRequests),monthlyConsumedUsd:usd(row.currentMonthConsumptionMicroUsd),lifetimeConsumedUsd:usd(row.lifetimeReservedMicroUsd),lifetimeRequests:numeric(row.lifetimeRequestCount),last24hBurnUsd:usd(row.last24hBurnMicroUsd),budgetPeriod:row.budgetPeriod==='MONTHLY'?'Monthly':row.budgetPeriod==='LIFETIME'?'Lifetime':'Unknown',throughput:throughputOf(row)};
   });
   return {available:true,message:'Account observations and conservative ledger estimates are shown separately. Google paid-tier controls are unchanged.',observedAt:instant(result.observedAt),providers};
  }catch{return unavailable();}
