@@ -186,6 +186,23 @@ export function boundCrawlWarnings(warnings: string[]) {
   // The contract also allows at most 200 warnings. A deep venue crawl can exceed that; keep the first 199 and say how many were omitted.
   return bounded.length <= 200 ? bounded : [...bounded.slice(0, 199), `${bounded.length - 199} further crawler warnings omitted at the contract limit.`];
 }
+/**
+ * A result stored before the warnings bound existed is replayed as stored. Apply the same
+ * bound to every crawl summary inside it (an object with a warnings array and a request
+ * count) when it is read back, so a replay is not rejected for its old note length.
+ * Nothing else in the stored result changes.
+ */
+export function boundStoredCrawlWarnings<T>(value: T): T {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== "object") return node;
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(node as Record<string, unknown>)) out[key] = walk(child);
+    if (Array.isArray(out.warnings) && typeof out.requestCount === "number" && out.warnings.every((w) => typeof w === "string")) out.warnings = boundCrawlWarnings(out.warnings as string[]);
+    return out;
+  };
+  return walk(value) as T;
+}
 export async function executeSourceDiscoveryRequest(input: unknown, options: SourceDiscoveryExecutorOptions = {}, store: NexusResultStore = new InMemoryNexusResultStore()) {
   const request = validateSourceDiscoveryRequest(input);
   const emailGoal = venueEmailAcquisitionRequested(request);

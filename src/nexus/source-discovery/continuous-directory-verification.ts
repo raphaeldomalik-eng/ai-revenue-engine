@@ -5,7 +5,7 @@ import {classifyCrawlDisposition} from './crawl-disposition.ts';
 import {storedDirectoryVerifierAcquisition} from './stored-directory-verifier.ts';
 import {createHash} from 'node:crypto';
 import {validateResearchRequest,validateResearchResult} from '../contracts.ts';
-import {boundCrawlWarnings,executeResearchRequest,InMemoryNexusResultStore,retryableProviderFailure,type NexusResultStore,type ProviderResult} from '../executor.ts';
+import {boundCrawlWarnings,boundStoredCrawlWarnings,executeResearchRequest,InMemoryNexusResultStore,retryableProviderFailure,type NexusResultStore,type ProviderResult} from '../executor.ts';
 import {createPublicWebProvider,withVerifiedNexusOrigin} from '../public-web.ts';
 import {assessWebsiteIdentity,candidateRejection} from '../official-website-discovery.ts';
 import {cleanVenueName} from '../search/discovery-ladder.ts';
@@ -71,7 +71,8 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   if(context.canonicalImportAllowed!==false||policyHash(context.sourceLineage??[])!==policyHash(research?.existingFacts?.find(f=>f.fieldName==='sourceLineage')?.value??[]))return Response.json({code:'DIRECTORY_LINEAGE_BINDING_REQUIRED'},{status:403});
   if(!seed||!research?.targetName||!research.locality||candidateRejection(seed)||!context.queueId||!Number.isSafeInteger(context.attempts)||context.attempts<0||!Number.isSafeInteger(context.requestBudget)||context.requestBudget<1||context.requestBudget>(continuation?.originalRequestBudget??recovery?.originalRequestBudget??options.policy.maxRequestsPerVenue)||!Array.isArray(context.gaps)||!context.gaps.length)return Response.json({code:'DIRECTORY_VERIFICATION_CONTEXT_REQUIRED'},{status:400});
   const fingerprint=policyHash({subject:input.subject,purpose:input.researchPurpose,facts:input.requestedFactTypes,context:research,evidenceRefs:input.existingEvidenceRefs,freshness:input.freshnessRequirements,policy:continuation?.sourcePolicySha256??recoveryEntry?.sourcePolicySha256??options.approvedPolicyHash,queue:context.queueId,budget:context.requestBudget,gaps:context.gaps});
-  const key=uuid('directory-verification-v1:'+input.idempotencyKey),cached=await options.store.get(key);
+  // Results stored before the warnings bound replay with the same bound applied.
+  const key=uuid('directory-verification-v1:'+input.idempotencyKey),stored=await options.store.get(key),cached=stored?boundStoredCrawlWarnings(stored):stored;
   const cacheOnly=request.headers.get('x-nexus-cache-only')==='true';
   if(cacheOnly&&!cached)return Response.json({code:'DIRECTORY_CACHED_RESULT_REQUIRED'},{status:409});
   if(cached&&cached.directoryRequestSha256!==fingerprint)return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});

@@ -3,7 +3,7 @@ import {handleNexusExecuteRequest,type NexusHttpOptions} from '../http.ts';
 import {buildNexusEnvelope,parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
 import {validateSourceDiscoveryRequest,validateSourceDiscoveryResult} from '../contracts.ts';
 import {sourceDiscoveryRequestSha256,type SourceDiscoveryBatchScope} from './batch-scope.ts';
-import {sourceDiscoveryExecutionKey,sourceDiscoveryReplayable} from '../executor.ts';
+import {boundStoredCrawlWarnings,sourceDiscoveryExecutionKey,sourceDiscoveryReplayable} from '../executor.ts';
 import {runContinuousDirectoryTick,validateStandingPolicy,standingPolicyAllows,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy} from './continuous-directory-recovery.ts';
 const uuid=(s:string)=>{const h=createHash('sha256').update(s).digest('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
@@ -57,7 +57,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
    return Response.json({code:'DIRECTORY_POLICY_BINDING_REQUIRED'},{status:403});
   const item:DirectoryWork={...context,queueId:context.queueId,identityKey:context.identityKey,country:context.country,verifiedAt:context.verifiedAt,evidenceRef:context.evidenceRef,gaps:context.gaps,attempts:context.attempts!,verifiedSourceUrl:input.verifiedSourceUrl,entityType:'VENUE',ownership:context.ownership||'INTERNAL',status:context.status||'PENDING',requestBudget:venueRequestBudget,...(adaptiveExtraRequests?{adaptiveExtraRequests}:{}),runId:context.runId};
   const cacheKey=sourceDiscoveryExecutionKey(input.idempotencyKey,undefined,input.acquisitionGoal);
-  const cached=await options.executor.store.get(cacheKey);
+  const stored=await options.executor.store.get(cacheKey),cached=stored?boundStoredCrawlWarnings(stored):stored;
   if(sourceDiscoveryReplayable(cached)){
    const result=validateSourceDiscoveryResult(cached);
    if(result.source.verifiedUrl!==input.verifiedSourceUrl||JSON.stringify(result.subjectReference)!==JSON.stringify(input.subjectReference))return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});

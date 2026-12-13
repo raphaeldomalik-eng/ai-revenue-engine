@@ -79,7 +79,7 @@ test("the description is composed from stated facts, never a copied promotional 
   const p = profileOf([home, hire], "Hall Example", "Brewood");
   assert.ok(p.description);
   assert.match(p.description!.text, /^Hall Example is a village hall in Brewood\./);
-  assert.match(p.description!.text, /Main Hall \(up to 120\)/);
+  assert.match(p.description!.text, /Main Hall \(up to 120 guests\)/);
   assert.doesNotMatch(p.description!.text, /No\.1|BEST NIGHT/i);
 });
 
