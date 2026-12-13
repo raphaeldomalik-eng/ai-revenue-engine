@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/pipeline-worker",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/chartmetric-discovery",
+      "schedule": "0 6 1 1 *"
     }
   ],
   "git": {
