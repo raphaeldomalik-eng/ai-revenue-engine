@@ -16,7 +16,11 @@ const CONTACT_LINK = /\b(?:contact|faq(?:s)?|enquir\w*|inquir\w*|bookings?|funct
 const CONTACT_PAGE = /\b(?:contact|enquir\w*|book\w*|hire|get-in-touch)\b/i;
 const DIRECT_PURPOSES = new Set(["SALES_HIRE", "BOOKINGS", "ENQUIRIES"]);
 
-const navigationWords = new Set('the and at one hotel hotels bar bars venue venues restaurant restaurants royal our locations location contact events hire bookings nav'.split(' '));
+// Generic venue-type words never identify a property page: on single-venue sites they matched
+// "/sports/…" (Land Rover Sports and Social Club) and "/christmas-at-gulbenkian-arts-centre/" and
+// spent the budget ahead of the room pages (2026-12-13 UK-20 capture).
+const navigationWords = new Set(('the and at one hotel hotels bar bars venue venues restaurant restaurants royal our locations location contact events hire bookings nav'
+  + ' arts art centre center sports sport social club clubs theatre theater hall halls inn pub house pavilion rooms room lounge tavern arms music live community village').split(' '));
 const words = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().match(/[a-z0-9]+/g) ?? [];
 /** Discovery ranking only. A matching link is not identity or contact authority. */
 export function propertyLinkStrength(venueName: string | undefined, url: string, label = ''): number {
@@ -90,6 +94,35 @@ const EVENT_DETAIL_PATH = /\/(?:events?|gigs?|shows?|whats-on|listings?|tickets?
 const VENUE_PDF = /\b(?:spec\w*|capacit\w*|floor|plans?|technical|tech|riders?|access\w*|brochures?|packs?|hire|rooms?|spaces?|guides?|venue|weddings?|conferenc\w*|corporate|meetings?|dimensions|layouts?|seating|factsheet|fact[- ]sheet|delegate|production)\b/i;
 const NOT_VENUE_PDF = /\b(?:menu|menus|terms|privacy|policy|policies|allergen|job|vacanc|annual[- ]report|accounts|minutes|agenda|newsletter|gift|voucher)\b/i;
 
+/**
+ * A hire or spaces listing ("/room-hire/", "/weddings-events/", "/conferencing/spaces/", "/about-us/hire-us/")
+ * and its one-level child pages ("/room-hire/rowood-suite/"). Room capacities live on those child pages:
+ * on 2026-11-20 the UK-20 crawls read the listing, saw one figure, marked SPACES/CAPACITY satisfied and never
+ * opened the rooms (Weymouth 1 of 5 hire pages read, Portsmouth 0 of 9 space pages, Gulbenkian 0 of 4).
+ */
+const HIRE_LISTING_PATH = /\/(?:hire(?:-us)?|room-hire|venue-hire|private-hire(?:-\d+)?|weddings?(?:-(?:and-)?events)?|functions?|function-rooms?|conferenc\w*(?:\/spaces)?|spaces|rooms|our-spaces|our-rooms|meeting-rooms|event-spaces)\/?$/i;
+const HIRE_CHILD_SLUG = /^(?!(?:page|tag|category|feed|terms|faqs?|gallery|contact|enquir\w*|book\w*)$)[a-z0-9][a-z0-9-]{1,60}$/i;
+const MAX_PENDING_SPACE_PAGES = 8;
+const pathKey = (url: URL) => `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+
+/** Same-site child pages of a hire/spaces listing, and hire pages linked from anywhere ("/about-us/hire-us/hire-our-theatre/"). */
+export function hireSubpageLinks(document: FetchedDocument): string[] {
+  if (document.kind !== "HTML") return [];
+  let base: URL; try { base = new URL(document.url); } catch { return []; }
+  const found = new Map<string, string>();
+  for (const link of hrefTags(document.body + (document.derivedMarkup ?? ""))) {
+    let url: URL; try { url = new URL(link.attrs.href ?? "", base); } catch { continue; }
+    if (url.hostname.replace(/^www\./, "") !== base.hostname.replace(/^www\./, "") || /\.\w{2,4}$/.test(url.pathname)) continue;
+    const segments = url.pathname.split("/").filter(Boolean);
+    const parent = `/${segments.slice(0, -1).join("/")}/`;
+    const slug = segments.at(-1) ?? "";
+    const child = segments.length >= 2 && HIRE_LISTING_PATH.test(parent) && HIRE_CHILD_SLUG.test(slug) && !EVENT_DETAIL_PATH.test(url.pathname);
+    const hireNamed = /(?:^|-)hire(?:-|$)/i.test(slug) && !EVENT_DETAIL_PATH.test(url.pathname);
+    if ((child || hireNamed) && pathKey(url) !== pathKey(base)) found.set(pathKey(url), `${url.origin}${url.pathname}`);
+  }
+  return [...found.values()].slice(0, MAX_PENDING_SPACE_PAGES);
+}
+
 export const venueFactsProfile: ExtractorProfile = {
   extractor: "VENUE_FACTS",
   dimensions: VENUE_SIGNALS.map(([dim]) => dim),
@@ -99,11 +132,22 @@ export const venueFactsProfile: ExtractorProfile = {
   linkStrength: (url, label) => (/\.pdf$/i.test(new URL(url).pathname)
     ? (matches(/\b(?:spec\w*|capacit\w*|floor|technical|tech)\b/i, url, label) ? 2 : 1)
     : (/capacit|spec|floor-?plan|spaces?\b|rooms?\b|technical|hire|accessib/i.test(new URL(url).pathname) ? 2 : 1)),
+  followUps(document, _observation, open) {
+    if (!open.has("VENUE_FACTS:SPACES") && !open.has("VENUE_FACTS:CAPACITY")) return [];
+    return hireSubpageLinks(document).map((url): ProfileCandidate => ({ url, kind: "PAGE", dims: ["VENUE_FACTS:SPACES", "VENUE_FACTS:CAPACITY"], source: "LINK" }));
+  },
   pdfDimensions(url, label) {
     if (!matches(VENUE_PDF, url, label) || matches(NOT_VENUE_PDF, url, label)) return null;
     return [...new Set(["VENUE_FACTS:CAPACITY", ...VENUE_SIGNALS.filter(([, pattern]) => matches(pattern, url, label)).map(([dim]) => dim)])];
   },
-  observe(_document, observation, state) {
+  observe(document, observation, state) {
+    // Room pages linked from a hire listing keep SPACES/CAPACITY open until they are read (bounded).
+    const visited = new Set((state.visitedPages as string[] | undefined) ?? []);
+    try { visited.add(pathKey(new URL(document.url))); } catch { /* keep state */ }
+    const pending = new Set((state.pendingSpacePages as string[] | undefined) ?? []);
+    for (const url of hireSubpageLinks(document)) if (pending.size < MAX_PENDING_SPACE_PAGES) pending.add(pathKey(new URL(url)));
+    state.visitedPages = [...visited];
+    state.pendingSpacePages = [...pending].filter((key) => !visited.has(key));
     const facilities = new Set((state.facilities as string[] | undefined) ?? []);
     for (const fact of observation.resources().venueFacts) {
       if (fact.fieldName === "spaces") state.spaces = true;
@@ -117,8 +161,8 @@ export const venueFactsProfile: ExtractorProfile = {
     state.facilities = [...facilities];
   },
   satisfied: (state) => [
-    ...(state.spaces ? ["VENUE_FACTS:SPACES"] : []),
-    ...(state.capacity ? ["VENUE_FACTS:CAPACITY"] : []),
+    ...(state.spaces && !((state.pendingSpacePages as string[] | undefined) ?? []).length ? ["VENUE_FACTS:SPACES"] : []),
+    ...(state.capacity && !((state.pendingSpacePages as string[] | undefined) ?? []).length ? ["VENUE_FACTS:CAPACITY"] : []),
     ...(((state.facilities as string[] | undefined) ?? []).length >= 2 ? ["VENUE_FACTS:FACILITIES"] : []),
     ...(state.accessibility ? ["VENUE_FACTS:ACCESSIBILITY"] : []),
   ],

@@ -126,6 +126,8 @@ export function planKey(url: string): string {
 
 /** A gap that has had this many pages spent on it without evidence stops competing for budget. */
 export const DEFAULT_ATTEMPTS_PER_DIMENSION = 4;
+/** Pages a dimension may take on tier precedence alone before lower-tier pages serving other gaps are planned. */
+export const TIER_PRECEDENCE_ATTEMPTS = 2;
 
 export class GapPlanner {
   readonly requested: Dimension[];
@@ -229,7 +231,11 @@ export class GapPlanner {
     if (!eligible.length) return null;
     if (this.tierOf) {
       // Higher-value pages are spent first: lower tiers wait until no higher-tier page serves an open gap.
-      const best = Math.min(...eligible.map((item) => this.tier(item)));
+      // Tier precedence lasts for TIER_PRECEDENCE_ATTEMPTS tries per dimension: a gap the site never fills
+      // (2026-12-13 UK-20 capture: IDENTITY:ADDRESS on Weymouth, Portsmouth, Land Rover) otherwise spends the
+      // whole budget on about/visit/faq pages and starves the hire and room pages.
+      const fresh = eligible.filter((item) => item.dims.some((dim) => open.has(dim) && (this.attempts.get(dim) ?? 0) < TIER_PRECEDENCE_ATTEMPTS));
+      const best = Math.min(...(fresh.length ? fresh : eligible).map((item) => this.tier(item)));
       eligible = eligible.filter((item) => this.tier(item) === best);
     }
     for (let step = 0; step < this.roundRobin.length; step += 1) {

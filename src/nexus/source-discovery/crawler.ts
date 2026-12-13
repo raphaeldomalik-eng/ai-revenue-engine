@@ -882,7 +882,8 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
       if (document.kind !== "HTML") continue;
       for (const link of anchorLinks(document)) admit(link.href, link.label, link.type, document);
       for (const followUp of set.followUps(document, observation, new Set(planner.unsatisfied()))) {
-        if (planner.has(followUp.url) || (followUp.kind === "PAGE" && ICS_URL.test(followUp.url))) continue;
+        // A room page first queued as a plain link still gains the needs its follow-up names (add() merges dims).
+        if ((planner.has(followUp.url) && followUp.source !== "LINK") || (followUp.kind === "PAGE" && ICS_URL.test(followUp.url))) continue;
         planner.add({ ...followUp, discoveredFrom: document.url, label: "", strength: followUp.kind === "CALENDAR" ? 0 : 1 });
       }
     } catch (error) {
