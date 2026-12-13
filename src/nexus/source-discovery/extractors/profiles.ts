@@ -84,7 +84,7 @@ export function publicContactProfile(options: { emailGoal?: boolean; venueName?:
 }
 
 const VENUE_SIGNALS: Array<[Dimension, RegExp]> = [
-  ["VENUE_FACTS:SPACES", /\b(?:spaces?|rooms?|venues?|halls?|suites?|floor[- ]?plans?|function|studios?|theatres?|auditori\w*|hire|weddings?|conferenc\w*|corporate|meetings?|private[- ](?:hire|events?|dining)|parties|celebrations?|exhibitions?|filming)\b/i],
+  ["VENUE_FACTS:SPACES", /\b(?:spaces?|rooms?|venues?|halls?|suites?|lounges?|ballrooms?|terraces?|pavilions?|floor[- ]?plans?|function|studios?|theatres?|auditori\w*|hire|weddings?|conferenc\w*|corporate|meetings?|private[- ](?:hire|events?|dining)|parties|celebrations?|exhibitions?|filming)\b/i],
   ["VENUE_FACTS:CAPACITY", /\b(?:capacit\w*|specifications?|specs?|tech(?:nical)?[- ]specs?|floor[- ]?plans?|room[- ]guide|dimensions|hire|spaces?|rooms?|event[- ]packs?|brochures?|downloads?|weddings?|conferenc\w*|meetings?|seating|layouts?)\b/i],
   ["VENUE_FACTS:FACILITIES", /\b(?:facilit\w*|technical|production|av|audio[- ]?visual|sound|lighting|catering|food|drinks?|menus?|amenit\w*|equipment|staging|stage|backstage|green[- ]room|dressing[- ]rooms?|riders?|load[- ]?in)\b/i],
   ["VENUE_FACTS:ACCESSIBILITY", /\b(?:accessib\w*|access|getting[- ]here|find[- ]us|directions|parking|travel|how[- ]to[- ]get|visit(?:ing)?)\b/i],
@@ -102,7 +102,7 @@ const NOT_VENUE_PDF = /\b(?:menu|menus|terms|privacy|policy|policies|allergen|jo
  */
 const HIRE_LISTING_PATH = /\/(?:hire(?:-us)?|room-hire|venue-hire|private-hire(?:-\d+)?|weddings?(?:-(?:and-)?events)?|functions?|function-rooms?|conferenc\w*(?:\/spaces)?|spaces|rooms|our-spaces|our-rooms|meeting-rooms|event-spaces)\/?$/i;
 const HIRE_CHILD_SLUG = /^(?!(?:page|tag|category|feed|terms|faqs?|gallery|contact|enquir\w*|book\w*)$)[a-z0-9][a-z0-9-]{1,60}$/i;
-const MAX_PENDING_SPACE_PAGES = 8;
+const MAX_PENDING_SPACE_PAGES = 12;
 const pathKey = (url: URL) => `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 
 /** Same-site child pages of a hire/spaces listing, and hire pages linked from anywhere ("/about-us/hire-us/hire-our-theatre/"). */

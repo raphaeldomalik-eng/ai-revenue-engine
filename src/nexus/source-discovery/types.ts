@@ -27,6 +27,32 @@ export type CrawlBudget = {
    * HTML and unrelated PDFs stay on maxBytesPerResponse.
    */
   maxRelevantPdfBytes?: number;
+  /**
+   * Opt-in adaptive extension. Once maxPages or maxRequests is reached, the gap-planned crawl may continue,
+   * but only for candidates that serve a still-open relevance dimension (for venues: rooms, capacities,
+   * facilities, accessibility and their brochures) at planner tier 2 or better. Generic about, FAQ or visit
+   * pages are never read in the extension. It stops when those dimensions are satisfied, no relevant
+   * candidate remains, or any ceiling below is reached. Absent: the base budget is a hard stop.
+   */
+  adaptiveExtension?: AdaptiveCrawlExtension;
+};
+export type AdaptiveCrawlExtension = {
+  /** Pages beyond maxPages. */
+  maxExtraPages: number;
+  /** Requests beyond maxRequests (robots, sitemaps and retries included). */
+  maxExtraRequests: number;
+  /** Wall-clock ceiling for the whole crawl, base phase included. */
+  maxElapsedMs: number;
+  /** Ceiling on bytes read across the whole crawl. */
+  maxTotalBytes: number;
+  /** Dimensions whose open gaps justify extension pages. */
+  dimensions: string[];
+  /**
+   * Planner tiers read in the extension. Default [2]: hire, spaces, rooms, facilities and accessibility pages.
+   * Tier 1 (home, contact, FAQ, about, visit) is read within the base budget only.
+   * Relevant PDFs (brochures, capacity charts) are also eligible, still capped by maxPdfDocuments.
+   */
+  tiers?: number[];
 };
 export type DocumentKind = "HTML" | "PDF" | "CALENDAR";
 export type FetchedDocument = {

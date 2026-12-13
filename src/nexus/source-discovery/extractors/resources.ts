@@ -355,7 +355,9 @@ function publishedEmailReview(email: string, pageUrl: string, context: string, v
   // A free-mail local part may match the venue name, which is only known to the acquisition caller.
   return !verdict.accepted && verdict.reason !== "PERSONAL_FREE_MAIL_ADDRESS";
 }
-function contacts(doc: FetchedDocument, out: ResourceExtraction, venueName: string) {
+function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
+  // Commented-out markup is not published on the page (2026-12-13: a retired number kept in <!-- --> beside the live one).
+  const doc = { ...source, body: source.body.replace(/<!--[\s\S]*?-->/g, " ") };
   const path = new URL(doc.url).pathname;
   // These paths stay out of phone, form, and messaging extraction. Email candidates are still read and classified one by one.
   const excludedNonContactPath = /\b(?:suppliers?|partners?|sponsors?|directory|search|privacy|terms)\b/i.test(path);
@@ -414,7 +416,11 @@ function contacts(doc: FetchedDocument, out: ResourceExtraction, venueName: stri
     addPublishedEmail(match[1]!, 0.85, aroundEmail(emailText, match[1]!));
   }
   if (skipNonEmail) return;
-  for (const match of primary.matchAll(/\b(?:call(?: us)?|phone|telephone|tel|box office|reservations|switchboard|bookings?|enquiries)\s*[:\-.]?\s*(\+?\d[\d\s().-]{7,}\d)/gi)) addContact(out, doc, "PHONE", clean(match[1]), 0.85, false, `${precedingText(primary, match[0], 60)} ${match[0]}`);
+  const labelledPhone = /\b(?:call(?: us)?|calling|ring us(?: on)?|phone|telephone|tel|box office|reservations|reception|switchboard|bookings?|enquiries)\s*(?:on\s*)?[:\-.]?\s*(\+?\d[\d\s().-]{7,}\d)/gi;
+  for (const match of primary.matchAll(labelledPhone)) addContact(out, doc, "PHONE", clean(match[1]), 0.85, false, `${precedingText(primary, match[0], 60)} ${match[0]}`);
+  // A labelled number in the venue's own footer ("Box Office: 01305 …") is published contact evidence too.
+  const footer = [...body.matchAll(/<footer\b[\s\S]*?<\/footer>/gi)].map((m) => visibleText(m[0])).join("\n");
+  for (const match of footer.matchAll(labelledPhone)) addContact(out, doc, "PHONE", clean(match[1]), 0.8, false, `${precedingText(footer, match[0], 60)} ${match[0]}`);
   for (const match of primary.matchAll(/\bwhats\s*app\s*[:\-]?\s*(\+?\d[\d\s().-]{7,}\d)/gi)) addContact(out, doc, "WHATSAPP", clean(match[1]), 0.8, false, match[0]);
 }
 const practical: Array<[string, RegExp]> = [

@@ -239,7 +239,27 @@ export function validateResearchResult(input: unknown) {
 
 function crawlBudget(value: unknown) {
   const v = object(value, "INVALID_CRAWL_BUDGET");
-  return { maxPages: nonNegativeNumber(v.maxPages, "INVALID_CRAWL_MAX_PAGES", { max: 500, positive: true }), maxRequests: nonNegativeNumber(v.maxRequests, "INVALID_CRAWL_MAX_REQUESTS", { max: 1000, positive: true }), maxBytesPerResponse: nonNegativeNumber(v.maxBytesPerResponse, "INVALID_CRAWL_MAX_BYTES", { max: 20_000_000, positive: true }), maxRedirects: nonNegativeNumber(v.maxRedirects, "INVALID_CRAWL_MAX_REDIRECTS", { max: 20 }), maxRetries: nonNegativeNumber(v.maxRetries, "INVALID_CRAWL_MAX_RETRIES", { max: 10 }), timeoutMs: nonNegativeNumber(v.timeoutMs, "INVALID_CRAWL_TIMEOUT", { max: 120_000, positive: true }), minRequestDelayMs: v.minRequestDelayMs == null ? 0 : nonNegativeNumber(v.minRequestDelayMs, "INVALID_CRAWL_DELAY", { max: 60_000 }), ...(v.maxPdfDocuments == null ? {} : { maxPdfDocuments: nonNegativeNumber(v.maxPdfDocuments, "INVALID_CRAWL_MAX_PDFS", { max: 50 }) }), ...(v.maxSitemapFetches == null ? {} : { maxSitemapFetches: nonNegativeNumber(v.maxSitemapFetches, "INVALID_CRAWL_MAX_SITEMAPS", { max: 20 }) }) };
+  return { maxPages: nonNegativeNumber(v.maxPages, "INVALID_CRAWL_MAX_PAGES", { max: 500, positive: true }), maxRequests: nonNegativeNumber(v.maxRequests, "INVALID_CRAWL_MAX_REQUESTS", { max: 1000, positive: true }), maxBytesPerResponse: nonNegativeNumber(v.maxBytesPerResponse, "INVALID_CRAWL_MAX_BYTES", { max: 20_000_000, positive: true }), maxRedirects: nonNegativeNumber(v.maxRedirects, "INVALID_CRAWL_MAX_REDIRECTS", { max: 20 }), maxRetries: nonNegativeNumber(v.maxRetries, "INVALID_CRAWL_MAX_RETRIES", { max: 10 }), timeoutMs: nonNegativeNumber(v.timeoutMs, "INVALID_CRAWL_TIMEOUT", { max: 120_000, positive: true }), minRequestDelayMs: v.minRequestDelayMs == null ? 0 : nonNegativeNumber(v.minRequestDelayMs, "INVALID_CRAWL_DELAY", { max: 60_000 }), ...(v.maxPdfDocuments == null ? {} : { maxPdfDocuments: nonNegativeNumber(v.maxPdfDocuments, "INVALID_CRAWL_MAX_PDFS", { max: 50 }) }), ...(v.maxSitemapFetches == null ? {} : { maxSitemapFetches: nonNegativeNumber(v.maxSitemapFetches, "INVALID_CRAWL_MAX_SITEMAPS", { max: 20 }) }), ...(v.adaptiveExtension == null ? {} : { adaptiveExtension: adaptiveExtension(v.adaptiveExtension) }) };
+}
+
+/**
+ * Optional, opt-in adaptive crawl extension (2026-12-13). Bounded here so a caller cannot widen a crawl
+ * beyond AIRE's own venue ceilings: 12 extra pages, 26 extra requests, 120 s, 20 MB, venue-fact dimensions only.
+ */
+const ADAPTIVE_DIMENSIONS = new Set(["VENUE_FACTS:SPACES", "VENUE_FACTS:CAPACITY", "VENUE_FACTS:FACILITIES", "VENUE_FACTS:ACCESSIBILITY"]);
+function adaptiveExtension(value: unknown) {
+  const v = object(value, "INVALID_CRAWL_ADAPTIVE_EXTENSION");
+  const dimensions = Array.isArray(v.dimensions) ? v.dimensions.map(String) : [];
+  if (!dimensions.length || dimensions.some((dim) => !ADAPTIVE_DIMENSIONS.has(dim))) fail("INVALID_CRAWL_ADAPTIVE_DIMENSIONS");
+  const tiers = v.tiers == null ? [2] : Array.isArray(v.tiers) ? v.tiers.map(Number) : [];
+  if (!tiers.length || tiers.some((tier) => tier !== 2)) fail("INVALID_CRAWL_ADAPTIVE_TIERS");
+  return {
+    maxExtraPages: nonNegativeNumber(v.maxExtraPages, "INVALID_CRAWL_ADAPTIVE_PAGES", { max: 12, positive: true }),
+    maxExtraRequests: nonNegativeNumber(v.maxExtraRequests, "INVALID_CRAWL_ADAPTIVE_REQUESTS", { max: 26, positive: true }),
+    maxElapsedMs: nonNegativeNumber(v.maxElapsedMs, "INVALID_CRAWL_ADAPTIVE_TIME", { max: 120_000, positive: true }),
+    maxTotalBytes: nonNegativeNumber(v.maxTotalBytes, "INVALID_CRAWL_ADAPTIVE_BYTES", { max: 20_000_000, positive: true }),
+    dimensions, tiers,
+  };
 }
 export type SourceDiscoveryRequest = ReturnType<typeof validateSourceDiscoveryRequest>;
 export function validateSourceDiscoveryRequest(input: unknown) {

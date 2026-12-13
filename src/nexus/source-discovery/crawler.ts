@@ -11,7 +11,7 @@ import { calendarFallbackUrl, discoverCalendarUrls, discoverLikelyEventDetailUrl
 import { assertPublicNetworkTarget, canonicalHttpsUrl, classifyTransportFailure, defaultResolveHost, DiscoveryTimeout, fetchPinned, NetworkRefusal, UnsupportedContent } from "./network.ts";
 import { extractPdfText } from "./pdf.ts";
 import { pdfFetchCeiling } from "./venue/pdf-policy.ts";
-import { GapPlanner, isPdfUrl, planableUrl, planKey, type Dimension, type DocumentObservation, type ExtractorProfile, type ProfileState } from "./planner.ts";
+import { GapPlanner, isPdfUrl, planableUrl, planKey, type Candidate, type Dimension, type DocumentObservation, type ExtractorProfile, type ProfileState } from "./planner.ts";
 import { parseRetryAfter, sharedOriginPoliteness, type OriginPoliteness, type ResponseSnapshot } from "./politeness.ts";
 import { DEFAULT_RENDER_POLICY, guardedRender } from "./render.ts";
 import { SiteIdentity } from "./site-identity.ts";
@@ -828,12 +828,35 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
   };
 
   let sitemapTried = false;
+  // Adaptive extension: past the base budget, only pages that serve an open relevance gap are read,
+  // inside hard page, request, time and byte ceilings (see CrawlBudget.adaptiveExtension).
+  const extension = args.budget.adaptiveExtension;
+  const startedAt = Date.now();
+  const baseRequests = args.budget.maxRequests;
+  let extending = false;
+  const relevant = (item: Candidate, tier: number) => !!extension && ((extension.tiers ?? [2]).includes(tier) || item.kind === "PDF")
+    && item.dims.some((dim) => extension.dimensions.includes(dim) && planner.open().includes(dim));
   for (;;) {
     if (documents.length && planner.allSatisfied()) { stop = "DIMENSIONS_SATISFIED"; break; }
     if (documents.length && !planner.open().length) { stop = "GAPS_EXHAUSTED"; break; }
-    if (pages >= args.budget.maxPages) { stop = "PAGE_BUDGET"; break; }
-    if (ctx.stats.requestCount >= args.budget.maxRequests) { stop = "REQUEST_BUDGET"; break; }
-    if (documents.length && !sitemapTried) {
+    if (!extending && (pages >= args.budget.maxPages || ctx.stats.requestCount >= baseRequests)) {
+      const baseStop: CrawlStopReason = pages >= args.budget.maxPages ? "PAGE_BUDGET" : "REQUEST_BUDGET";
+      if (!extension || !planner.pending().some((item) => relevant(item, planner.tierFor(item)))) { stop = baseStop; break; }
+      extending = true;
+      // The fetch layer enforces ctx.budget.maxRequests; widen it only by the extension's own allowance.
+      ctx.budget = { ...ctx.budget, maxRequests: baseRequests + extension.maxExtraRequests };
+      ctx.stats.warnings.push(`ADAPTIVE_EXTENSION_STARTED: base ${baseStop} with relevant pages pending for ${extension.dimensions.filter((dim) => planner.open().includes(dim)).join(", ")}`);
+    }
+    if (extending && extension) {
+      if (pages >= args.budget.maxPages + extension.maxExtraPages) { stop = "PAGE_BUDGET"; break; }
+      if (ctx.stats.requestCount >= baseRequests + extension.maxExtraRequests) { stop = "REQUEST_BUDGET"; break; }
+      if (Date.now() - startedAt >= extension.maxElapsedMs) { ctx.stats.warnings.push("ADAPTIVE_EXTENSION_TIME_LIMIT"); stop = "REQUEST_BUDGET"; break; }
+      if (ctx.stats.bytesRead >= extension.maxTotalBytes) { ctx.stats.warnings.push("ADAPTIVE_EXTENSION_BYTE_LIMIT"); stop = "REQUEST_BUDGET"; break; }
+      if (!planner.pending().some((item) => relevant(item, planner.tierFor(item)))) { stop = "GAPS_EXHAUSTED"; break; }
+    }
+    if (pages >= args.budget.maxPages && !extending) { stop = "PAGE_BUDGET"; break; }
+    if (ctx.stats.requestCount >= ctx.budget.maxRequests) { stop = "REQUEST_BUDGET"; break; }
+    if (documents.length && !sitemapTried && !extending) {
       const uncovered = planner.uncoveredGaps(set.priority);
       const spare = (args.budget.maxRequests - ctx.stats.requestCount) - Math.min(args.budget.maxPages - pages, planner.gapServingCount());
       if (uncovered.length && spare >= 1) {
@@ -842,8 +865,9 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
         continue;
       }
     }
-    const candidate = planner.next(pdfs < maxPdfs);
+    const candidate = planner.next(pdfs < maxPdfs, extending ? relevant : undefined);
     if (!candidate) {
+      if (extending) { stop = "GAPS_EXHAUSTED"; break; }
       if (documents.length && !sitemapTried && planner.open().some((dim) => set.priority.includes(dim)) && ctx.stats.requestCount < args.budget.maxRequests - 1) {
         sitemapTried = true;
         await consultSitemaps(ctx, planner, set, "Linked candidates exhausted with open gaps");

@@ -51,7 +51,7 @@ export function validateBatchScope(scope: SourceDiscoveryBatchScope, now = Date.
 export function authorizeBatchRequest(scope: SourceDiscoveryBatchScope, request: {
   batchExecution?: unknown; contractVersion?: unknown; originatingProduct?: unknown;
   subjectReference?: { entityType?: unknown }; acquisitionGoal?: unknown; venueName?: unknown; verifiedSourceUrl: string;
-  idempotencyKey: string; crawlBudget: Record<string, number>;
+  idempotencyKey: string; crawlBudget: { maxRequests: number; maxPages: number; maxBytesPerResponse: number; maxRedirects: number; maxRetries: number; adaptiveExtension?: { maxExtraRequests: number } };
 }, now = Date.now()) {
   const state = validateBatchScope(scope, now);
   if (!state.active) throw new Error(now < Date.parse(scope.validFrom) ? "BATCH_SCOPE_NOT_YET_VALID" : "BATCH_SCOPE_EXPIRED");
@@ -65,9 +65,12 @@ export function authorizeBatchRequest(scope: SourceDiscoveryBatchScope, request:
     && row.idempotencyKey === request.idempotencyKey);
   if (!record) throw new Error("BATCH_SCOPE_ORIGIN_OR_RECORD_DENIED");
   if (sourceDiscoveryRequestSha256(request as Record<string, unknown>) !== record.requestSha256.toLowerCase()) throw new Error("BATCH_SCOPE_REQUEST_MISMATCH");
-  const budget = request.crawlBudget ?? {};
+  const budget = request.crawlBudget ?? ({} as typeof request.crawlBudget);
   if (budget.maxRequests < 1 || budget.maxRequests > scope.maxRequestsPerVenue) throw new Error("BATCH_SCOPE_HOST_BUDGET_EXCEEDED");
   if (budget.maxPages > 8 || budget.maxBytesPerResponse > 1_500_000 || budget.maxRedirects > 4 || budget.maxRetries > 1) throw new Error("BATCH_SCOPE_REQUEST_BUDGET_EXCEEDED");
+  // An adaptive extension counts against the scope's per-venue request ceiling in full.
+  const extension = request.crawlBudget?.adaptiveExtension;
+  if (extension && !(budget.maxRequests + Number(extension.maxExtraRequests) <= scope.maxRequestsPerVenue)) throw new Error("BATCH_SCOPE_HOST_BUDGET_EXCEEDED");
   return { listingId, host, requestBudget: budget.maxRequests, scopeId: scope.scopeId,
     manifestSha256: scope.manifestSha256, requestSha256: record.requestSha256.toLowerCase() };
 }
