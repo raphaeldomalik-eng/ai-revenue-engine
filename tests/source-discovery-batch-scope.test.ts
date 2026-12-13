@@ -42,6 +42,21 @@ test("scope refuses an unlisted host, venue, idempotency key and altered manifes
   assert.throws(() => authorizeBatchRequest(scope, { ...scopedRequest, venueName: "Different venue" }, Date.parse("2026-10-21T05:30:00Z")), /BATCH_SCOPE_REQUEST_MISMATCH/);
 });
 
+test("an adaptive extension is reserved in full and bounded by the scope's per-venue ceiling", () => {
+  const adaptive = { ...scopedRequest, crawlBudget: { ...scopedRequest.crawlBudget, adaptiveExtension: { maxExtraRequests: 26 } } };
+  const at = Date.parse("2026-10-21T05:30:00Z");
+  const fitting = { ...scope, maxRequestsPerVenue: 40, maxTotalRequests: 40, records: scope.records.map(row => ({ ...row, requestSha256: sourceDiscoveryRequestSha256(adaptive) })) };
+  assert.equal(authorizeBatchRequest(fitting, adaptive, at).requestBudget, 40);
+  assert.throws(() => authorizeBatchRequest({ ...fitting, maxRequestsPerVenue: 39, maxTotalRequests: 39 }, adaptive, at), /BATCH_SCOPE_HOST_BUDGET_EXCEEDED/);
+});
+
+test("the batch tables admit the full adaptive per-venue budget", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { ADAPTIVE_MAX_EXTRA_REQUESTS } = await import("../src/nexus/source-discovery/continuous-directory-policy.ts");
+  const sql = readFileSync(new URL("../supabase/migrations/20261213200000_resources_adaptive_batch_scope_bound.sql", import.meta.url), "utf8");
+  for (const column of ["max_requests_per_venue", "reserved_requests"]) assert.match(sql, new RegExp(`${column} <= ${14 + ADAPTIVE_MAX_EXTRA_REQUESTS}\\b`));
+});
+
 test("scope refuses over-budget, paid, invalid and expired authorizations", () => {
   const overBudgetRequest = { ...scopedRequest, crawlBudget: { ...scopedRequest.crawlBudget, maxRequests: 15 } };
   const overBudgetScope = { ...scope, records: scope.records.map(row => ({ ...row, requestSha256: sourceDiscoveryRequestSha256(overBudgetRequest) })) };

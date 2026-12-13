@@ -75,6 +75,7 @@ export function authorizeBatchRequest(scope: SourceDiscoveryBatchScope, request:
   // An adaptive extension counts against the scope's per-venue request ceiling in full.
   const extension = request.crawlBudget?.adaptiveExtension;
   if (extension && !(budget.maxRequests + Number(extension.maxExtraRequests) <= scope.maxRequestsPerVenue)) throw new Error("BATCH_SCOPE_HOST_BUDGET_EXCEEDED");
-  return { listingId, host, requestBudget: budget.maxRequests, scopeId: scope.scopeId,
+  // The receipt reserves the whole authorised budget, so a crawl that uses its extension can still be recorded.
+  return { listingId, host, requestBudget: budget.maxRequests + (extension ? Number(extension.maxExtraRequests) : 0), scopeId: scope.scopeId,
     manifestSha256: scope.manifestSha256, requestSha256: record.requestSha256.toLowerCase() };
 }
