@@ -4,8 +4,10 @@ import {candidateRejection,type PublicWebSearchProvider,type PublicWebSearchResu
 import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
 import {policyHash,validateStandingPolicy,standingPolicyAllows,type StandingPolicy} from '../source-discovery/continuous-directory-policy.ts';
 import {consumeDirectorySearchEvidence} from './directory-held-search.ts';
+import {discoveryLadder,ladderCandidates,type LadderReceipt} from './discovery-ladder.ts';
 
-type Options={policy:StandingPolicy;approvedPolicyHash:string;secret:string;searchProvider:PublicWebSearchProvider|null;providerFor?:(requestKey:string,scope:{locality:string;category:string;runId?:string})=>PublicWebSearchProvider|null;now?:()=>number};
+type Options={policy:StandingPolicy;approvedPolicyHash:string;secret:string;searchProvider:PublicWebSearchProvider|null;providerFor?:(requestKey:string,scope:{locality:string;category:string;runId?:string})=>PublicWebSearchProvider|null;ladderProvidersFor?:(requestKey:string,scope:{locality:string;category:string;runId?:string})=>LadderProviders;sleep?:(ms:number)=>Promise<void>;now?:()=>number};
+export type LadderProviders={web:PublicWebSearchProvider|null;places:PublicWebSearchProvider|null;alternative:PublicWebSearchProvider|null};
 export const DIRECTORY_COVERAGE_CATEGORIES=['events_venue','conference','live_music','private_hire','wedding'] as const;
 const nameQuery=(name:string,locality:string,country:string)=>`"${name}" "${locality}" "${country==='GB'?'United Kingdom':'South Africa'}" official website`;
 export function directoryCoverageCandidates(results:PublicWebSearchResult[],locality=''){
@@ -41,6 +43,7 @@ export async function handleDirectorySearchRequest(request:Request,options:Optio
   if(!scope||!['NAME','COVERAGE'].includes(scope.mode??'')||!scope.query||scope.query.length>400||!research?.targetName||!research.locality||!DIRECTORY_COVERAGE_CATEGORIES.includes(scope.category as typeof DIRECTORY_COVERAGE_CATEGORIES[number]))return Response.json({code:'DIRECTORY_SEARCH_CONTEXT_REQUIRED'},{status:400});
   if(scope.mode==='NAME'&&scope.query!==nameQuery(research.targetName,research.locality,context.country))return Response.json({code:'DIRECTORY_SEARCH_QUERY_SCOPE'},{status:403});
   if(options.policy.quotaMode==='PER_RUN'&&!/^[a-f0-9-]{36}$/i.test(context.runId??''))return Response.json({code:'DIRECTORY_RUN_ID_REQUIRED'},{status:403});
+  if(scope.mode==='NAME'&&options.ladderProvidersFor)return await ladderSearch(input,research,context,scope,options);
   const provider=options.providerFor?.(input.idempotencyKey,{locality:research.locality,category:scope.category!,runId:context.runId})??options.searchProvider;if(!provider||provider.costModel.kind!=='ZERO_INCREMENTAL'||provider.costModel.amountPerCall!==0)return Response.json({code:'BRAVE_VERIFIED_TEST_ALLOCATION_REQUIRED'},{status:503});
   const results=await provider.search({query:scope.query,country:context.country,maxResults:10});
   const finishedMs=options.now?.()??Date.now(),observedAt=provider.usage?.observedAt??new Date(finishedMs).toISOString(),age=finishedMs-Date.parse(observedAt);
@@ -60,9 +63,52 @@ export async function handleDirectorySearchRequest(request:Request,options:Optio
    const current=options.now?.()??Date.now(),date=new Date(current);
    const nextDaily=Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),date.getUTCDate()+1);
    const daily=['DAILY_PROVIDER_BUDGET','PROVIDER_DAILY_BUDGET','DAILY_LIMIT_EXCEEDED'].includes(reason);
-   const seconds=daily?Math.max(1,Math.ceil((nextDaily-current)/1000)):Math.max(1,Math.ceil(options.policy.retryBackoffHours*3600));
+   const seconds=reason==='PROVIDER_RATE_LIMIT'?5:daily?Math.max(1,Math.ceil((nextDaily-current)/1000)):Math.max(1,Math.ceil(options.policy.retryBackoffHours*3600));
    return Response.json({result:null,receipt:{denied:1,denialReasons:[reason],actualHttpRequestsKnown:0,providerRequests:0,websiteRequests:0,publicationWrites:0,outreachEmails:0,nextEligibleAt:new Date(current+seconds*1000).toISOString()}},{status:409,headers:{'Retry-After':String(seconds)}});
   }
   return Response.json({code:error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'DIRECTORY_SEARCH_FAILED'},{status:503});
  }
+}
+
+type ResearchContext=NonNullable<ReturnType<typeof validateResearchRequest>['researchContext']>;
+/** NAME discovery through the bounded ladder: stops at the first step that yields a candidate. */
+async function ladderSearch(input:ReturnType<typeof validateResearchRequest>,research:ResearchContext,context:{country:'GB'|'ZA';runId?:string;sourceLineage?:unknown[]},scope:{mode?:string;query?:string;category?:string},options:Options):Promise<Response>{
+ const clock=()=>options.now?.()??Date.now(),sleep=options.sleep??(ms=>new Promise<void>(r=>setTimeout(r,ms)));
+ const providers=options.ladderProvidersFor!(input.idempotencyKey,{locality:research.locality!,category:scope.category!,runId:context.runId});
+ const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
+ const identity={name:research.targetName!,locality:research.locality??null,address:typeof address==='string'?address:null};
+ const receipts:LadderReceipt[]=[],denials:string[]=[],failures:string[]=[],last=new Map<string,number>();
+ let selection:ReturnType<typeof ladderCandidates>={candidates:[],derivedResults:[]};
+ for(const step of discoveryLadder(identity)){
+  const provider=step.source==='PLACES'?providers.places:step.source==='WEB'?providers.web:providers.alternative;if(!provider)continue;
+  const lane=step.source==='WEB_ALTERNATIVE'?'alternative':'serper';let results:Awaited<ReturnType<PublicWebSearchProvider['search']>>|null=null;
+  for(let attempt=0;attempt<2&&!results;attempt++){
+   // The provider admission enforces a 1.5 s spacing; pace instead of being refused.
+   const wait=(last.get(lane)??-Infinity)+1600-clock();if(wait>0)await sleep(wait);
+   try{results=await provider.search({query:step.query,country:context.country,maxResults:10,includeKnowledgeGraph:step.source==='WEB'});}
+   catch(error){
+    if(error instanceof DirectorySearchAllocationDeniedError){denials.push(error.reason);last.set(lane,clock());if(error.reason==='PROVIDER_RATE_LIMIT')continue;break;}
+    failures.push(error instanceof Error&&/^[A-Z0-9_]+$/.test(error.message)?error.message:'DIRECTORY_SEARCH_FAILED');break;
+   }finally{last.set(lane,clock());}
+  }
+  if(!results)continue;
+  receipts.push({source:step.source,query:step.query,provider:provider.id,observedAt:provider.usage?.observedAt??new Date(clock()).toISOString(),results});
+  selection=ladderCandidates(receipts,identity);
+  if(selection.candidates.length)break;
+ }
+ if(!receipts.length){
+  if(denials.length)throw new DirectorySearchAllocationDeniedError(denials.find(r=>r!=='PROVIDER_RATE_LIMIT')??denials[0]!);
+  throw Error(failures[0]??'DIRECTORY_SEARCH_FAILED');
+ }
+ const finishedMs=clock();
+ for(const r of receipts){const age=finishedMs-Date.parse(r.observedAt);if(!Number.isFinite(age)||age< -60000||age>options.policy.freshnessHours*3600000)return Response.json({code:'DIRECTORY_SEARCH_CACHE_STALE'},{status:409});}
+ const observedAt=receipts.map(r=>r.observedAt).sort()[0]!;
+ const results=[...new Map([...receipts.flatMap(r=>r.results),...selection.derivedResults].map(r=>[r.url,r])).values()].slice(0,60);
+ const ladder=receipts.map(r=>({source:r.source,query:r.query,provider:r.provider,observedAt:r.observedAt,resultCount:r.results.length}));
+ const ref='directory-search:'+policyHash({ladder,results});
+ const candidates=selection.candidates.map(c=>({...c,proposedName:research.targetName,evidenceRefs:[ref],observedAt}));
+ const used=[providers.web,providers.places,providers.alternative].filter((p,i,a)=>p&&a.indexOf(p)===i) as PublicWebSearchProvider[];
+ const usage={requests:used.reduce((n,p)=>n+(p.usage?.requests??0),0),cacheReused:used.reduce((n,p)=>n+(p.usage?.cacheReused??0),0),reservedCreditMicroUsd:used.reduce((n,p)=>n+(p.usage?.reservedCreditMicroUsd??0),0),denials:denials.length?denials:undefined};
+ const result=validateResearchResult({contractVersion:'nexus.research-result.v1',requestId:input.requestId,idempotencyKey:input.idempotencyKey,status:'COMPLETED',facts:[],evidence:[{evidenceRef:ref,provider:'PUBLIC_WEB',externalRecordId:ref,sourceUrl:null,observedAt,dataClassification:'PUBLIC',licenceType:'PUBLIC_SOURCE',payload:{kind:'UNVERIFIED_SEARCH_CANDIDATES',directorySearch:{mode:scope.mode,query:scope.query,category:scope.category,provider:receipts.at(-1)!.provider,results,candidates,ladder,sourceLineage:context.sourceLineage??[],canonicalIdentityEstablished:false,usage}}}],unknowns:[],conflicts:[],providerUsage:[{provider:'PUBLIC_WEB',callCount:usage.requests,purpose:'DIRECTORY_WEB_SEARCH',cost:{currency:'USD',amount:0}}],costSummary:{currency:'USD',amount:0},researchErrors:[],observedAt});
+ return Response.json({result,receipt:{...usage,websiteRequests:0,publicationWrites:0,outreachEmails:0}});
 }

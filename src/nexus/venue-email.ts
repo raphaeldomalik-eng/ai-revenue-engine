@@ -36,7 +36,7 @@ const NAMED_STAFF_CONTACT = /\b(?:please )?(?:email|contact)\s+[A-Z][\p{L}'-]+(?
 const VENUE_ROLE_MAILBOX = /^(?:info|hello|hi|contact|contactus|enquiries|enquiry|enquire|inquiries|inquiry|bookings?|book|events?|eventsteam|functions?|hire|venuehire|privatehire|venues?|office|boxoffice|tickets?|ticketsales|reception|reservations?|hospitality|conference|conferences|conferencing|weddings?|sales|admin|manager|management|frontdesk|guests?|stay|marketing|press|technical|general|notes|groups?|meetings?|catering|restaurant|studio|team|mail|welcome)$/;
 const EMAIL_SHAPE = /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 
-function normalise(value: string) { return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+function normalise(value: string) { return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function hostMatches(host: string, domain: string) { return host === domain || host.endsWith(`.${domain}`); }
 function isSocialUrl(value: string) {
   const host = new URL(value).hostname.toLowerCase().replace(/^www\./, "");

@@ -1,7 +1,7 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {createBravePublicWebSearchProvider,type BraveReservation,type BraveReservationResult} from './brave-public-web-search.ts';
 import type {PublicWebSearchResult} from '../official-website-discovery.ts';
-import {createGovernedSerperSearch,preferGovernedSearch} from './governed-directory-search.ts';
+import {createGovernedSerperSearch,createGovernedSerperPlacesSearch,preferGovernedSearch} from './governed-directory-search.ts';
 export class SupabaseBraveSearchGovernor{
  constructor(private readonly client:SupabaseClient){}
  async reserve(reservation:BraveReservation):Promise<BraveReservationResult>{const {data,error}=await this.client.rpc('reserve_directory_search',{p_reservation:reservation});if(error)throw Error('BRAVE_RESERVATION_UNAVAILABLE');return data;}
@@ -22,4 +22,15 @@ export function configuredBraveDirectorySearch(client:SupabaseClient,requestKey:
  if(!apiKey||!allowanceId)return null;
  const governor=new SupabaseBraveSearchGovernor(client);
  return createBravePublicWebSearchProvider({apiKey,allowanceId,requestKey,...scope,reserve:r=>governor.reserve(r),complete:(r,results,usage)=>governor.complete(r,results,usage),fail:(r,code)=>governor.fail(r,code)});
+}
+/** Separate providers for the discovery ladder: Serper web, Serper Places and Brave web, each under its own governed allowance. */
+export function configuredDirectoryLadderProviders(client:SupabaseClient,requestKey:string,scope:{locality?:string;category?:string;runId?:string}={},env:Record<string,string|undefined>=process.env){
+ const apiKey=env.SERPER_API_KEY?.trim(),allowanceId=env.SERPER_SEARCH_ALLOWANCE_ID?.trim();
+ const governor=new SupabaseBraveSearchGovernor(client);
+ const governed={requestKey,...scope,reserve:(r:Parameters<SupabaseBraveSearchGovernor['reserve']>[0])=>governor.reserve(r),complete:(r:Parameters<SupabaseBraveSearchGovernor['complete']>[0],results:PublicWebSearchResult[],usage:Record<string,unknown>)=>governor.complete(r,results,usage),fail:(r:Parameters<SupabaseBraveSearchGovernor['fail']>[0],code:string)=>governor.fail(r,code)};
+ return {
+  web:apiKey&&allowanceId?createGovernedSerperSearch({apiKey,allowanceId,...governed}):null,
+  places:apiKey&&allowanceId?createGovernedSerperPlacesSearch({apiKey,allowanceId,...governed}):null,
+  alternative:configuredBraveDirectorySearch(client,requestKey,scope,env),
+ };
 }
