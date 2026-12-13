@@ -26,8 +26,8 @@ export const CHARTMETRIC_BROKER_CONTRACTS = Object.freeze({
 
 export const CHARTMETRIC_PROVIDER_ID = "chartmetric" as const;
 export const CHARTMETRIC_CREDIT_COST_MICRO_USD = 10_000; // Reconciled 2026-11-27: $5.00 / 500 credits = $0.01/credit (1 credit per request)
-export const CHARTMETRIC_DISCOVERY_MAX_LIMIT = 25;
-export const CHARTMETRIC_DISCOVERY_MAX_OFFSET = 100;
+export const CHARTMETRIC_DISCOVERY_MAX_LIMIT = 200;
+export const CHARTMETRIC_DISCOVERY_MAX_OFFSET = 10_000;
 
 export const CHARTMETRIC_CONSUMERS = [
   "artist_career_platform",
@@ -49,6 +49,21 @@ export const CHARTMETRIC_ISOLATION_MODES = [
   "PRIVATE_TENANT_ONLY",
 ] as const;
 export type ChartmetricIsolationMode = (typeof CHARTMETRIC_ISOLATION_MODES)[number];
+
+/** Chartmetric `career_stage` values accepted by the artist list filter. */
+export const CHARTMETRIC_CAREER_STAGES = ["undiscovered", "developing", "mid-level", "mainstream", "superstar", "legendary"] as const;
+export const CHARTMETRIC_DISCOVERY_SORTS = ["sp_monthly_listeners", "sp_followers", "cm_artist_rank"] as const;
+
+/**
+ * Spending programmes. Each has its own allowance, so neither can draw on the other's credits:
+ * Music Discovery is shared bulk research; Artist OS is private individual-artist analytics.
+ */
+export const CHARTMETRIC_PROGRAMMES = ["MUSIC_DISCOVERY", "ARTIST_OS"] as const;
+export type ChartmetricProgramme = (typeof CHARTMETRIC_PROGRAMMES)[number];
+
+export function chartmetricProgrammeFor(product: ChartmetricConsumerProduct): ChartmetricProgramme {
+  return product === "artist_career_platform" ? "ARTIST_OS" : "MUSIC_DISCOVERY";
+}
 
 export const CHARTMETRIC_OPERATIONS = [
   "ARTIST_PROFILE",
@@ -162,6 +177,9 @@ export interface ChartmetricBrokerRequest {
     externalId?: string;
     field?: string;
     tagId?: string;
+    subTagId?: string;
+    careerStage?: string;
+    firstReleaseDaysAgo?: number;
     countryCode?: string;
     spMonthlyListenersRange?: readonly [number, number];
     limit?: number;
@@ -460,6 +478,10 @@ export function validateChartmetricBrokerRequest(input: unknown): {
   const operation = requireEnum(v.operation, CHARTMETRIC_OPERATIONS, "CHARTMETRIC_OPERATION_INVALID");
   const rawParams = v.params == null ? {} : requireObject(v.params, "CHARTMETRIC_PARAMS_INVALID");
 
+  if (operation === "DISCOVERY_ARTIST_FILTER" && chartmetricProgrammeFor(originatingProduct) === "ARTIST_OS") {
+    fail("CHARTMETRIC_DISCOVERY_PROGRAMME_FORBIDDEN", "Artist OS analytics may not run Music Discovery queries.", 403);
+  }
+
   const rawCache = v.cachePolicy == null ? {} : requireObject(v.cachePolicy, "CHARTMETRIC_CACHE_POLICY_INVALID");
   const maxAgeHoursRaw = rawCache.maxAgeHours == null ? 168 : Number(rawCache.maxAgeHours);
   if (!Number.isFinite(maxAgeHoursRaw) || maxAgeHoursRaw < 1 || maxAgeHoursRaw > 24 * 90) {
@@ -607,6 +629,32 @@ function resolveOperationEndpoint(
       if (!TAG_ID_RE.test(tagId)) fail("CHARTMETRIC_TAG_ID_INVALID", "tagId must be 1-8 digits.");
       queryParams.tagId = tagId;
       normalizedParams.tagId = tagId;
+    }
+    if (rawParams.subTagId != null) {
+      const subTagId = requireText(String(rawParams.subTagId), "CHARTMETRIC_SUB_TAG_ID_INVALID", 8);
+      if (!TAG_ID_RE.test(subTagId)) fail("CHARTMETRIC_SUB_TAG_ID_INVALID", "subTagId must be 1-8 digits.");
+      queryParams.subTagId = subTagId;
+      normalizedParams.subTagId = subTagId;
+    }
+    if (rawParams.careerStage != null) {
+      const careerStage = requireEnum(rawParams.careerStage, CHARTMETRIC_CAREER_STAGES, "CHARTMETRIC_CAREER_STAGE_INVALID");
+      queryParams.career_stage = careerStage;
+      normalizedParams.careerStage = careerStage;
+    }
+    if (rawParams.firstReleaseDaysAgo != null) {
+      const days = Number(rawParams.firstReleaseDaysAgo);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) {
+        fail("CHARTMETRIC_FIRST_RELEASE_WINDOW_INVALID", "firstReleaseDaysAgo must be between 1 and 3650.");
+      }
+      queryParams.firstReleaseDaysAgo = String(days);
+      normalizedParams.firstReleaseDaysAgo = days;
+    }
+    if (rawParams.sortColumn != null) {
+      const sortColumn = requireEnum(rawParams.sortColumn, CHARTMETRIC_DISCOVERY_SORTS, "CHARTMETRIC_DISCOVERY_SORT_INVALID");
+      queryParams.sortColumn = sortColumn;
+      queryParams.sortOrderDesc = rawParams.sortOrderDesc === true ? "true" : "false";
+      normalizedParams.sortColumn = sortColumn;
+      normalizedParams.sortOrderDesc = rawParams.sortOrderDesc === true;
     }
     if (rawParams.countryCode != null) {
       const countryCode = requireText(rawParams.countryCode, "CHARTMETRIC_COUNTRY_CODE_INVALID", 2).toUpperCase();

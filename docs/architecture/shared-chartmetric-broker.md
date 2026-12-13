@@ -191,3 +191,30 @@ prefix. Reconciled 2026-12-04 against `cdcfmnlmshnustrqficy`:
 The release candidate's incoming-leads queue read tolerates the absent #123 hold columns, so the
 Production lead list keeps working until those migrations are separately released; #123 write actions
 stay unavailable until then.
+
+## 10. Music Discovery Programme and Pilot V2
+
+**Two programmes, one broker.** `MUSIC_DISCOVERY` is shared bulk research; `ARTIST_OS` is private
+individual-artist analytics. The programme is derived from the originating product, never supplied by
+the caller. Each has its own allowance row, so neither can spend the other's credits, and Artist OS
+cannot run discovery queries. Cache and tenant scopes are unchanged.
+
+**Query manifest** (`src/nexus/chartmetric/discovery-pilot.ts`). Recovered from the 25 November 2026
+experiments: `GET /api/artist/list/filter` with `code2=GB`, `subTagId=501169` (indie rock),
+`career_stage` developing or undiscovered, or `firstReleaseDaysAgo=365`, `limit=200`, sorted by
+`sp_monthly_listeners`. Pilot V2 buys the pages not yet retained, then applies the same shape to
+punk, post-punk, alternative rock, pop punk, indie pop, emo, shoegaze, grunge and alternative.
+It stops at 35 pages; the Music Discovery allowance caps spend at 40 credits.
+
+**Running it once.** Apply migration `20261213180000`, deploy, then:
+
+1. The owner adds the replacement `CHARTMETRIC_REFRESH_TOKEN` to AIRE Production.
+2. The release custodian sets `AIRE_CHARTMETRIC_LIVE_ENABLED=true` and
+   `AIRE_CHARTMETRIC_DISCOVERY_PILOT_ENABLED=true`, and enables one `MUSIC_DISCOVERY` allowance with
+   `max_credits = 40`.
+3. Use "Run" on the `/api/cron/chartmetric-discovery` cron job. The receipt lists each query page,
+   its status, credits and row count.
+4. Set both switches back to `false` and disable the allowance.
+
+The cron entry's yearly schedule exists only to provide the "Run" action. With the pilot switch off it
+does nothing. No recurring collection is authorised.
