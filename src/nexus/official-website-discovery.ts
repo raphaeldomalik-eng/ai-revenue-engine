@@ -100,6 +100,22 @@ function postcodeOf(address: string | null, country: "GB" | "ZA") {
   const raw = rawPostcodeOf(address, country);
   return raw ? normalise(raw).replace(/\s+/g, "") : null;
 }
+/** GB postcode sector: outward code and the inward digit ("EN62" for EN6 2HN). */
+function postcodeSector(postcode: string) {
+  const compact = postcode.replace(/\s+/g, "").toUpperCase();
+  return compact.length >= 5 ? compact.slice(0, -2) : compact;
+}
+/** Every distinctive word of the venue name (at least one of four letters or more) appears in the site's registrable domain. */
+function venueNamedDomain(venueName: string, finalUrl: string) {
+  let host: string;
+  try { host = new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, ""); } catch { return false; }
+  const registrable = registrableDomain(host);
+  if (SITE_BUILDER_HOST.test(registrable)) return false;
+  const label = registrable.split(".")[0]!.replace(/[^a-z0-9]/g, "");
+  // Every word counts here, type words included: clockbarn.co.uk does not spell "Clock Barn Hall".
+  const words = normalise(venueName).split(/\s+/).filter((w) => w && !/^(?:the|and|of|ltd|limited)$/.test(w));
+  return words.length > 0 && distinctiveNameTokens(venueName).some((t) => t.length >= 4) && words.every((w) => label.includes(w.replace(/[^a-z0-9]/g, "")));
+}
 function streetLineOf(address: string | null) {
   const first = address?.split(",")[0]?.trim();
   return first && /\d/.test(first) && /[a-z]{3,}/i.test(first) ? normalise(first) : null;
@@ -205,11 +221,24 @@ export function assessWebsiteIdentity(input: { venueName: string; country: "GB" 
   const heldPostcode=postcodeOf(input.heldAddress,input.country);
   const acceptedScope=input.context.existingFacts?.find(f=>f.fieldName==='acceptedWebsiteScope'&&f.evidenceRef)?.value;
   const acceptedOperator=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true)&&input.context.existingFacts?.some(f=>f.fieldName==='acceptedWebsiteAssociation'&&Boolean((f.value as Record<string,unknown>)?.operatorName));
-  const sitePostcodes=input.identityFacts.filter(f=>f.fieldName==='address'&&typeof f.value==='string'&&(typeof acceptedScope!=='string'||!f.sourceUrl||withinAcceptedSite(f.sourceUrl,acceptedScope))).map(f=>postcodeOf(f.value as string,input.country)).filter(Boolean);
-  if(!acceptedOperator&&heldPostcode&&sitePostcodes.length&&!sitePostcodes.includes(heldPostcode))return {verified:false,state:'REJECTED' as const,reason:'ADDRESS_POSTCODE_CONFLICT',path:null,signals:[] as string[],nameSignal:true};
+  const sitePostcodes=input.identityFacts.filter(f=>f.fieldName==='address'&&typeof f.value==='string'&&(typeof acceptedScope!=='string'||!f.sourceUrl||withinAcceptedSite(f.sourceUrl,acceptedScope))).map(f=>postcodeOf(f.value as string,input.country)).filter(Boolean) as string[];
+  // A domain that spells every distinctive word of the venue name (wyllyottstheatre.co.uk) is the venue's own.
+  // On such a site an address in the same postcode sector as the held one (EN6 2HZ / EN6 2HN) is the same
+  // place recorded slightly differently, not another venue.
+  // The address must be on this site and must itself name the venue ("Wyllyotts Theatre, Wyllyotts Place, … EN6 2HZ"):
+  // a postcode on a sibling property page or another origin never qualifies.
+  const fullNameDomain=venueNamedDomain(input.venueName,input.finalUrl);
+  const finalDomain=(()=>{try{return registrableDomain(new URL(input.finalUrl).hostname.toLowerCase().replace(/^www\./,''));}catch{return null;}})();
+  const onSite=(u?:string)=>{if(!u)return true;try{return registrableDomain(new URL(u).hostname.toLowerCase().replace(/^www\./,''))===finalDomain;}catch{return false;}};
+  const sameSector=input.country==='GB'&&Boolean(heldPostcode)&&input.identityFacts.some(f=>f.fieldName==='address'&&typeof f.value==='string'&&onSite(f.sourceUrl)
+    &&normalise(f.value).includes(normalise(input.venueName).replace(/^the\s+/,''))&&postcodeOf(f.value,'GB')!==null&&postcodeSector(postcodeOf(f.value,'GB')!)===postcodeSector(heldPostcode!));
+  if(!acceptedOperator&&heldPostcode&&sitePostcodes.length&&!sitePostcodes.includes(heldPostcode)&&!(fullNameDomain&&sameSector))return {verified:false,state:'REJECTED' as const,reason:'ADDRESS_POSTCODE_CONFLICT',path:null,signals:[] as string[],nameSignal:true};
   let verification = verifyFirstPartyIdentity(input.venueName, input.context, input.identityFacts,input.contactObservations);
   if (!verification.verified && namedLocalityOnSite(input.venueName, input.context.locality ?? null, input.heldAddress, input.identityFacts)) {
     verification = { verified: true, path: "DIRECT", signals: ["direct venue name", "locality named in first-party title or heading"], nameSignal: true, locationSignal: true };
+  }
+  if (!verification.verified && fullNameDomain && sameSector && input.country === "GB") {
+    verification = { verified: true, path: "DIRECT", signals: ["venue name spelled in site domain", "first-party address in the held postcode sector"], nameSignal: true, locationSignal: true };
   }
   if (!verification.verified) {
     return verification.nameSignal

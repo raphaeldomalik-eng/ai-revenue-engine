@@ -119,8 +119,24 @@ test("with no stated venue type the description names the venue by its stated ro
     <p>Available for weddings, private parties and corporate events.</p>`);
   const p = profileOf([hire], "Corn Example", "Bedford");
   assert.ok(p.description);
-  assert.match(p.description!.text, /^Corn Example in Bedford lists a hire space: Harpur Suite \(up to 200\)\./);
+  assert.match(p.description!.text, /^Corn Example in Bedford has a hire space, Harpur Suite \(up to 200 guests\)\./);
   assert.doesNotMatch(p.description!.text, / is an? /);
+});
+
+test("page headings are not rooms and the description reads as plain stated facts", () => {
+  const faqs = doc("https://armsexample.co.uk/weddings/wedding-faqs", `<h1>Wedding FAQs</h1><p>We can accommodate a maximum of 100 guests for a wedding breakfast.</p>`);
+  const bespoke = doc("https://armsexample.co.uk/weddings/bespoke-weddings", `<h1>Bespoke Weddings at Arms Example</h1><p>Corporate events and weddings by the sea.</p>`);
+  const dining = doc("https://armsexample.co.uk/restaurant/private-dining", `<h1>Devon Private Dining</h1><p>Ideal for private parties and business events.</p>
+    <h2>The Conservatory</h2><p>Our ocean-facing conservatory. Seating up to 32 people, this is our largest private space.</p>
+    <h2>The Wheel House</h2><p>Seating up to 8 people, the Wheel House is an intimate room.</p>`);
+  const p = profileOf([faqs, bespoke, dining], "ARMS EXAMPLE AND SPA", "Torquay");
+  const names = p.spaces.map((s) => s.name);
+  for (const bad of ["Wedding FAQs", "Bespoke Weddings at Arms Example", "Devon Private Dining"]) assert.equal(names.includes(bad), false, bad);
+  assert.ok(names.includes("The Conservatory") && names.includes("The Wheel House"));
+  const text = p.description!.text;
+  assert.match(text, /^Arms Example and Spa in Torquay has spaces for hire including The Conservatory \(up to 32 guests\) and The Wheel House \(up to 8 guests\)\./);
+  assert.doesNotMatch(text, /ARMS EXAMPLE|lists it for/);
+  for (const sentence of text.split(/(?<=\.)\s+/)) assert.ok(sentence.split(/\s+/).length <= 32, sentence);
 });
 
 // A nine-room hire listing behind generic pages. Base budget 3 pages; the extension may read only hire/room pages.
@@ -194,4 +210,9 @@ test("the request contract accepts a bounded adaptive extension and refuses a wi
   assert.throws(() => validateSourceDiscoveryRequest(request({ ...VENUE_ADAPTIVE_EXTENSION, dimensions: ["PUBLIC_CONTACT:EMAIL"] })), /INVALID_CRAWL_ADAPTIVE_DIMENSIONS/);
   const without = validateSourceDiscoveryRequest(request(undefined)) as { crawlBudget: CrawlBudget };
   assert.equal(without.crawlBudget.adaptiveExtension, undefined);
+});
+
+test("hyphenated seat counts are seated capacities (Shaw Theatre's 446-seat auditorium)", () => {
+  const out = capacityStatements("Our 446-seat theatre is available to hire. A flexible 120-seater room.");
+  assert.deepEqual(out.map((c) => [c.count, c.layout]), [[446, "seated"], [120, "seated"]]);
 });

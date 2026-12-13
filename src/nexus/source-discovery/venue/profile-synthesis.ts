@@ -102,7 +102,8 @@ export function capacityStatements(text: string): Array<{ layout: string; count:
     if (!(count >= 2 && count <= 20000) || /^0/.test(m[1]!) || /^(?:19|20)\d{2}$/.test(m[1]!) || /[\d,.:/-]$/.test(clean.slice(at - 1, at)) && !/[\s:–-]$/.test(clean.slice(at - 1, at))) continue;
     const after = clean.slice(at + m[0]!.length, at + m[0]!.length + 40);
     const before = clean.slice(Math.max(0, at - 60), at);
-    const ahead = after.match(new RegExp(String.raw`^\+?\s*(?:(?:-|–|to)\s*\d[\d,]*\s*)?(?:${PEOPLE}\s+)?(${LAYOUT_WORD})(\s*(?:style)?\s*(?:[:–]|[•|](?=\s*(?:up to\s*)?\d)))?`, "i"));
+    // "446-seat theatre" / "a 120-seater": the hyphenated seat count is a seated capacity.
+    const ahead = after.match(new RegExp(String.raw`^\+?\s*(?:(?:-|–|to)\s*\d[\d,]*\s*|-(?=seat))?(?:${PEOPLE}\s+)?(${LAYOUT_WORD})(\s*(?:style)?\s*(?:[:–]|[•|](?=\s*(?:up to\s*)?\d)))?`, "i"));
     const behind = before.match(new RegExp(String.raw`(${LAYOUT_WORD})\s*(?:style|capacity)?\s*(?:[:–•|-]|is|of)?\s*(?:up to|max(?:imum)?|approx(?:imately)?|around|c\.)?\s*$`, "i"));
     // In a bulleted list under a layout label ("Theatre style • 830 (…) • 802 (…)") each figure keeps that label.
     const wider = clean.slice(Math.max(0, at - 160), at);
@@ -131,13 +132,45 @@ const titleCase = (s: string) => (s === s.toUpperCase() && /[A-Z]{3}/.test(s) ? 
 /** One key per room however a page spells it ("COMMUNITY MEET UP SPACE" / "Community Meetup Space", "Café" / "Cafe"). */
 const roomKey = (name: string) => name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
 const plausibleRoom = (heading: string, venueName: string) => {
-  const h = titleCase(heading.replace(/^(?:hire|book|discover|explore)\s+(?:our\s+)?/i, "").replace(/\s+(?:hire|for hire)$/i, "").replace(/[:!]+$/, "").trim());
+  const h = titleCase(heading.replace(/[\s\-–—>»›→|:!]+$/, "").replace(/^(?:hire|book|discover|explore)\s+(?:our\s+)?/i, "").replace(/\s+(?:hire|for hire)$/i, "").replace(/[:!]+$/, "").trim());
   if (venueName && (h.toLowerCase().startsWith(venueName.toLowerCase().replace(/^the /, "")) || venueName.toLowerCase().includes(h.toLowerCase()))) return null;
   if (!h || h.length > 50 || NOT_A_ROOM.test(h) || /\d{3,}|£|@|\?/.test(h) || h.split(" ").length > 6) return null;
   if (venueName && h.toLowerCase() === venueName.toLowerCase()) return null;
-  if (HEADLINE_NOT_ROOM.test(h)) return null;
+  if (HEADLINE_NOT_ROOM.test(h) || pageNotRoom(h)) return null;
+  // "Bespoke Weddings at Cary Arms" is a page about the venue, not a room; "The Cary Suite" is a room.
+  const core = venueCore(venueName);
+  if (core && h.toLowerCase().includes(core) && !ROOM_NOUN_END.test(h)) return null;
   return classifyVenueSpace(h, { listingContext: true }) === "reject" ? null : h;
 };
+/** Page and offer headings that are not rooms: FAQs, exclusive use, bedrooms, facilities lists, "Devon Private Dining", "Dining Spaces". */
+const PAGE_NOT_ROOM = /\bfaqs?\b|\bexclusive\b|\baccommodation\b|\bbedrooms?\b|\bfacilities\b|\bcar ?park\b|\bparking\b|\b(?:manor|bed|guest|hotel|double|twin|king|queen|family)\s+room\s+\d+$|\bceremon(?:y|ies)$|\bbreakfast$|\breception$|\byour (?:day|wedding)\b|\b(?:spaces|venues|packages|options|menus|offers|experiences)$/i;
+const OFFER_WORDS = /\bprivate dining\b|\b(?:weddings|events|parties|celebrations|conferences|meetings|restaurant|funerals|wakes|christenings|birthdays)\b/i;
+/** A one-word heading that is an adjective ("Artistic", "Versatile") describes, it does not name a room. */
+const ADJECTIVE_WORD = /^(?:[A-Za-z]+(?:ic|al|ive|ous|ful|ing|able|ible))$/;
+/** A heading naming an offer ("Bespoke weddings in Devon", "Devon private dining restaurant") is not a room unless it ends in a room noun ("Events Room"). */
+const pageNotRoom = (h: string) => PAGE_NOT_ROOM.test(h) || OFFER_WORDS.test(h) && !ROOM_NOUN_END.test(h) || ADJECTIVE_WORD.test(h.trim()) && !ROOM_NOUN_END.test(h);
+const ROOM_NOUN_END = /\b(?:room|suite|hall|lounge|bar|terrace|library|studio|gallery|garden|barn|marquee|pavilion|house|chamber|ballroom|conservatory|deck)s?$/i;
+/** The page's own path names a kind of room ("/hire-us/meeting-rooms-for-hire/", "/the-studio"). */
+const roomTypePath = (url: string) => { try { const last = new URL(url).pathname.split("/").filter(Boolean).pop() ?? ""; return /(?:^|-)(?:meeting-)?(?:rooms?|suites?|studios?|lounges?|boardroom)(?:-|$)/i.test(last); } catch { return false; } };
+const GENERIC_NAME_WORDS = new Set(["the", "and", "&", "at", "of", "hotel", "spa", "venue", "restaurant", "bar", "pub", "club", "inn", "house", "hall", "theatre", "ltd", "limited", "luxury", "boutique", "wedding", "weddings", "music"]);
+/** The venue's distinctive name words ("cary arms" for "CARY ARMS AND SPA"), or "" when too generic to match on. */
+function venueCore(venueName: string): string {
+  const words = displayVenueName(venueName).toLowerCase().replace(/[^a-z0-9&'’ ]+/g, " ").split(/\s+/).filter(Boolean);
+  const start = words.findIndex((w) => !GENERIC_NAME_WORDS.has(w));
+  if (start < 0) return "";
+  const core: string[] = [];
+  for (const w of words.slice(start)) { if (GENERIC_NAME_WORDS.has(w)) break; core.push(w); }
+  const phrase = core.join(" ");
+  return phrase.length >= 4 ? phrase : "";
+}
+/**
+ * The name a reader would use: inventory descriptors after " : " or " - " dropped
+ * ("ANRÁN : Luxury Boutique Wedding Venue" → "ANRÁN") and all-capitals names title-cased.
+ */
+export function displayVenueName(venueName: string): string {
+  const base = venueName.split(/\s+[:|–—-]\s+/)[0]!.replace(/`/g, "'").trim() || venueName.trim();
+  return base.split(/\s+/).length >= 2 || base.length > 6 ? titleCase(base) : base;
+}
 /**
  * Page and marketing headings that name no room: pronouns ("Hire us"), visitor/navigation sections
  * ("Your Visit", "About Marine Hall", "Contact Us - Opening Times") and headlines built on an article
@@ -213,8 +246,12 @@ function venueTypeFrom(texts: string[], venueName: string): string | null {
   const self = venueName.toLowerCase().replace(/^the /, "");
   // A name that already states its type ("Gulbenkian Arts Centre", "Sports and Social Club") needs no type sentence.
   if (TYPE_PHRASES.some((phrase) => !GENERIC_TYPES.has(phrase) && self.includes(phrase))) return null;
+  // A generic type word in the name ("The Shaw Theatre", "Hall Example") allows only a more specific type of that
+  // same thing ("village hall"); a hotel bar elsewhere on the site does not make a theatre "a restaurant and bar".
+  const nameTypes = [...GENERIC_TYPES].filter((g) => new RegExp(`\\b${g}\\b`).test(self));
   for (const phrase of TYPE_PHRASES) {
     if (self.includes(phrase)) continue;
+    if (nameTypes.length && !nameTypes.some((g) => phrase !== g && phrase.endsWith(` ${g}`))) continue;
     const generic = GENERIC_TYPES.has(phrase);
     const words = phrase.replace(/ /g, "[\\s-]+");
     const pattern = generic
@@ -424,7 +461,9 @@ export function selectVenueProfile(
     }
   }
   for (const s of evidence.spaces) {
-    if (!isDescriptive(s.sourceUrl) || NOT_A_ROOM.test(s.name) || HEADLINE_NOT_ROOM.test(s.name) || selfName.includes(s.name.toLowerCase()) || otherBranches.has(s.name.toLowerCase())) continue;
+    if (!isDescriptive(s.sourceUrl) || NOT_A_ROOM.test(s.name) || HEADLINE_NOT_ROOM.test(s.name) || pageNotRoom(s.name) || selfName.includes(s.name.toLowerCase()) || otherBranches.has(s.name.toLowerCase())) continue;
+    const core = venueCore(venueName);
+    if (core && s.name.toLowerCase().includes(core) && !ROOM_NOUN_END.test(s.name)) continue;
     if (!spaces.has(roomKey(s.name))) spaces.set(roomKey(s.name), { name: s.name, sourceUrl: s.sourceUrl });
   }
   // The extractor's figures are re-read in their page text: one the capacity reader refuses there
@@ -443,7 +482,8 @@ export function selectVenueProfile(
     if (c.space && sectionBoundPages.has(c.sourceUrl)) continue;
     const roomBound = c.space && [...spaces.values()].find((s) => s.name.toLowerCase().replace(/^the /, "") === c.space!.toLowerCase().replace(/^the /, ""));
     if (roomBound) addCap({ space: roomBound.name, layout: c.layout, count: c.count, statement: c.statement, sourceUrl: c.sourceUrl, level: "ROOM" });
-    else if (!c.space && !capacities.some((x) => x.count === c.count && x.sourceUrl === c.sourceUrl)) {
+    else if (!c.space && !roomTypePath(c.sourceUrl) && !capacities.some((x) => x.count === c.count && x.sourceUrl === c.sourceUrl)) {
+      // A figure on a page about one kind of room ("/meeting-rooms-for-hire/") describes those rooms, not the whole venue.
       addCap({ space: null, layout: c.layout, count: c.count, statement: c.statement, sourceUrl: c.sourceUrl, level: "VENUE" });
     }
   }
@@ -461,8 +501,8 @@ export function selectVenueProfile(
   // Venue-wide figures stated in descriptions ("our 600-capacity space") stay venue-level.
   for (const fact of extraction.identityFacts) {
     if (typeof fact.value !== "string" || !isDescriptive(fact.sourceUrl)) continue;
-    for (const m of fact.value.matchAll(/\b(\d{2,5})[- ]capacity\b|\b(\d{2,5})-person\b/gi)) {
-      addCap({ space: null, layout: "unspecified", count: toNum(m[1] ?? m[2]!), statement: m[0]!, sourceUrl: fact.sourceUrl, level: "VENUE" });
+    for (const m of fact.value.matchAll(/\b(\d{2,5})[- ]capacity\b|\b(\d{2,5})-person\b|\b(\d{2,5})-seat(?:er)?\b/gi)) {
+      addCap({ space: null, layout: m[3] ? "seated" : "unspecified", count: toNum(m[1] ?? m[2] ?? m[3]!), statement: m[0]!, sourceUrl: fact.sourceUrl, level: "VENUE" });
     }
   }
   const conflicts: VenueProfile["capacityConflicts"] = [];
@@ -535,27 +575,44 @@ export function selectVenueProfile(
 
   // Description composed from stated facts only.
   const identityTexts = extraction.identityFacts.filter((f) => typeof f.value === "string" && isDescriptive(f.sourceUrl) && ["siteDescription", "explicitVenueName", "siteName", "metaDescription"].includes(f.fieldName)).map((f) => f.value as string);
-  const venueType = venueTypeFrom(identityTexts, venueName);
+  // The site's own name ("Tower of Song", "Cary Arms & Spa") when every word of it is in the
+  // inventory name; otherwise the inventory name without descriptors.
+  const tokens = (s: string) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/&/g, " and ").split(/[^a-z0-9]+/).filter((w) => w && w !== "and");
+  const inventoryTokens = new Set(tokens(venueName));
+  const siteNames = extraction.identityFacts.filter((f) => ["siteName", "operatorName"].includes(f.fieldName) && typeof f.value === "string").map((f) => (f.value as string).trim())
+    .filter((v) => v.length >= 3 && v.length <= 60 && tokens(v).length >= 1 && tokens(v).every((w) => inventoryTokens.has(w)) && !/^[^a-z]*$/.test(v));
+  const counts = new Map<string, number>(); for (const v of siteNames) counts.set(v, (counts.get(v) ?? 0) + 1);
+  const siteName = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0]?.[0];
+  const name = siteName ?? displayVenueName(venueName);
+  const venueType = venueTypeFrom(identityTexts, name);
   const locality = options.locality ?? null;
-  const roomList = [...spaces.values()].slice(0, 6).map((s) => {
+  // Each sentence is a plain statement of one stated fact, short enough (at most 32 words) for
+  // Product's description gate, led by a verb that gate accepts (is, has, include).
+  const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+  const roomLabel = (s: { name: string }) => {
     const caps = capacities.filter((c) => c.space === s.name);
     const top = caps.length ? Math.max(...caps.map((c) => c.count)) : null;
-    return top ? `${s.name} (up to ${top.toLocaleString("en-GB")})` : s.name;
-  });
+    return top ? `${s.name} (up to ${top.toLocaleString("en-GB")} guests)` : s.name;
+  };
   const parts: string[] = [];
   const sources = new Set<string>();
   const where = locality ? ` in ${locality}` : "";
   // With no stated venue type, the first sentence names the venue by its stated rooms or figure instead; no type is inferred.
-  if (venueType) parts.push(`${venueName} is ${article(venueType)} ${venueType}${where}.`);
-  if (roomList.length) {
-    const lead = venueType ? (spaces.size > 1 ? "Spaces for hire include" : "Its hire space is") : `${venueName}${where} lists ${spaces.size > 1 ? "spaces for hire including" : "a hire space:"}`;
-    parts.push(`${lead} ${joinList(roomList)}.`); [...spaces.values()].forEach((s) => sources.add(s.sourceUrl));
+  if (venueType) parts.push(`${name} is ${article(venueType)} ${venueType}${where}.`);
+  const rooms = [...spaces.values()].slice(0, 6);
+  if (rooms.length) {
+    const sentence = (list: string[]) => venueType
+      ? (list.length > 1 ? `Spaces for hire include ${joinList(list)}.` : `Its hire space is ${list[0]}.`)
+      : (list.length > 1 ? `${name}${where} has spaces for hire including ${joinList(list)}.` : `${name}${where} has a hire space, ${list[0]}.`);
+    let used = rooms;
+    while (used.length > 1 && words(sentence(used.map(roomLabel))) > 32) used = used.slice(0, -1);
+    parts.push(sentence(used.map(roomLabel))); used.forEach((s) => sources.add(s.sourceUrl));
   } else if (!conflicts.length) {
     const v = capacities.filter((c) => c.level === "VENUE").sort((a, b) => b.count - a.count)[0];
-    if (v) { parts.push(`${venueType ? "The venue" : `${venueName}${where}`} states a capacity of ${v.count.toLocaleString("en-GB")}${v.layout !== "unspecified" ? ` ${v.layout}` : ""}.`); sources.add(v.sourceUrl); }
+    if (v) { parts.push(`${venueType ? "The venue" : `${name}${where}`} has a stated capacity of ${v.count.toLocaleString("en-GB")} ${v.layout === "unspecified" ? "guests" : v.layout === "theatre" ? "guests theatre-style" : `${v.layout} guests`}.`); sources.add(v.sourceUrl); }
   }
   const uses = eventUses.slice(0, 5);
-  if (uses.length && parts.length) { parts.push(`Its website lists it for ${joinList(uses.map((u) => u.use))}.`); uses.forEach((u) => sources.add(u.sourceUrl)); }
+  if (uses.length && parts.length) { parts.push(`Event uses listed on its website include ${joinList(uses.map((u) => u.use))}.`); uses.forEach((u) => sources.add(u.sourceUrl)); }
   const positives = [...new Set(filteredFacts.filter((f) => f.polarity === "POSITIVE" && f.field !== "accessibility" && f.field !== "parking").map((f) => f.value.toLowerCase()))].slice(0, 5);
   if (positives.length && parts.length) parts.push(`Facilities include ${joinList(positives)}.`);
   const description = parts.length >= 2 ? { text: parts.join(" "), sources: [...sources], method: "COMPOSED_FROM_STATED_FACTS" as const } : null;
