@@ -1,0 +1,40 @@
+{
+  "note": "Facts the official sites publish that the 2026-12-13 hand inspection omitted. Each was verified in hash-verified captured page text, not taken from engine output. ground-truth.json is unchanged (preserved benchmark v1); scorers apply these on top. Layout must also match for a capacity to count as correct.",
+  "amendments": [
+    {
+      "ordinal": 15, "space": "The Theatre", "capacities": { "stalls": 523, "circle": 465 },
+      "url": "https://weymouthpavilion.com/weddings-events/the-theatre/",
+      "quote": "The Stalls seats 523 and the Circle seats 465, giving a total capacity of 988."
+    },
+    {
+      "ordinal": 7, "space": "The Platform", "capacities": { "theatre": 500 },
+      "url": "https://www.escapetofreightisland.com/private-hire/the-platform",
+      "quote": "Capacity for up to 900 guests standing 500 theatre style"
+    },
+    {
+      "ordinal": 7, "space": "The Plant Room", "capacities": { "standing": 400, "theatre": 300 },
+      "url": "https://www.escapetofreightisland.com/private-hire/the-plant-room",
+      "quote": "Capacity: up to 400 standing and 300 theatre style"
+    },
+    {
+      "ordinal": 6, "space": "Zodiac Gallery", "capacities": { "exhibition": 15 },
+      "url": "https://www.portsmouthguildhall.org.uk/conferencing/spaces/zodiac-gallery/",
+      "quote": "Cabaret: Up to 56 people Exhibition: Up to 15 people"
+    },
+    {
+      "ordinal": 6, "space": "Freda Swain Lounge", "capacities": { "exhibition": 15 },
+      "url": "https://www.portsmouthguildhall.org.uk/conferencing/spaces/freda-swain-lounge/",
+      "quote": "Cabaret: Up to 56 people Exhibition: Up to 15 people"
+    },
+    {
+      "ordinal": 7, "contact": { "type": "email", "value": "privateevents@freightisland.com", "purpose": "venue hire" },
+      "url": "https://www.escapetofreightisland.com/faqs",
+      "quote": "if you're interested in hiring the venue please e-mail privateevents@freightisland.com"
+    },
+    {
+      "ordinal": 16, "contact": { "type": "email", "value": "cornexchange@bedford.gov.uk", "purpose": "box office, venue hire and general" },
+      "url": "https://www.bedfordcornexchange.co.uk/",
+      "quote": "BOX OFFICE 01234 718044 cornexchange@bedford.gov.uk"
+    }
+  ]
+}

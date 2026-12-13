@@ -1,0 +1,14 @@
+{
+  "note": "UK-20 enrichment quality regression floors (owner direction 2026-12-13). Per field, cohort completeness and accuracy in percent, from the independently inspected official websites. A field may not fall below its floor; raise a floor only after a measured improvement. Never lower one to pass.",
+  "measuredAt": "2026-12-13",
+  "measuredOn": "feat/uk20-website-truth-quality-2",
+  "floors": {
+    "description": { "completeness": 85, "accuracy": 100 },
+    "rooms": { "completeness": 65, "accuracy": 100 },
+    "capacities": { "completeness": 75, "accuracy": 100 },
+    "facilities": { "completeness": 81, "accuracy": 100 },
+    "contacts": { "completeness": 96, "accuracy": 95 },
+    "photos": { "completeness": 100, "accuracy": 100 }
+  },
+  "overall": { "completeness": 80, "accuracy": 99 }
+}

@@ -154,6 +154,11 @@ export class GapPlanner {
     return this.tierOf(item.url, item.label);
   }
 
+  /** The planner tier of a candidate (1 best); 1 for every candidate when no tiering is configured. */
+  tierFor(item: Candidate): number {
+    return this.tier(item);
+  }
+
   add(candidate: Omit<Candidate, "order">) {
     const key = planKey(candidate.url);
     if (this.done.has(key) || !candidate.dims.length) return;
@@ -225,9 +230,9 @@ export class GapPlanner {
   }
 
   /** Round-robin across open dimensions so one extractor's gap cannot starve another's; ties keep discovery order. */
-  next(allowPdf: boolean): Candidate | null {
+  next(allowPdf: boolean, only?: (item: Candidate, tier: number) => boolean): Candidate | null {
     const open = new Set(this.open());
-    let eligible = this.pending().filter((item) => (allowPdf || item.kind !== "PDF") && item.dims.some((dim) => open.has(dim)));
+    let eligible = this.pending().filter((item) => (allowPdf || item.kind !== "PDF") && item.dims.some((dim) => open.has(dim)) && (!only || only(item, this.tier(item))));
     if (!eligible.length) return null;
     if (this.tierOf) {
       // Higher-value pages are spent first: lower tiers wait until no higher-tier page serves an open gap.

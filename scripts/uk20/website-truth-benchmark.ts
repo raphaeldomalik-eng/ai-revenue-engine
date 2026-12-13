@@ -35,7 +35,7 @@ export type TruthVenue = {
 };
 
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
-const norm = (s: string) => s.toLowerCase().replace(/&/g, "and").replace(/[’']/g, "").replace(/\([^)]*\)/g, " ")
+const norm = (s: string) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/\bmeet ?up\b/g, "meetup").replace(/&/g, "and").replace(/[’']/g, "").replace(/\([^)]*\)/g, " ")
   .replace(/\b(?:the|room|suite)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
 const urlKey = (u: string) => { try { const x = new URL(u); return `${x.host.replace(/^www\./, "")}${decodeURIComponent(x.pathname).replace(/\/+$/, "").toLowerCase()}`; } catch { return u; } };
 const digits = (s: string) => s.replace(/\D/g, "").replace(/^44/, "0");
@@ -44,7 +44,18 @@ const ratio = (hit: number, of: number) => (of ? hit / of : null);
 function numbersOf(v: number | string): number[] {
   return typeof v === "number" ? [v] : (String(v).match(/\d[\d,]*/g) ?? []).map((n) => Number(n.replace(/,/g, ""))).filter((n) => n >= 2);
 }
-const sameSpace = (a: string, b: string) => { const x = norm(a), y = norm(b); return !!x && !!y && (x === y || x.includes(y) || y.includes(x)); };
+// Names match when equal, or when the longer only adds generic qualifiers ("Main Theatre" ~ "Theatre",
+// "Rowood Suite Room" ~ "Rowood Suite"). "Youth Theatre" is not "Theatre": "youth" is not a qualifier.
+const QUALIFIERS = new Set(["main", "the", "room", "suite", "space", "area", "hall", "venue", "full", "whole", "exclusive", "hire", "private", "bar"]);
+const sameSpace = (a: string, b: string) => {
+  const x = norm(a), y = norm(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  if (!long.includes(short)) return false;
+  const shortWords = new Set(short.split(" "));
+  return long.split(" ").filter((w) => !shortWords.has(w)).every((w) => QUALIFIERS.has(w));
+};
 
 const HIRE_PURPOSE = /hire|event|wedding|conferenc|occasion|function|venue booking|private|vip|room/i;
 const FAMILY: Array<[string, RegExp, string[]]> = [
@@ -127,8 +138,140 @@ export function scoreVenue(truth: TruthVenue, documents: FetchedDocument[], venu
     description: { text: description, promotional, score: descriptionScore },
     photos: { images, ...profile.photos, score: photoScore },
     missingReasons: profile.missing,
+    fields: scoreFields(truth, profile, mode),
     completeness: mean(completeness), accuracy: mean(accuracy),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-field scoring (v2). Completeness = published items found correctly / published items.
+// Accuracy = correct assertions / (correct + incorrect). "Missing" (published, not found) and
+// "incorrect" (asserted, contradicted or unsupported by the site) are counted apart; assertions
+// consistent with the site but outside the ground truth's scope are "unverified" and excluded.
+// ---------------------------------------------------------------------------------------------
+export type FieldName = "description" | "rooms" | "capacities" | "facilities" | "contacts" | "photos";
+export type FieldScore = {
+  available: number; found: number; missing: number; correct: number; incorrect: number; unverified: number;
+  completeness: number | null; accuracy: number | null; incorrectItems: string[]; missingItems: string[];
+};
+const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : null);
+function field(available: number, found: number, correct: number, incorrectItems: string[], unverified: number, missingItems: string[]): FieldScore {
+  return { available, found, missing: Math.max(0, available - found), correct, incorrect: incorrectItems.length, unverified,
+    completeness: pct(found, available), accuracy: pct(correct, correct + incorrectItems.length), incorrectItems, missingItems };
+}
+
+/** Engine layouts each published layout word is compatible with ("guests", "venue" accept any). */
+const LAYOUT_FAMILY: Array<[RegExp, string[]]> = [
+  [/^(?:guests?|venue|capacity|people|meeting|meetings|total)$/, ["*"]],
+  [/reception|standing/, ["standing"]], [/stalls|circle|seated at tables|seated|seats|workspace/, ["seated", "dinner"]],
+  [/dinner dance|dinner|dining|banquet/, ["dinner", "seated"]], [/theatre|theater/, ["theatre", "seated"]],
+  [/cabaret/, ["cabaret"]], [/boardroom/, ["boardroom"]], [/classroom/, ["classroom"]], [/u-?shape/, ["u-shape"]], [/buffet/, ["buffet", "standing"]],
+];
+function layoutCompatible(truthLayout: string, engineLayout: string) {
+  if (engineLayout === "unspecified") return true;
+  const family = LAYOUT_FAMILY.find(([re]) => re.test(truthLayout.toLowerCase()))?.[1] ?? ["*"];
+  return family.includes("*") || family.includes(engineLayout);
+}
+
+function purposeRoles(purpose: string): Set<string> {
+  const p = purpose.toLowerCase();
+  const roles = new Set<string>();
+  if (/hire|event|wedding|conferenc|occasion|function|venue booking|private|vip|group bookings|catering/.test(p)) roles.add("EVENTS_HIRE");
+  if (/box office|ticket/.test(p)) roles.add("BOX_OFFICE");
+  if (/table|reservation/.test(p)) roles.add("TABLE_BOOKINGS");
+  if (/membership|technical|accommodation|bunkhouse|head office|finance|band/.test(p)) roles.add("OTHER_PURPOSE");
+  if (/general|unstated|location|information|enquir|bookings?\b/.test(p) || !roles.size) roles.add("GENERAL");
+  return roles;
+}
+
+const PROMOTIONAL = /!|sure to impress|no\.?\s?1|ultimate|best\b|unforgettable|you['’]?ll|we['’]?re|our\b/i;
+
+export function scoreFields(truth: TruthVenue, profile: VenueProfile, mode: "baseline" | "improved"): Record<FieldName, FieldScore> {
+  // Rooms. A duplicate of a room already listed is an output error.
+  const truthRooms = truth.spaces.map((s) => s.name);
+  const seen: string[] = [];
+  let roomCorrect = 0; const roomWrong: string[] = [];
+  for (const s of profile.spaces) {
+    if (seen.some((x) => sameSpace(x, s.name) && norm(x) === norm(s.name))) { roomWrong.push(`${s.name} (duplicate)`); continue; }
+    seen.push(s.name);
+    if (truthRooms.some((t) => sameSpace(s.name, t))) roomCorrect += 1; else roomWrong.push(s.name);
+  }
+  const roomsFound = truthRooms.filter((t) => profile.spaces.some((s) => sameSpace(s.name, t)));
+  const rooms = field(truthRooms.length, roomsFound.length, roomCorrect, roomWrong, 0, truthRooms.filter((t) => !roomsFound.includes(t)));
+
+  // Capacities: (room, figure, layout). A figure inside a published range is correct but only endpoints count as available.
+  type T = { space: string; n: number; layout: string; lo: number; hi: number };
+  const truthCaps: T[] = truth.spaces.flatMap((s) => Object.entries(s.capacities).flatMap(([layout, v]) => {
+    const ns = numbersOf(v); const lo = Math.min(...ns), hi = Math.max(...ns);
+    return ns.map((n) => ({ space: s.name, n, layout, lo, hi }));
+  }));
+  const capFound = truthCaps.filter((t) => profile.capacities.some((c) => c.count === t.n && c.space && sameSpace(c.space, t.space) && layoutCompatible(t.layout, c.layout)));
+  let capCorrect = 0; const capWrong: string[] = [];
+  for (const c of profile.capacities) {
+    const label = `${c.space ?? "(venue)"}:${c.layout}:${c.count}`;
+    const ok = truthCaps.some((t) => (c.count === t.n || (t.lo < t.hi && c.count >= t.lo && c.count <= t.hi))
+      && (c.space ? sameSpace(c.space, t.space) : truth.spaces.length <= 1 || t.layout === "venue") && layoutCompatible(t.layout, c.layout));
+    if (ok) capCorrect += 1; else capWrong.push(label);
+  }
+  const capacities = field(truthCaps.length, capFound.length, capCorrect, capWrong, 0, truthCaps.filter((t) => !capFound.includes(t)).map((t) => `${t.space}:${t.layout}:${t.n}`));
+
+  // Facilities: published families found; each asserted fact is correct (its family is published),
+  // incorrect (contradicts a published negative/limited statement, or is a truncated fragment), or unverified.
+  const truthText = [...truth.facilities, ...truth.accessibility, ...truth.parking];
+  const truthFamilies = FAMILY.filter(([, re]) => truthText.some((t) => re.test(t))).map(([f]) => f);
+  const familyOf = (fieldName: string) => FAMILY.find(([, , fields]) => fields.includes(fieldName))?.[0] ?? null;
+  const parkingNegative = truth.parking.some((p) => NEGATIVE_PARKING.test(p));
+  let factCorrect = 0, factUnverified = 0; const factWrong: string[] = [];
+  for (const f of profile.facts) {
+    const label = `${f.field}: ${f.value}`;
+    const negative = f.polarity !== "POSITIVE" || NEGATIVE_PARKING.test(f.value);
+    const truncatedFragment = /\w$/.test(f.value) && !/[.!?)]$/.test(f.value) && f.value.length >= 80;
+    if (truncatedFragment) { factWrong.push(`${label} (truncated fragment)`); continue; }
+    if (f.field === "parking" && truth.parking.length && parkingNegative && !negative) { factWrong.push(`${label} (site restricts parking)`); continue; }
+    const fam = familyOf(f.field);
+    if (fam && truthFamilies.includes(fam)) factCorrect += 1; else factUnverified += 1;
+  }
+  const familiesFound = truthFamilies.filter((fam) => FAMILY.find(([k]) => k === fam)![2].some((x) => profile.facts.some((f) => f.field === x)));
+  const facilities = field(truthFamilies.length, familiesFound.length, factCorrect, factWrong, factUnverified, truthFamilies.filter((f) => !familiesFound.includes(f)));
+
+  // Contacts: published email/phone found, with a role the site supports. A contact the site does not
+  // publish as a hire contact but the engine routes to hire is incorrect; other roles outside the truth are unverified.
+  const truthDirect = truth.contacts.filter((c) => c.type === "email" || c.type === "phone");
+  const same = (t: TruthContact, value: string) => (t.type === "email" ? t.value.toLowerCase() === value.toLowerCase() : digits(t.value) === digits(value));
+  let contactCorrect = 0, contactUnverified = 0; const contactWrong: string[] = []; const contactFound: TruthContact[] = [];
+  for (const c of profile.contacts) {
+    const t = truthDirect.find((x) => same(x, c.value));
+    if (t) {
+      if (!contactFound.includes(t)) contactFound.push(t);
+      // A withheld (UNCLASSIFIED) role asserts no purpose: found, but outside accuracy.
+      if (c.role === "UNCLASSIFIED") contactUnverified += 1;
+      else if (purposeRoles(t.purpose).has(c.role)) contactCorrect += 1; else contactWrong.push(`${c.value}=${c.role} (site: ${t.purpose})`);
+    } else if (c.role === "EVENTS_HIRE") contactWrong.push(`${c.value}=EVENTS_HIRE (not published as a hire contact)`);
+    else contactUnverified += 1;
+  }
+  const contacts = field(truthDirect.length, contactFound.length, contactCorrect, contactWrong, contactUnverified, truthDirect.filter((t) => !contactFound.includes(t)).map((t) => `${t.value} (${t.purpose})`));
+
+  // Description: one available item. Claims: the text itself (factual, not promotional), each room it names, each figure it gives.
+  const text = profile.description?.text ?? null;
+  let descCorrect = 0; const descWrong: string[] = [];
+  if (text) {
+    if (PROMOTIONAL.test(text)) descWrong.push("promotional wording"); else descCorrect += 1;
+    if (mode === "improved") for (const s of profile.spaces) if (text.includes(s.name)) { if (truthRooms.some((t) => sameSpace(s.name, t))) descCorrect += 1; else descWrong.push(`names "${s.name}"`); }
+    for (const m of text.matchAll(/up to ([\d,]+)/g)) {
+      const n = Number(m[1]!.replace(/,/g, ""));
+      if (truthCaps.some((t) => t.n === n || (n >= t.lo && n <= t.hi))) descCorrect += 1; else descWrong.push(`figure ${n}`);
+    }
+  }
+  const description = field(1, text && !PROMOTIONAL.test(text) ? 1 : 0, descCorrect, descWrong, 0, text ? [] : ["description"]);
+
+  // Photos: completeness = venue images found where the site has them. Accuracy covers the reuse-rights claim only:
+  // an image marked reusable without rights evidence is incorrect. Image-level relevance is not labelled in the ground truth.
+  const p = profile.photos;
+  const photosAvailable = truth.photos.venueImages ? 1 : 0;
+  const unevidencedReusable = p.rightsCleared > p.rightsStated ? ["image marked reusable without rights evidence"] : [];
+  const photos = field(photosAvailable, photosAvailable && p.relevant > 0 ? 1 : 0, p.discovered ? 1 - unevidencedReusable.length : 0, unevidencedReusable, 0, photosAvailable && !p.relevant ? ["venue photographs"] : []);
+
+  return { description, rooms, capacities, facilities, contacts, photos };
 }
 
 function verified(docs: FetchedDocument[], label: string) {
@@ -143,12 +286,29 @@ if (import.meta.url === `file:///${process.argv[1]!.replace(/\\/g, "/")}` || pro
   const [truthPath, receiptDir, outPath] = argv.filter((a) => !a.startsWith("--"));
   if (!truthPath || !receiptDir || !outPath) throw new Error("usage: <ground-truth.json> <receipt-dir> <out.json> [--targeted=dir] [--captured=dir]");
   const truth = JSON.parse(readFileSync(truthPath, "utf8")) as { venues: TruthVenue[] };
+  // Verified additions (source URL + quote) are applied on top; ground-truth.json itself stays the preserved benchmark.
+  const amendmentsPath = opt("amendments");
+  const amendments = amendmentsPath ? (JSON.parse(readFileSync(amendmentsPath, "utf8")).amendments as Array<{ ordinal: number; space?: string; capacities?: Record<string, number>; contact?: TruthContact }>) : [];
+  for (const a of amendments) {
+    const venue = truth.venues.find((v) => v.ordinal === a.ordinal);
+    if (a.contact) {
+      if (!venue) continue;
+      const existing = venue.contacts.find((c) => c.value.toLowerCase() === a.contact!.value.toLowerCase());
+      if (existing) existing.purpose = a.contact.purpose; else venue.contacts.push(a.contact);
+      continue;
+    }
+    const spaceName = a.space, figures = a.capacities;
+    if (!spaceName || !figures) continue;
+    const space = venue?.spaces.find((s) => sameSpace(s.name, spaceName));
+    if (space) Object.assign(space.capacities, figures); else venue?.spaces.push({ name: spaceName, capacities: { ...figures } });
+  }
   const mode = (opt("mode") ?? "improved") as "baseline" | "improved";
   const projection = opt("projection") ? JSON.parse(readFileSync(opt("projection")!, "utf8")) as Array<{ ordinal: number; description: string | null }> : [];
   const rows = truth.venues.map((venue) => {
     const nn = String(venue.ordinal).padStart(2, "0");
     const receipt = JSON.parse(readFileSync(join(receiptDir, `${nn}.json`), "utf8"));
-    const captured = opt("captured") ? join(opt("captured")!, `${nn}-captured.json`) : null;
+    // --captured=newer,older: the first folder holding this venue's write-once capture wins.
+    const captured = (opt("captured")?.split(",") ?? []).map((dir) => join(dir, `${nn}-captured.json`)).find((p) => existsSync(p)) ?? null;
     let docs: FetchedDocument[];
     if (captured && existsSync(captured)) docs = verified(JSON.parse(readFileSync(captured, "utf8")).documents, nn);
     else {
@@ -159,8 +319,25 @@ if (import.meta.url === `file:///${process.argv[1]!.replace(/\\/g, "/")}` || pro
     const recorded = projection.find((p) => p.ordinal === venue.ordinal)?.description ?? null;
     return scoreVenue(venue, docs, receipt.venueName, mode, { locality: receipt.locality ?? null, recordedDescription: recorded });
   });
+  // Legacy composite (v1): kept for continuity with the first comparison; it counted an unscorable accuracy as 0.
   const avg = (k: "completeness" | "accuracy") => Math.round(rows.reduce((a, r) => a + (r[k] ?? 0), 0) / rows.length);
-  writeFileSync(outPath, JSON.stringify({ generatedBy: "website-truth-benchmark", mode, networkCalls: 0, completeness: avg("completeness"), accuracy: avg("accuracy"), rows }, null, 2) + "\n");
-  console.log(rows.map((r) => `${String(r.ordinal).padStart(2)} ${r.venue.padEnd(36)} pages=${r.pagesRead} hire=${r.discovery.hirePagesRead}/${r.discovery.hirePages} spaces=${r.spaces.recalled}/${r.spaces.truth.length} caps=${r.capacities.recalled}/${r.capacities.truth} C=${r.completeness} A=${r.accuracy}`).join("\n"));
-  console.log(`MEAN completeness=${avg("completeness")} accuracy=${avg("accuracy")}`);
+  // v2: per field, cohort totals (every published item weighs the same) and the mean of venue scores.
+  const names: FieldName[] = ["description", "rooms", "capacities", "facilities", "contacts", "photos"];
+  const cohort = Object.fromEntries(names.map((n) => {
+    const fs = rows.map((r) => r.fields[n]);
+    const sum = (k: "available" | "found" | "correct" | "incorrect" | "unverified" | "missing") => fs.reduce((a, f) => a + f[k], 0);
+    return [n, { available: sum("available"), found: sum("found"), missing: sum("missing"), correct: sum("correct"), incorrect: sum("incorrect"), unverified: sum("unverified"),
+      completeness: pct(sum("found"), sum("available")), accuracy: pct(sum("correct"), sum("correct") + sum("incorrect")) }];
+  })) as Record<FieldName, { completeness: number | null; accuracy: number | null; available: number; found: number; missing: number; correct: number; incorrect: number; unverified: number }>;
+  const overall = {
+    completeness: pct(names.reduce((a, n) => a + cohort[n].found, 0), names.reduce((a, n) => a + cohort[n].available, 0)),
+    accuracy: pct(names.reduce((a, n) => a + cohort[n].correct, 0), names.reduce((a, n) => a + cohort[n].correct + cohort[n].incorrect, 0)),
+  };
+  writeFileSync(outPath, JSON.stringify({ generatedBy: "website-truth-benchmark", scoring: "v2-per-field", mode, networkCalls: 0, amendments: amendments.length,
+    overall, cohort, legacy: { completeness: avg("completeness"), accuracy: avg("accuracy") }, completeness: avg("completeness"), accuracy: avg("accuracy"), rows }, null, 2) + "\n");
+  const cell = (f: FieldScore) => `${String(f.completeness ?? "-").padStart(3)}/${String(f.accuracy ?? "-").padStart(3)}`;
+  console.log(`   ${"venue".padEnd(30)} ${names.map((n) => n.slice(0, 7).padStart(8)).join("")}   (completeness/accuracy)`);
+  console.log(rows.map((r) => `${String(r.ordinal).padStart(2)} ${r.venue.slice(0, 30).padEnd(30)} ${names.map((n) => cell(r.fields[n]).padStart(8)).join("")}  pages=${r.pagesRead} hire=${r.discovery.hirePagesRead}/${r.discovery.hirePages}`).join("\n"));
+  console.log(`COHORT ${names.map((n) => `${n}=${cohort[n].completeness}/${cohort[n].accuracy} (missing ${cohort[n].missing}, incorrect ${cohort[n].incorrect})`).join("  ")}`);
+  console.log(`OVERALL completeness=${overall.completeness} accuracy=${overall.accuracy}   legacy v1 completeness=${avg("completeness")} accuracy=${avg("accuracy")}`);
 }

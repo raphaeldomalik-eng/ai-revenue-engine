@@ -16,7 +16,7 @@ export const VENUE_DIMENSIONS = {
 
 const SKIP_PATH = /\b(?:whats?-?on|whatson|tickets?|box-?office|news|blog|shop|store|cart|privacy|cookies?|careers?|jobs|search|login|account|directions-from|catalogue|catalog)\b/i;
 const CONTACT = /\b(?:contact|faq(?:s)?|enquir\w*|inquir\w*|bookings?|hire|private[- ](?:hire|events?|experiences?|functions?)|get[- ]in[- ]touch|find[- ]us)\b/i;
-const SPACES = /\b(?:spaces?|rooms?|venues|halls?|suites?|studios?|auditor(?:ium|ia)|ballrooms?|floor[- ]?plans?|our[- ]venue|function[- ]spaces?)\b/i;
+const SPACES = /\b(?:spaces?|rooms?|venues|halls?|suites?|studios?|auditor(?:ium|ia)|ballrooms?|lounges?|terraces?|pavilions?|floor[- ]?plans?|our[- ]venue|function[- ]spaces?)\b/i;
 const HIRE = /\b(?:special[- ]events?|corporate[- ]events?|events?[- ](?:hire|enquir\w*|spaces?|venues|team|packages?|and[- ]functions?)|(?:group|large)[- ](?:group[- ])?bookings?|venue[- ]hire|private[- ](?:hire|events?|dining|parties|experiences?|functions?|rooms?|spaces?|venues?)|functions?|hire|weddings?|conferenc\w*|meetings?|corporate|exhibitions?|banquets?|parties|celebrations?|filming|photo[- ]shoots?)\b/i;
 const CAPACITY = /\b(?:capacit\w*|specifications?|tech(?:nical)?[- ]specs?|floor[- ]?plans?|dimensions|seating|layouts?|brochures?|venue[- ]packs?|fact[- ]?sheets?)\b/i;
 const ACCESS_ROUTE = /\b(?:parking|getting[- ]here|directions)\b/i;

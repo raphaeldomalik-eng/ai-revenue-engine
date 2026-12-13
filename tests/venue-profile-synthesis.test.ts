@@ -143,4 +143,12 @@ test("the crawler reads linked room pages before treating spaces and capacity as
   assert.equal(requested.includes("/weddings-events/ocean-room/"), true);
   assert.equal(requested.includes("/weddings-events/sun-deck/"), true);
   assert.equal(result.venueFacts.some((f: any) => f.fieldName === "capacity" && f.value?.count === 600), true);
+  // The synthesised profile travels as one additive, reviewable fact through the existing result contract.
+  const profile = result.venueFacts.find((f: any) => f.fieldName === "venueProfile");
+  assert.ok(profile, "the venue profile is part of the persisted result");
+  assert.equal(profile.reviewRequired, true);
+  assert.equal(profile.value.version, "aire.venue-profile.v1");
+  assert.deepEqual(profile.value.spaces.map((s: any) => s.name).sort(), ["Ocean Room", "Sun Deck"]);
+  assert.equal(profile.value.capacities.some((c: any) => c.space === "Ocean Room" && c.count === 600), true);
+  assert.equal(result.evidenceRefs.includes(profile.evidenceRef), true);
 });

@@ -7,6 +7,7 @@
     "dev": "next dev",
     "build": "next build && node scripts/check-option1-replay-bundle.mjs",
     "start": "next start",
+    "uk20:regression": "node --experimental-strip-types scripts/uk20/quality-regression.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/**/*.test.ts",

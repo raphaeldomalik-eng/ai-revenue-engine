@@ -8,6 +8,23 @@ import { planVenueHttpsTarget, sameAuthorisedVenueSite, type VenueAuthorityPlan 
 import { VENUE_RELEVANT_PDF_BYTES } from "./pdf-policy.ts";
 import { VENUE_EXTRACTORS, venueCrawlProfiles } from "./profiles.ts";
 
+/**
+ * Venue adaptive extension. A venue that lists nine hire rooms needs more than eight pages; a pub with one
+ * function room does not. After the base budget, up to 12 more pages may be read, but only hire, room,
+ * capacity, facilities and accessibility pages (planner tier 2) or relevant brochures that still serve an
+ * open gap. About, FAQ, visit and news pages never use the extension. Ceilings: 26 more requests,
+ * 120 s for the whole crawl, 20 MB read in total. The crawl stops earlier once room pages are read
+ * and the gaps close, or when no relevant candidate remains.
+ */
+export const VENUE_ADAPTIVE_EXTENSION: NonNullable<CrawlBudget["adaptiveExtension"]> = Object.freeze({
+  maxExtraPages: 12,
+  maxExtraRequests: 26,
+  maxElapsedMs: 120_000,
+  maxTotalBytes: 20_000_000,
+  dimensions: ["VENUE_FACTS:SPACES", "VENUE_FACTS:CAPACITY", "VENUE_FACTS:FACILITIES", "VENUE_FACTS:ACCESSIBILITY"],
+  tiers: [2],
+}) as NonNullable<CrawlBudget["adaptiveExtension"]>;
+
 /** Bounded venue budget. The gap planner stops when venue dimensions are satisfied. */
 export const VENUE_CRAWL_BUDGET: CrawlBudget = {
   maxPages: 8,
@@ -20,6 +37,7 @@ export const VENUE_CRAWL_BUDGET: CrawlBudget = {
   maxPdfDocuments: 2,
   maxSitemapFetches: 2,
   maxRelevantPdfBytes: VENUE_RELEVANT_PDF_BYTES,
+  adaptiveExtension: VENUE_ADAPTIVE_EXTENSION,
 };
 
 export type VenueCrawlResult = {
