@@ -21,6 +21,7 @@ export const VENUE_PROFILE_VERSION = "aire.venue-profile.v1";
 import { crawlLogLine, extractorYields } from "./source-discovery/observability.ts";
 import type { CrawlInput, CrawlOutput, DocumentCache, TerminalUrlHistory } from "./source-discovery/types.ts";
 import { storeWithWebsiteOpportunity } from "./source-discovery/website-opportunity.ts";
+import { propertyScopeFor } from "./source-discovery/property-scope.ts";
 
 export type ProposedFact = { subjectEntityType: ResearchRequest["subject"]["entityType"]; canonicalEntityId: string | null; fieldName: string; value: unknown; evidenceRef: string | null; confidence: number | null; observedAt: string | null };
 export type ResearchContext = ContractResearchContext & { googlePlacesEvidenceStore?: GooglePlacesEvidenceStore; publicWeb?: { facts?: Array<{ fieldName: string; value: unknown; sourceUrl?: string | null; evidenceRef?: string | null }>; evidence?: Array<{ externalRecordId: string; sourceUrl?: string | null; payload?: unknown }> } };
@@ -221,6 +222,9 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   const venueName = request.venueName ?? "";
   const now = nowOf(options);
   const rejectedSource = request.originatingProduct === "event_suite_resources" ? candidateRejection(request.verifiedSourceUrl) : null;
+  // A venue page on a multi-property operator site (venue-named path segment on a host that does not name the venue)
+  // is crawled only inside its own path prefix. Derived from the existing verifiedSourceUrl and venueName fields.
+  const scopeUrl = propertyScopeFor(request.verifiedSourceUrl, venueName);
   let crawl: CrawlOutput;
   try {
     // A caller's stale verified flag cannot turn a known directory into first-party evidence.
@@ -247,6 +251,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       emailGoal,
       venueName,
       allowedHosts: options.allowedHosts,
+      ...(scopeUrl ? { scopeUrl } : {}),
     });
   } catch (error) {
     const result = validateSourceDiscoveryResult({
@@ -276,6 +281,14 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     const value = { from: hop.from, url, status: hop.status, reason: hop.reason };
     const evidenceRef = `redirect:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
     identityFacts.push(sourceFact(request, "websiteRedirectCandidate", value, hop.from, evidenceRef, now, null));
+    extracted.evidenceRefs.push(evidenceRef);
+  }
+  // Nexus must know the verified website is a path prefix, not the operator origin.
+  const verifiedScope = crawl.observability?.verifiedScope;
+  if (verifiedScope) {
+    const value = { kind: verifiedScope.kind, url: verifiedScope.url };
+    const evidenceRef = `scope:${createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32)}`;
+    identityFacts.push(sourceFact(request, "verifiedWebsiteScope", value, verifiedScope.url, evidenceRef, now, 1));
     extracted.evidenceRefs.push(evidenceRef);
   }
   const publicContacts = extracted.publicContacts.map((item) => {

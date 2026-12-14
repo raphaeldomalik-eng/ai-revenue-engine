@@ -419,6 +419,13 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
     ctx.stats.redirects += 1;
   };
   for (let attempt = 0; attempt <= ctx.budget.maxRetries; attempt += 1) {
+    // Fetch-layer guard for a path-scoped venue page: no page, PDF or calendar outside the verified prefix
+    // (or an admitted operator-shared page) is requested, whatever queued it.
+    if (mode.expected !== "SITEMAP" && !ctx.site.inScope(current)) {
+      ctx.stats.blockedCount += 1;
+      ctx.obs.blockedPages.push({ url: current, reason: "OUTSIDE_PROPERTY_SCOPE" });
+      throw new CrawlRefusal(`Request is outside the verified property path scope: ${current}`, "TERMINAL");
+    }
     const robotsText = await robotsFor(ctx, current);
     if (!robotsAllows(robotsText, current, ctx.userAgent)) {
       ctx.stats.blockedCount += 1;
@@ -538,6 +545,7 @@ function finish(ctx: Ctx, output: { verifiedUrl: string; finalUrl: string; docum
   const obs = ctx.obs;
   obs.canonicalOrigin = ctx.site.canonicalOrigin;
   obs.grantedOrigins = ctx.site.grantedOrigins();
+  if (ctx.site.scopeUrl) obs.verifiedScope = { kind: "PATH_PREFIX", url: ctx.site.scopeUrl, sharedPages: [...ctx.site.sharedPages] };
   obs.redirectChain = [...ctx.site.redirectChain];
   obs.requests = ctx.stats.requestCount;
   obs.bytes = ctx.stats.bytesRead;
@@ -584,7 +592,7 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
     const robotsText = ctx.robots.get(new URL(document.url).origin)?.text ?? "";
     const rendered = await guardedRender({
       adapter, url: document.url, policy, maxBytes: Math.min(ctx.budget.maxBytesPerResponse, TYPE_BYTE_LIMITS.HTML), userAgent: ctx.userAgent,
-      resolveHost: ctx.resolveHost, isAllowedOrigin: (origin) => ctx.site.isAllowedOrigin(origin), robotsAllows: (url) => robotsAllows(robotsText, url, ctx.userAgent),
+      resolveHost: ctx.resolveHost, isAllowedOrigin: (origin) => ctx.site.isAllowedOrigin(origin), isAllowedDocument: (url) => ctx.site.isAllowedUrl(url), robotsAllows: (url) => robotsAllows(robotsText, url, ctx.userAgent),
     });
     ctx.obs.renderedPages += 1;
     return { ...document, url: rendered.finalUrl, body: rendered.html, bytes: Buffer.byteLength(rendered.html, "utf8"), sourceHash: hashText(rendered.html), retrieval: "RENDERED", shellSignals: assessment.signals, derivedMarkup: derived || undefined };
@@ -632,7 +640,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
         : [];
       for (const link of [...new Set([...sourceLinks, ...detailLinks])]) {
         if (/\.ics(?:$|\?)|[?&]format=ical(?:&|$)/i.test(link)) continue;
-        if (!queuedPages.has(link) && ctx.site.isAllowedOrigin(new URL(link).origin) && queuedPages.size < args.budget.maxPages) {
+        if (!queuedPages.has(link) && queuedPages.size < args.budget.maxPages && ctx.site.admitUrl(link, document.url)) {
           queuedPages.add(link);
           queue.push({ url: link, calendar: false });
         }
@@ -736,6 +744,8 @@ async function consultSitemaps(ctx: Ctx, planner: GapPlanner, set: ProfileSet, r
   const obs = ctx.obs.sitemap;
   obs.consulted = true;
   obs.reason = reason;
+  // A path-scoped venue page shares its origin's sitemaps with every other property; they are not read.
+  if (ctx.site.scopeUrl) { obs.reason = `${reason}; skipped: sitemaps are outside the verified property path scope`; return; }
   const origin = ctx.site.canonicalOrigin;
   const robots = await ensureRobots(ctx, origin).catch(error => { if (error instanceof TerminalUrlHistoryFailure) throw error; return null; });
   const declared = robotsSitemapDirectives(robots?.text ?? "").map((url) => ctx.site.canonicalize(url, `${origin}/`)).filter((url): url is string => Boolean(url) && ctx.site.isAllowedOrigin(new URL(url!).origin));
@@ -795,7 +805,7 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
   planner.add({ url: verifiedUrl, kind: "PAGE", dims: set.requested, source: "ENTRY", discoveredFrom: null, label: "", strength: 100 });
   for (const seed of (args.seedUrls ?? []).slice(0, 8)) {
     const url = canonicalHttpsUrl(seed);
-    if (!url || !ctx.site.isAllowedOrigin(new URL(url).origin) || !planableUrl(url) || planner.has(url)) continue;
+    if (!url || !ctx.site.isAllowedUrl(url) || !planableUrl(url) || planner.has(url)) continue;
     const dims = set.linkDimensions(url, 'evidenced contact page');
     if (dims.length) planner.add({url, kind:'PAGE', dims, source:'LINK', discoveredFrom:null, label:'independently evidenced page', strength:3});
   }
@@ -817,6 +827,10 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
     if (!ctx.site.isAllowedOrigin(parsed.origin)) {
       const dims = set.linkDimensions(clean, label).filter((dim) => set.priority.includes(dim));
       if (!dims.length || !ctx.site.admitLinkedSubdomain(clean, from.url)) return;
+    }
+    if (ctx.site.scopeUrl && !ctx.site.admitUrl(clean, from.url)) {
+      ctx.obs.skippedContent.push({ url: clean, reason: "OUTSIDE_PROPERTY_SCOPE" });
+      return;
     }
     if (isPdfUrl(clean, type)) {
       const dims = set.pdfDimensions(clean, label);
@@ -950,7 +964,9 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
 export async function crawlVerifiedSource(args: CrawlInput): Promise<CrawlOutput> {
   const verifiedUrl = canonicalHttpsUrl(args.verifiedUrl);
   if (!verifiedUrl) throw new Error("Verified source URL must be public HTTPS.");
-  const site = new SiteIdentity(verifiedUrl);
+  const scopeUrl = args.scopeUrl ? canonicalHttpsUrl(args.scopeUrl) : null;
+  if (args.scopeUrl && !scopeUrl) throw new Error("Verified path scope must be public HTTPS.");
+  const site = new SiteIdentity(verifiedUrl, 2, scopeUrl);
   for (const url of (args.seedUrls ?? []).slice(0, 8)) site.admitEvidencedUrl(url);
   const profiles = args.profiles ?? profilesFor(args.requestedExtractors, site, { emailGoal: args.emailGoal === true, venueName: args.venueName ?? "" });
   const stats: CrawlStats = { requestCount: 0, pageCount: 0, bytesRead: 0, redirects: 0, blockedCount: 0, retries: 0, warnings: [], status: "COMPLETED" };

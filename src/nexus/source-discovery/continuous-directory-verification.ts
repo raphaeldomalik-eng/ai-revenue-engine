@@ -139,12 +139,13 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const observed=extractFromFetchedDocuments(crawl.documents,['PUBLIC_CONTACT']).publicContacts;
     // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
     // only when the held name fails; location, operator and conflict checks are unchanged.
-    const assess=(venueName:string)=>assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??''))});
+    const assess=(venueName:string)=>assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??'')),documents:crawl.documents});
     const tradingName=cleanVenueName(research.targetName!);let assessment=assess(research.targetName!);
     if(!assessment.verified&&assessment.reason!=='ADDRESS_POSTCODE_CONFLICT'&&tradingName!==research.targetName)assessment=assess(tradingName);
     const siteEvidence=value.evidence.find(e=>(e.payload as {kind?:string})?.kind==='FIRST_PARTY_WEBSITE');
     const state=crawl.stats.status==='BLOCKED'?'BLOCKED':assessment.verified?'VERIFIED':'UNVERIFIED';
-    verification={state,url:assessment.verified?crawl.finalUrl:null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
+    // A group-operator property page is verified as its path prefix (the signals carry "verified scope: PATH_PREFIX").
+    verification={state,url:assessment.verified?(assessment.scopeUrl??crawl.finalUrl):null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
     // Review telemetry from this exact existing crawl, never another fetch or
     // additional contact acceptance policy. Rejected observations stay evidence.
     const accepted=(siteEvidence?.payload as {contacts?:Array<{type:string;value:string;sourceUrl:string}>})?.contacts??[];
@@ -155,7 +156,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
       contactObservationsOmitted:Math.max(0,observed.length-100)};
     const retryable=!assessment.verified&&disposition.retryable;
-    const observedFacts=assessment.verified?value.facts.map(f=>f.fieldName==='officialWebsite'?{...f,confidence:0.95}:f):[];
+    const observedFacts=assessment.verified?value.facts.map(f=>f.fieldName==='officialWebsite'?{...f,...(assessment.scopeUrl?{value:assessment.scopeUrl}:{}),confidence:0.95}:f):[];
     if(assessment.verified&&siteEvidence)observedFacts.push({subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,fieldName:'sourceTextExcerpt',value:crawl.documents.map(d=>visibleText(d.body)).join('\n').slice(0,6000),evidenceRef:siteEvidence.evidenceRef,confidence:1,observedAt:now});
     // Preserve structured observations from THIS crawl for Nexus's existing
     // classified acquisition consumer. Verification does not grant publication

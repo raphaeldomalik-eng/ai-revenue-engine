@@ -38,16 +38,19 @@ export async function guardedRender(args: {
   userAgent: string;
   resolveHost: ResolveHost;
   isAllowedOrigin: (origin: string) => boolean;
+  /** Page-level scope for documents (navigation, frames, final URL); defaults to the origin check alone. */
+  isAllowedDocument?: (url: string) => boolean;
   robotsAllows: (url: string) => boolean;
 }): Promise<{ finalUrl: string; html: string; blockedSubrequests: number }> {
-  if (!args.isAllowedOrigin(new URL(args.url).origin) || !args.robotsAllows(args.url)) throw new RenderRefusal("Render target is outside the verified site or disallowed by robots.txt.");
+  const documentAllowed = (url: string) => args.isAllowedOrigin(new URL(url).origin) && (args.isAllowedDocument?.(url) ?? true);
+  if (!documentAllowed(args.url) || !args.robotsAllows(args.url)) throw new RenderRefusal("Render target is outside the verified site or disallowed by robots.txt.");
   await assertPublicNetworkTarget(args.url, args.resolveHost);
   let blockedSubrequests = 0;
   const allowRequest = async (target: string, resourceType: string) => {
     try {
       const url = new URL(target);
       const document = resourceType === "document";
-      if (BLOCKED_RESOURCE_TYPES.has(resourceType) || url.protocol !== "https:" || !args.isAllowedOrigin(url.origin) || (document && !args.robotsAllows(target))) {
+      if (BLOCKED_RESOURCE_TYPES.has(resourceType) || url.protocol !== "https:" || !args.isAllowedOrigin(url.origin) || (document && (!documentAllowed(target) || !args.robotsAllows(target)))) {
         blockedSubrequests += 1;
         return false;
       }
@@ -63,7 +66,7 @@ export async function guardedRender(args: {
   try {
     const result = await Promise.race([args.adapter.render({ url: args.url, timeoutMs: args.policy.timeoutMs, maxBytes: args.maxBytes, userAgent: args.userAgent, allowRequest }), timeout]);
     const final = new URL(result.finalUrl);
-    if (final.protocol !== "https:" || !args.isAllowedOrigin(final.origin)) throw new RenderRefusal("Rendered navigation left the verified site.");
+    if (final.protocol !== "https:" || !documentAllowed(final.toString())) throw new RenderRefusal("Rendered navigation left the verified site.");
     if (Buffer.byteLength(result.html, "utf8") > args.maxBytes) throw new RenderRefusal("Rendered DOM exceeded the discovery size limit.");
     return { finalUrl: final.toString(), html: result.html, blockedSubrequests };
   } finally {

@@ -92,6 +92,8 @@ export type CrawlObservability = {
   verifiedUrl: string;
   canonicalOrigin: string;
   grantedOrigins: Array<{ origin: string; grant: OriginGrant }>;
+  /** Present only for a venue page on a multi-property operator site: the crawl was confined to this path prefix. */
+  verifiedScope?: { kind: "PATH_PREFIX"; url: string; sharedPages: string[] };
   redirectChain: RedirectHop[];
   robots: Array<{ origin: string; status: "FETCHED" | "ABSENT" | "UNAVAILABLE"; sitemapDirectives: number }>;
   sitemap: { consulted: boolean; fetched: string[]; urlsSeen: number; candidatesAdded: number; reason: string | null };
@@ -191,6 +193,12 @@ export type CrawlInput = {
   /** Hard host allowlist for an owner-authorized batch; checked for every network request, including redirects and robots. */
   allowedHosts?: string[];
   venueName?: string;
+  /**
+   * Path-prefix scope (HTTPS URL ending in "/") for a venue page on a multi-property operator website. Every static,
+   * rendered, redirected and seeded page must stay under it, apart from operator-shared contact/brochure/terms pages
+   * linked from inside it. Sitemaps and sibling subdomains are not used. Absent: the verified origin is the scope.
+   */
+  scopeUrl?: string;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
 };
