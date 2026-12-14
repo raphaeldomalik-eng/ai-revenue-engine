@@ -1,4 +1,4 @@
-import { lookup } from "node:dns/promises";
+import { lookup, Resolver } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
@@ -127,11 +127,56 @@ export function canonicalHttpsUrl(value: string, base?: string): string | null {
   }
 }
 
-export const defaultResolveHost: ResolveHost = async (hostname) => {
-  const family = isIP(hostname);
-  if (family) return [{ address: hostname, family }];
-  return (await lookup(hostname, { all: true, verbatim: true })).map((item) => ({ address: item.address, family: item.family }));
+const SECOND_LEVEL = new Set(["co", "org", "ac", "gov", "ltd", "plc", "net", "me", "com", "sch", "nhs", "police", "mod"]);
+/** Registered domain without a public-suffix dependency: example.co.uk, example.london, example.com. */
+export function registeredDomain(hostname: string) {
+  const labels = hostname.toLowerCase().replace(/\.$/, "").split(".");
+  const n = labels.length >= 3 && labels.at(-1)!.length === 2 && SECOND_LEVEL.has(labels.at(-2)!) ? 3 : 2;
+  return labels.slice(-n).join(".");
+}
+export type DnsConfirmer = (hostname: string) => Promise<boolean>;
+const NXDOMAIN_RESOLVERS = [["1.1.1.1"], ["8.8.8.8"]];
+/**
+ * True only when two independent public resolvers both answer that the host AND its registered domain do
+ * not exist. Any other answer (timeout, SERVFAIL, refused, a record) leaves the original error unchanged.
+ */
+export const confirmNxdomain: DnsConfirmer = async (hostname) => {
+  const domain = registeredDomain(hostname);
+  const absent = async (servers: string[]) => {
+    const resolver = new Resolver({ timeout: 3000, tries: 1 });
+    resolver.setServers(servers);
+    const missing = (p: Promise<unknown>) => p.then(() => false, (e: any) => e?.code === "ENOTFOUND");
+    const [host, apex] = await Promise.all([missing(resolver.resolve4(hostname)), missing(resolver.resolveNs(domain))]);
+    return host && apex;
+  };
+  try {
+    return (await Promise.all(NXDOMAIN_RESOLVERS.map(absent))).every(Boolean);
+  } catch {
+    return false;
+  }
 };
+export class DnsNxdomainError extends Error {
+  readonly code = "DNS_NXDOMAIN";
+  readonly hostname: string;
+  constructor(hostname: string) {
+    super(`The domain ${registeredDomain(hostname)} does not exist (confirmed by two public resolvers).`);
+    this.hostname = hostname;
+  }
+}
+export function resolveHostWithConfirmation(confirm: DnsConfirmer = confirmNxdomain, resolve = (h: string) => lookup(h, { all: true, verbatim: true })): ResolveHost {
+  return async (hostname) => {
+    const family = isIP(hostname);
+    if (family) return [{ address: hostname, family }];
+    try {
+      return (await resolve(hostname)).map((item) => ({ address: item.address, family: item.family }));
+    } catch (error: any) {
+      // A local resolver can report a missing domain as a temporary failure; confirm before concluding either way.
+      if (["ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "ENODATA"].includes(error?.code) && (await confirm(hostname))) throw new DnsNxdomainError(hostname);
+      throw error;
+    }
+  };
+}
+export const defaultResolveHost: ResolveHost = resolveHostWithConfirmation();
 
 export async function resolvePublicNetworkAddresses(
   value: string,
