@@ -48,14 +48,18 @@ export async function sendApprovedOutreachMessage(client: SupabaseClient, messag
     const action = prospectIntelligence.nextBestCommercialAction;
     const content = sanitizeOutboundContent(claimed.subject, claimed.body, [action.productDestinationUrl, action.resourceOffer.canonicalUrl]);
     const result = await sendEmail({ messageId, recipientEmail: recipient, subject: content.subject, body: content.body });
-    await client.from("outreach_messages").update({ status: "SENT", provider: result.provider, provider_message_id: result.providerMessageId, sent_at: new Date().toISOString(), sent_subject: content.subject, sent_body: content.body, updated_at: new Date().toISOString() }).eq("id", messageId).eq("status", "SENDING");
+    if (!result.providerMessageId?.trim()) throw new Error("OUTREACH_DELIVERY_UNCERTAIN");
+    const saved = await client.from("outreach_messages").update({ status: "SENT", provider: result.provider, provider_message_id: result.providerMessageId, sent_at: new Date().toISOString(), sent_subject: content.subject, sent_body: content.body, updated_at: new Date().toISOString() }).eq("id", messageId).eq("status", "SENDING").select("id").maybeSingle();
+    if (saved.error || saved.data?.id !== messageId) throw new Error("OUTREACH_DELIVERY_UNCERTAIN");
     await client.from("activities").insert({ account_id: message.account_id, contact_id: message.contact_id, activity_type: "OUTREACH_EMAIL_SENT", direction: "OUTBOUND", summary: `Outreach message ${message.sequence_number + 1} sent.`, external_id: result.providerMessageId, metadata: { messageId, provider: result.provider } });
     return { sent: true, providerMessageId: result.providerMessageId };
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "OUTREACH_PROVIDER_FAILED";
+    // Retain a bounded local code, never the provider's raw response or address.
+    const reason = error instanceof Error && error.message.startsWith("OUTREACH_PROVIDER_FAILED")
+      ? "OUTREACH_PROVIDER_FAILED" : "OUTREACH_DELIVERY_UNCERTAIN";
     await client.from("outreach_messages").update({ status: "FAILED", failure_reason: reason, updated_at: new Date().toISOString() }).eq("id", messageId).eq("status", "SENDING");
-    await client.from("activities").insert({ account_id: message.account_id, contact_id: message.contact_id, activity_type: "OUTREACH_EMAIL_FAILED", direction: "OUTBOUND", summary: `Outreach message ${message.sequence_number + 1} failed.`, metadata: { messageId, reason } });
-    throw error;
+    await client.from("activities").insert({ account_id: message.account_id, contact_id: message.contact_id, activity_type: "OUTREACH_EMAIL_REVIEW_REQUIRED", direction: "OUTBOUND", summary: `Outreach message ${message.sequence_number + 1} failed.`, metadata: { messageId, reason } });
+    throw new Error(reason);
   }
 }
 
@@ -64,7 +68,10 @@ export async function processDueOutreachMessages(client: SupabaseClient) {
   if (error) throw error;
   const results: Array<{ id: string; sent: boolean; error?: string }> = [];
   for (const message of due ?? []) {
-    try { await sendApprovedOutreachMessage(client, message.id, "scheduler"); results.push({ id: message.id, sent: true }); }
+    try {
+      const outcome = await sendApprovedOutreachMessage(client, message.id, "scheduler");
+      results.push({ id: message.id, sent: outcome.sent === true });
+    }
     catch (error) { results.push({ id: message.id, sent: false, error: error instanceof Error ? error.message : "send failed" }); }
   }
   return results;

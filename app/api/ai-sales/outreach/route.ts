@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       const { data: accountState, error: accountStateError } = await client.from("accounts").select("name, website, metadata").eq("id", body.accountId).single();
       if (accountStateError) throw accountStateError;
       assertOutreachAccountEligible(accountState);
-      const { data: existing } = await client.from("outreach_sequences").select("id").eq("account_id", body.accountId).eq("ai_sales_brief_id", body.briefId).eq("status", "ACTIVE").maybeSingle();
+      const { data: existing } = await client.from("outreach_sequences").select("id").eq("account_id", body.accountId).eq("ai_sales_brief_id", body.briefId).eq("purpose", "SALES").eq("status", "ACTIVE").maybeSingle();
       if (existing) return NextResponse.json({ sequenceId: existing.id, reused: true });
       const [{ data: brief, error: briefError }, { data: contacts, error: contactsError }] = await Promise.all([
         client.from("ai_sales_briefs").select("*").eq("id", body.briefId).eq("account_id", body.accountId).single(),
@@ -55,11 +55,14 @@ export async function POST(request: Request) {
       const explicitRecipient = body.recipientEmail?.trim() ? knownRecipient(body.recipientEmail) : previewRecipient;
       if (body.recipientEmail?.trim() && !explicitRecipient) throw new Error("OUTREACH_RECIPIENT_INVALID");
       const recipient = explicitRecipient ?? contact?.email ?? null;
-      const generated = await generateOutreachSequence({ brief: { companySummary: brief.company_summary, whyItMatters: brief.why_it_matters, territory: brief.territory, qualification: brief.qualification, people: brief.people, facts: brief.facts, inferences: brief.inferences, pains: brief.pains, useCases: brief.use_cases, signals: brief.signals, eventSuite: brief.eventsuite_opportunity, accountStrategy: brief.account_strategy, nextBestAction: brief.next_best_action, unknowns: brief.unknowns, prospectIntelligence: brief.eventsuite_opportunity?.prospectIntelligence }, contact: contact ? { name: contact.full_name, role: contact.role_title, email: recipient } : recipient ? { name: null, role: null, email: recipient } : null });
-      const { data: sequence, error: sequenceError } = await client.from("outreach_sequences").insert({ account_id: body.accountId, contact_id: contact?.id ?? null, ai_sales_brief_id: body.briefId, created_by: user.id, outreach_goal: generated.draft.outreachGoal, overall_strategy: generated.draft.overallStrategy }).select("id").single();
+      const recipientContact = recipient
+        ? (contacts ?? []).find(item => item.email?.trim().toLowerCase() === recipient.toLowerCase()) ?? null
+        : null;
+      const generated = await generateOutreachSequence({ brief: { companySummary: brief.company_summary, whyItMatters: brief.why_it_matters, territory: brief.territory, qualification: brief.qualification, people: brief.people, facts: brief.facts, inferences: brief.inferences, pains: brief.pains, useCases: brief.use_cases, signals: brief.signals, eventSuite: brief.eventsuite_opportunity, accountStrategy: brief.account_strategy, nextBestAction: brief.next_best_action, unknowns: brief.unknowns, prospectIntelligence: brief.eventsuite_opportunity?.prospectIntelligence }, contact: recipientContact ? { name: recipientContact.full_name, role: recipientContact.role_title, email: recipient } : recipient ? { name: null, role: null, email: recipient } : null });
+      const { data: sequence, error: sequenceError } = await client.from("outreach_sequences").insert({ purpose: "SALES", account_id: body.accountId, contact_id: recipientContact?.id ?? null, ai_sales_brief_id: body.briefId, created_by: user.id, outreach_goal: generated.draft.outreachGoal, overall_strategy: generated.draft.overallStrategy }).select("id").single();
       if (sequenceError) throw sequenceError;
       const all = [generated.draft.initialMessage, ...generated.draft.followUps];
-      const { error: messageError } = await client.from("outreach_messages").insert(all.map((item) => ({ sequence_id: sequence.id, account_id: body.accountId, contact_id: contact?.id ?? null, sequence_number: item.sequenceNumber, recipient_email: recipient, subject: item.subject, body: item.body, rationale: item.rationale, evidence_references: item.evidenceReferences, cta: item.cta, stop_conditions: item.stopConditions, scheduled_for: new Date(Date.now() + item.delayHours * 3600000).toISOString() })));
+      const { error: messageError } = await client.from("outreach_messages").insert(all.map((item) => ({ sequence_id: sequence.id, account_id: body.accountId, contact_id: recipientContact?.id ?? null, sequence_number: item.sequenceNumber, recipient_email: recipient, subject: item.subject, body: item.body, rationale: item.rationale, evidence_references: item.evidenceReferences, cta: item.cta, stop_conditions: item.stopConditions, scheduled_for: new Date(Date.now() + item.delayHours * 3600000).toISOString() })));
       if (messageError) throw messageError;
       return NextResponse.json({ sequenceId: sequence.id });
     }
