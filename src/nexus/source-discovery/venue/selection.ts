@@ -23,7 +23,11 @@ const ACCESS_ROUTE = /\b(?:parking|getting[- ]here|directions)\b/i;
 const PRACTICAL = /\b(?:facilit\w*|amenit\w*|how[- ]to[- ](?:get|find)|catering|bars?|licen[cs]ing|audio[- ]?visual|\bav\b|staging|load[- ]?in|accommodation|cloakroom|toilets?|curfew|wifi|wi-fi)\b/i;
 const IMAGES = /\b(?:galler(?:y|ies)|photos?|images|pictures|virtual[- ]tour|media)\b/i;
 const ABOUT = /\b(?:about|our[- ]story|the[- ]venue|visit|location|history)\b/i;
-const PDF_USEFUL = /\b(?:venue|hire|wedding|conferenc\w*|capacity|floor|plan|technical|spec|brochure|pack|access|room|space)\b/i;
+const PDF_USEFUL = /\b(?:venue|hire|wedding|weddings|conferenc\w*|capacity|floor|plan|technical|spec|brochure|pack|access|room|rooms|space|spaces|events?|corporate|meetings?|functions?|parties|party|private|exclusive|faqs?)\b/i;
+/** The pages an organiser books from; they lead within their tier. */
+const CORE_EVENT_HIRE = /\b(?:venue[- ]hire|private[- ](?:hire|events?|dining|parties|functions?)|exclusive[- ](?:hire|use)|hire|functions?|function[- ]rooms?|weddings?|corporate|conferenc\w*|meetings?|events?[- ](?:spaces?|hire|venues?)|spaces?|capacit\w*|floor[- ]?plans?|brochures?|(?:venue|event|wedding|hire)[- ]packs?)\b/i;
+/** Bedrooms, spa and leisure pages whose rooms, suites and packages are not event spaces. */
+const LEISURE_OR_STAY = /\b(?:spa|spas|treatments?|wellness|beauty|massages?|stay|stays|overnight|bedrooms?|guest[- ]rooms?|hotel[- ]rooms?|accommodation|glamping)\b/i;
 const PDF_SKIP = /\b(?:menu|privacy|policy|job|accounts|minutes|newsletter|voucher)\b/i;
 
 export type VenueLinkAssessment = {
@@ -70,7 +74,11 @@ export function assessVenueLink(url: string, label = ""): VenueLinkAssessment | 
   const depth = path.split("/").filter(Boolean).length;
   const explicitFaq = /\bfaq(?:s)?\b/i.test(text);
   const namedSpacePage = /\/(?:spaces|rooms)\/[^/]+\/?$/i.test(path);
-  const strength = (inNavigation ? 4 : 0) + Math.min(reasons.length, 4) * 2 + (pdf ? 3 : 0) + (explicitFaq ? 3 : 0) + (namedSpacePage ? 5 : 0) - Math.min(depth, 4);
+  // The boost needs the hire purpose in the path itself: anchor text alone ("Venue hire" on another property's
+  // contact page of a group site) must not lift that page above the venue's own landing page.
+  const core = CORE_EVENT_HIRE.test(pathWords(url)), leisure = LEISURE_OR_STAY.test(text);
+  const purpose = core && !leisure ? 4 : leisure && !core ? -4 : 0;
+  const strength = (inNavigation ? 4 : 0) + Math.min(reasons.length, 4) * 2 + (pdf ? 3 : 0) + (explicitFaq ? 3 : 0) + (namedSpacePage ? 5 : 0) + purpose - Math.min(depth, 4);
   return { url, dims: [...dims], strength: Math.max(strength, 1), reason: reasons.join("+") };
 }
 

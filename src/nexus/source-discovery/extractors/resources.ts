@@ -212,6 +212,28 @@ function completePublishedUkAddress(text: string): string | null {
   const match = normalized.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/i);
   return clean(match?.[1] ?? null);
 }
+const UK_POSTCODE_END = /,?\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
+/**
+ * A standalone block that is a comma-separated UK address ending in a full postcode, without a street
+ * number: "Wyllyotts Theatre, Wyllyotts Place, Darkes Lane, Potters Bar, EN6 2HZ" (2026-12-13 second-20
+ * capture: the footer address of a venue-named site was never extracted, so identity stayed unresolved).
+ * Only leaf text blocks qualify, so a sentence or a navigation run is never read as an address. A block
+ * that names the venue is preferred over another address on the same page.
+ */
+export function standalonePostcodeAddress(html: string, venueName = ""): string | null {
+  const blocks: string[] = [];
+  for (const m of html.matchAll(/<(p|div|span|li|address|td|h[1-6])\b[^>]*>((?:(?!<\/?(?:p|div|li|address|td|section|ul|ol|table|h[1-6])\b)[\s\S]){8,400}?)<\/\1>/gi)) {
+    const text = clean(visibleText(m[2]!.replace(/<br\s*\/?>/gi, ", ")).replace(/\s*,\s*(?:,\s*)+/g, ", "));
+    if (!text || text.length > 200 || /@|https?:|\b(?:tel|phone|email|copyright|privacy)\b/i.test(text) || !UK_POSTCODE_END.test(text)) continue;
+    const parts = text.replace(UK_POSTCODE_END, "").split(",").map((part) => part.trim()).filter(Boolean);
+    // Address lines are short: "Darkes Lane", "Potters Bar". A clause of six or more words is prose.
+    if (parts.length < 2 || parts.length > 6 || parts.some((part) => part.length > 60 || part.split(/\s+/).length > 5 || !/[a-z]{3}/i.test(part))) continue;
+    blocks.push(text);
+  }
+  const target = venueName.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const named = target ? blocks.find((text) => text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").includes(target)) : undefined;
+  return named ?? blocks[0] ?? null;
+}
 const validCount = (value: unknown) => {
   const text = String(value ?? "").trim();
   return /^\d{1,6}$/.test(text) && Number(text) >= 1 && Number(text) <= 100000 ? Number(text) : null;
@@ -1015,6 +1037,7 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
       ?? explicitPublishedAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|$)/i)?.[1] ?? "")
       ?? completePublishedUkAddress(pageText)
       ?? completePublishedUkAddress(footerText)
+      ?? standalonePostcodeAddress(doc.body, venueName)
       ?? clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]);
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       if (title && !/^(?:home|homepage)$/i.test(title)) addIdentity(out, doc, "siteName", title);
