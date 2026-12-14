@@ -23,3 +23,6 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run existing repository checks
         run: npm run check
+      - name: Verify commercial handoff and persisted outcome in local Chrome
+        if: github.head_ref == 'codex/aire-123-commercial-review'
+        run: node scripts/lead-preview/commercial-review.ts
