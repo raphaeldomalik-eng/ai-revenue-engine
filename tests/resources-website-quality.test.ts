@@ -218,7 +218,9 @@ test("venue page tiers: contact and identity first, hire and spaces next, galler
   const tier = (url: string, label = "", name = "") => venuePageTier(url, label, name);
   for (const url of ["https://v.example/", "https://v.example/contact-us/", "https://v.example/get-in-touch", "https://v.example/enquiries", "https://v.example/about-us", "https://v.example/find-us"]) assert.equal(tier(url), 1, url);
   for (const url of ["https://v.example/venue-hire/", "https://v.example/private-hire", "https://v.example/functions", "https://v.example/weddings", "https://v.example/celebrations", "https://v.example/corporate-events", "https://v.example/conferences-and-meetings", "https://v.example/spaces", "https://v.example/rooms/ballroom", "https://v.example/facilities", "https://v.example/events/kids-parties"]) assert.equal(tier(url), 2, url);
-  for (const url of ["https://v.example/gallery/", "https://v.example/photos", "https://v.example/virtual-tour", "https://v.example/floor-plans", "https://v.example/downloads/venue-brochure.pdf"]) assert.equal(tier(url), 3, url);
+  for (const url of ["https://v.example/gallery/", "https://v.example/photos", "https://v.example/virtual-tour", "https://v.example/downloads/"]) assert.equal(tier(url), 3, url);
+  // Planning material is booked from, so it ranks with hire pages rather than with galleries.
+  for (const url of ["https://v.example/floor-plans", "https://v.example/downloads/venue-brochure.pdf"]) assert.equal(tier(url), 2, url);
   for (const url of ["https://v.example/bar/aberdeen/menus/food-menu/", "https://v.example/info/food-and-drinks", "https://v.example/wedding-menus", "https://v.example/news/launch", "https://v.example/blog/post", "https://v.example/offers/christmas", "https://v.example/shop/gift-cards", "https://v.example/whats-on", "https://v.example/tickets"]) assert.equal(tier(url), 4, url);
   assert.equal(tier("https://group.example/bar/aberdeen/", "", "Revolution Aberdeen"), 1, "property landing page on a group site");
   assert.equal(tier("https://group.example/menus/contact-us"), 1, "a contact route is never demoted");

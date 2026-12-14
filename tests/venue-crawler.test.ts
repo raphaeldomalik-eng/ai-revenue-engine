@@ -30,8 +30,9 @@ test("venue ranking prefers hire, spaces, gallery and a venue PDF over what's-on
     { href: "/privacy", label: "Privacy" },
     { href: "https://supplier.example/contact", label: "Supplier" },
   ], `${origin}/`);
+  // A venue brochure is booking material and now leads a navigation gallery link.
   assert.deepEqual(ranked.map((item) => new URL(item.url).pathname), [
-    "/venue-hire", "/gallery", "/downloads/venue-pack.pdf", "/spaces",
+    "/venue-hire", "/downloads/venue-pack.pdf", "/gallery", "/spaces",
   ]);
   assert.equal(ranked.some((item) => item.url.includes("whats-on")), false);
   assert.equal(ranked.some((item) => item.url.includes("supplier.example")), false);

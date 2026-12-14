@@ -20,6 +20,13 @@ const SOCIAL_HOSTS = ["facebook.com", "instagram.com", "linkedin.com", "twitter.
 // Measured historical false-positive: these hotel subdomains belong to a
 // multi-property booking directory, not to the named hotel or its operator.
 REJECTED_HOSTS.TRAVEL_OR_BOOKING_PLATFORM.push("hotels-of-london.com");
+// Listing, venue-finding, food-ordering and travel-guide hosts observed in the 2026-12-13 second-20 search
+// receipts. Each took a verification slot (or a candidate rank) that the venue's own site needed.
+REJECTED_HOSTS.DIRECTORY.push("venuecrew.com", "weddingvenuelist.co.uk", "hallmatch.co.uk", "cornwallweddings.co.uk", "wheree.com", "planomato.com", "conferences-uk.org.uk", "functionfixers.co.uk", "dine.co.uk", "checkmypostcode.uk", "dine-online.co.uk", "scoresonthedoors.org.uk", "eatwisely.co.uk");
+REJECTED_HOSTS.TRAVEL_OR_BOOKING_PLATFORM.push("thefork.co.uk", "thefork.com", "just-eat.co.uk", "deliveroo.co.uk", "ubereats.com", "lartisien.com", "visasignaturehotels.com");
+REJECTED_HOSTS.AGGREGATOR.push("forbestravelguide.com", "theluxuryeditor.com", "luxuryrestaurantguide.com", "cntraveler.com", "guide.michelin.com");
+/** "the-lanesborough.at-london-hotels.com", "st-giles-house-hotel.in-norfolk.com": per-hotel subdomains of an affiliate booking network. */
+const AFFILIATE_HOTEL_NETWORK = /^(?:at-[a-z-]+-hotels|in-[a-z]+(?:-[a-z]+)?)\.com$/;
 const GENERIC_NAME_TOKENS = new Set(["the", "and", "venue", "venues", "grand", "hall", "halls", "club", "barn", "hotel", "hotels", "conference", "conferences", "centre", "center", "room", "rooms", "house", "lodge", "manor", "estate", "farm", "inn", "arms", "bar", "lounge", "studio", "studios", "event", "events", "function", "functions", "park", "gardens", "garden", "court", "place", "spa", "country", "city", "town", "village", "community", "church", "theatre", "theater", "arena", "pavilion", "suite", "suites", "space", "spaces", "loft", "warehouse", "boutique", "guest", "guesthouse", "resort", "retreat", "restaurant", "cafe", "social", "sports", "golf", "cricket", "rugby", "football", "bowls", "royal", "old", "new"]);
 const SECOND_LEVEL_SUFFIX = /^(?:co|org|ac|gov|net|com|ltd|plc|me|nic|web|nom|sch|police|mod|nhs)\.(?:uk|za)$/;
 const FREE_MAIL_DOMAINS = new Set(["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk", "ymail.com", "icloud.com", "me.com", "aol.com", "btinternet.com", "sky.com", "talktalk.net", "virginmedia.com", "gmx.com", "protonmail.com", "proton.me", "mweb.co.za", "telkomsa.net", "vodamail.co.za", "webmail.co.za", "iafrica.com", "absamail.co.za", "lantic.net", "polka.co.za", "afrihost.co.za", "cybersmart.co.za"]);
@@ -60,7 +67,7 @@ export function candidateRejection(value: string): RejectionCategory | "INVALID_
     if (domains.some((domain) => hostMatches(host, domain))) return category;
   }
   const reg = registrableDomain(host);
-  if (/(?:^|-)(?:hotelsearch|hotels-za)\.|^[a-z0-9-]+-hotels-[a-z]{2,}\.com$/i.test(reg) || (host !== reg && /(?:hotelsearch|hotels-za|res-discover)/i.test(reg))) {
+  if (/(?:^|-)(?:hotelsearch|hotels-za)\.|^[a-z0-9-]+-hotels-[a-z]{2,}\.com$/i.test(reg) || (host !== reg && (/(?:hotelsearch|hotels-za|res-discover)/i.test(reg) || AFFILIATE_HOTEL_NETWORK.test(reg)))) {
     return "DIRECTORY";
   }
   return null;
