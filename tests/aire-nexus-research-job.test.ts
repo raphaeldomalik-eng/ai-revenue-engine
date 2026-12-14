@@ -1,0 +1,196 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import type { PGlite } from "@electric-sql/pglite";
+import { createPreviewDatabase } from "../scripts/lead-preview/database.ts";
+import { CONTRACTS, type SourceDiscoveryRequest } from "../src/nexus/contracts.ts";
+import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
+import { handleResearchJobRequest, RESEARCH_JOB_CONTRACT, researchJobResult, type JobTree } from "../src/nexus/research-job.ts";
+import { foreignClaimableCounter, researchJobReader, type ReadClient } from "../src/nexus/research-job-store.ts";
+import { buildNexusEnvelope } from "../src/nexus/transport.ts";
+import { intakeObservation } from "../src/pipeline/intake.ts";
+import { PipelineStore, sqlRpc } from "../src/pipeline/store.ts";
+import { runPipelineWorker } from "../src/pipeline/worker.ts";
+
+const secret = "research-job-test-secret";
+const now = Date.parse("2026-12-14T12:00:00.000Z");
+const JOB_KEY = "a".repeat(32);
+
+// The supabase-js select subset the reader uses, over PGlite.
+function pgliteClient(db: PGlite): ReadClient {
+  return {
+    from(table: string) {
+      return {
+        select(columns: string, options?: { count?: "exact"; head?: boolean }) {
+          const where: string[] = []; const params: unknown[] = [];
+          const add = (sql: (i: number) => string, value: unknown) => { params.push(value); where.push(sql(params.length)); return query; };
+          const run = async () => {
+            const sql = `select ${options?.head ? "count(*)::int as n" : columns} from ${table}${where.length ? ` where ${where.join(" and ")}` : ""}`;
+            const r = await db.query<any>(sql, params);
+            return options?.head ? { data: null, error: null, count: r.rows[0].n } : { data: r.rows, error: null };
+          };
+          const query: any = {
+            eq: (c: string, v: unknown) => add((i) => `${c} = $${i}`, v),
+            neq: (c: string, v: unknown) => add((i) => `${c} <> $${i}`, v),
+            lte: (c: string, v: unknown) => add((i) => `${c} <= $${i}`, v),
+            in: (c: string, v: unknown[]) => add((i) => `${c}::text = any($${i}::text[])`, v.map(String)),
+            then: (resolve: any, reject: any) => run().then(resolve, reject),
+          };
+          return query;
+        },
+      };
+    },
+  };
+}
+
+function job(overrides: Record<string, unknown> = {}, expansion: Record<string, unknown> = {}) {
+  return {
+    contractVersion: RESEARCH_JOB_CONTRACT, idempotencyKey: `nexus-research:${JOB_KEY}:1`, programme: "MUSIC_INTELLIGENCE", jobKey: JOB_KEY, attempt: 1,
+    plannerVersion: "music-research-planner/v2", acceptanceRun: "music-acceptance-1",
+    subject: { refs: ["98e0844c-5908-4ac7-af6b-c63005269b9a"], name: "Harbour Rooms", category: "VENUE", siteIdentityStatus: "VERIFIED", promotionEligible: true },
+    source: { url: "https://harbour-rooms.example/", identity: "harbour-rooms.example", type: "VENUE_WEBSITE", objective: "VENUE_PROGRAMME" },
+    discovery: { origin: "SEED", parentJobKey: null, depth: 0 }, reuseEvidenceFrom: null,
+    expansion: { maxDepth: 1, maxSpawned: 1, maxRequests: 40, maxPages: 25, providers: ["PUBLIC_WEB"], paidProviders: false, scheduledCrawl: false, ...expansion },
+    priority: 22.8, ...overrides,
+  };
+}
+const signed = (payload: Record<string, unknown>, options: { key?: string; at?: number } = {}) => {
+  const { body, timestamp, signature } = buildNexusEnvelope(payload, options.key ?? secret, String(Math.floor((options.at ?? now) / 1000)));
+  return new Request("https://aire.test/api/nexus/research-job", { method: "POST", body, headers: { "content-type": "application/json", "x-nexus-timestamp": timestamp, "x-nexus-signature": signature } });
+};
+
+function syntheticResult(request: SourceDiscoveryRequest, links: Array<[string, string[]]>) {
+  return {
+    contractVersion: CONTRACTS.SOURCE_DISCOVERY_RESULT_V1, discoveryRequestId: request.discoveryRequestId, idempotencyKey: request.idempotencyKey,
+    correlationId: request.correlationId, subjectReference: request.subjectReference,
+    source: { verifiedUrl: request.verifiedSourceUrl, finalUrl: request.verifiedSourceUrl, observedAt: "2026-12-14T11:00:00.000Z", sourceHash: createHash("sha256").update(request.verifiedSourceUrl).digest("hex") },
+    crawl: { status: "COMPLETED", warnings: [], requestCount: 5, pageCount: 3, bytesRead: 9_000, redirects: 0, blockedCount: 0, retryable: false },
+    identityFacts: [], publicContacts: [], venueFacts: [], imageCandidates: [], evidenceRefs: [],
+    eventCandidates: links.map(([performer, urls]) => ({
+      title: `${performer} live`, sourceEventUrl: `https://harbour-rooms.example/events/${performer.toLowerCase().replace(/\W+/g, "-")}`,
+      sourcePageUrl: "https://harbour-rooms.example/events", performers: [performer], outboundArtistUrls: urls, ticketUrl: null,
+      sourceFingerprint: createHash("sha256").update(performer).digest("hex"), observedAt: "2026-12-14T11:00:00.000Z",
+    })),
+  };
+}
+
+async function setup() {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, per_origin_active_leases = 2, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const client = pgliteClient(db);
+  const executed: string[] = [];
+  const resultStore = new InMemoryNexusResultStore();
+  const executeSourceDiscovery = async (input: unknown) => {
+    const request = input as SourceDiscoveryRequest;
+    executed.push(request.verifiedSourceUrl);
+    return request.verifiedSourceUrl.startsWith("https://harbour-rooms.example")
+      ? syntheticResult(request, [["Cairn Echo", ["https://cairnecho.example/"]], ["Millgate Tones", ["https://millgatetones.example/"]]])
+      : syntheticResult(request, [["Cairn Echo", ["https://cairn-echo-fanclub.example/"]]]);
+  };
+  const deps = {
+    enabled: true, secret, store, now: () => now,
+    readTree: researchJobReader(client),
+    foreignClaimable: foreignClaimableCounter(client, () => new Date(now + 60_000)),
+    run: (workerId: string, batchSize: number) => runPipelineWorker({ store, resultStore, executeSourceDiscovery: executeSourceDiscovery as any, workerId, batchSize, maxBatches: 1 }),
+  };
+  const call = async (request: Request, opts: Partial<typeof deps> = {}) => {
+    const response = await handleResearchJobRequest(request, { ...deps, ...opts });
+    return { status: response.status, body: await response.json() as any };
+  };
+  return { db, store, call, executed };
+}
+const rows = async (db: PGlite, sql: string, params: unknown[] = []) => (await db.query<any>(sql, params)).rows;
+
+test("research job lane fails closed: off by default, signed only, contract and bounds checked", async () => {
+  const { call, db } = await setup();
+  assert.equal((await call(signed(job()), { enabled: false })).status, 404);
+  assert.equal((await call(new Request("https://aire.test/x", { method: "POST", body: JSON.stringify({ payload: job() }) }))).body.code, "NEXUS_SIGNATURE_REQUIRED");
+  assert.equal((await call(signed(job(), { key: "wrong" }))).body.code, "NEXUS_SIGNATURE_INVALID");
+  assert.equal((await call(signed(job(), { at: now - 10 * 60_000 }))).body.code, "NEXUS_TIMESTAMP_EXPIRED");
+  assert.equal((await call(signed({ ...job(), contractVersion: "nexus.research-request.v1" }))).status, 422);
+  for (const [bad, reason] of [
+    [job({}, { maxRequests: 41 }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
+    [job({}, { maxDepth: 2 }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
+    [job({}, { providers: ["PUBLIC_WEB", "BRAVE_SEARCH"] }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
+    [job({}, { paidProviders: true }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
+    [job({}, { scheduledCrawl: true }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
+    [job({ programme: "RESOURCES" }), "RESEARCH_JOB_PROGRAMME_NOT_ACCEPTED"],
+    [job({ subject: { ...job().subject, siteIdentityStatus: "UNSUPPORTED" } }), "RESEARCH_JOB_SITE_NOT_RESEARCHABLE"],
+    [job({ source: { ...job().source, url: "http://harbour-rooms.example/" } }), "PIPELINE_SOURCE_URL_INVALID"],
+  ] as const) {
+    const { status, body } = await call(signed(bad));
+    assert.equal(status, 422, JSON.stringify(body));
+    assert.deepEqual([body.state, body.reason], ["REFUSED", reason]);
+  }
+  assert.equal((await rows(db, "select count(*)::int n from aire_pipeline_work_item"))[0].n, 0, "nothing refused was queued");
+});
+
+test("submit → named batch → result: bounded crawl, one follow-up researched, evidence reused, no paid call", async () => {
+  const { call, db, executed } = await setup();
+  const accepted = await call(signed(job()));
+  assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+  assert.equal(accepted.body.state, "ACCEPTED");
+  assert.equal(accepted.body.nextAction, "EVENT_DISCOVERY");
+  const replay = await call(signed(job()));
+  assert.equal(replay.body.state, "DUPLICATE", "a repeated key queues nothing new");
+  const [budget] = await rows(db, "select max_depth, max_spawned, max_requests, max_pages, provider_allowances from aire_pipeline_expansion_budget");
+  assert.deepEqual([budget.max_depth, budget.max_spawned, budget.max_requests, budget.max_pages, budget.provider_allowances], [1, 1, 40, 25, ["PUBLIC_WEB"]]);
+
+  const pending = await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RESULT", idempotencyKey: `nexus-research:${JOB_KEY}:1`, jobKey: JOB_KEY }));
+  assert.equal(pending.body.state, "ACCEPTED");
+
+  // RUN refuses while another product's work is claimable, so it never drains another programme's queue.
+  const otherDb = await setup();
+  await intakeObservation({ idempotencyKey: "obs-other-0001", originatingProduct: "ai_revenue_engine", observationKind: "SOURCE_URL", subjectEntityType: "VENUE",
+    subjectLabel: "Other Hall", sourceUrl: "https://other-hall.example/", sourceClass: "OPERATOR_SUPPLIED", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"] }, otherDb.store);
+  assert.equal((await otherDb.call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1" }))).body.code, "AIRE_RESEARCH_JOB_OTHER_WORK_QUEUED");
+
+  const run = (batchSize = 5) => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize }));
+  const first = await run();
+  assert.equal(first.body.claimed, 1);
+  const second = await run();
+  assert.equal(second.body.claimed, 1, "exactly one follow-up fits the budget");
+  assert.equal((await run()).body.claimed, 0);
+  assert.deepEqual(executed, ["https://harbour-rooms.example/", "https://cairnecho.example/"]);
+
+  const result = (await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RESULT", idempotencyKey: `nexus-research:${JOB_KEY}:1`, jobKey: JOB_KEY }))).body;
+  assert.equal(result.contractVersion, "nexus.research-job-result.v1");
+  assert.equal(result.state, "COMPLETED");
+  assert.equal(result.visits.length, 2);
+  assert.deepEqual(result.visits.map((v: any) => [v.depth, v.outcome, v.sourceUrl]), [[0, "OK", "https://harbour-rooms.example/"], [1, "OK", "https://cairnecho.example/"]]);
+  assert.deepEqual(result.followUps.map((f: any) => [f.url, f.state, f.depth]), [
+    ["https://cairnecho.example/", "SUCCEEDED", 1],
+    ["https://millgatetones.example/", "STOPPED", 1],
+  ]);
+  assert.equal(result.usage.paidProviderCalls, 0);
+  assert.ok(result.usage.requests <= 40 && result.usage.pages <= 25, JSON.stringify(result.usage));
+  for (const d of result.discovered) assert.equal(d.canonicalEntityId, undefined, "AIRE asserts no canonical identity");
+  assert.equal(result.authority, "AIRE_PROPOSALS_NEXUS_DECIDES_IDENTITY");
+
+  // A second attempt of the same subject is deduplicated onto the earlier observation: no new crawl.
+  const attempt2 = await call(signed(job({ idempotencyKey: `nexus-research:${JOB_KEY}:2`, attempt: 2 })));
+  assert.equal(attempt2.body.state, "COMPLETED", JSON.stringify(attempt2.body));
+  assert.match(attempt2.body.reason, /earlier observation carries the work|reused instead of re-crawling/);
+  assert.equal(executed.length, 2, "no new request");
+});
+
+test("result mapping: relationships become discovered references without identity; restricted and failed visits classified", () => {
+  const entity = (id: string, label: string, kind: string) => ({ id, label, kind, official_url: null });
+  const work = (id: string, depth: number, state: string, extra: Record<string, unknown> = {}) => ({
+    id, idempotency_key: id, depth, parent_work_id: depth ? "w0" : null, state, subject_label: id, subject_entity_type: "VENUE",
+    payload: { verifiedSourceUrl: `https://${id}.example/` }, result_ref: null, result_summary: { replayed: id === "w0" }, usage: { requests: 7, pages: 3 },
+    last_error_code: null, completed_at: "2026-12-14T11:00:00.000Z", updated_at: "2026-12-14T11:00:00.000Z", expansion_budget_id: "b", ...extra,
+  });
+  const tree: JobTree = {
+    observation: null, budget: null,
+    items: [work("w0", 0, "SUCCEEDED"), work("w1", 1, "DEAD", { last_error_code: "SOURCE_ROBOTS_DISALLOWED" }), work("w2", 1, "DEAD", { last_error_code: "SOURCE_FAILED" })],
+    relationships: [{ work_item_id: "w0", relation: "PERFORMED_AT", source_url: "https://w0.example/events", from: entity("e1", "Cairn Echo", "artist"), to: entity("e2", "Harbour Rooms", "venue") }],
+  };
+  const r = researchJobResult(JOB_KEY, tree);
+  assert.equal(r.state, "COMPLETED");
+  assert.deepEqual(r.visits.map((v) => [v.outcome, v.fromCache]), [["OK", true], ["RESTRICTED", false], ["PERMANENT_FAILURE", false]]);
+  assert.deepEqual(r.discovered.map((d: any) => [d.name, d.category, d.relation]), [["Cairn Echo", "ARTIST", "PERFORMED_AT:Harbour Rooms"], ["Harbour Rooms", "VENUE", "PERFORMED_AT:Cairn Echo"]]);
+  assert.deepEqual(r.usage, { requests: 21, pages: 9, paidProviderCalls: 0 });
+});

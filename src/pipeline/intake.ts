@@ -2,7 +2,7 @@
 // record the observation -> submit at most one bounded work item. Recording an observation never
 // creates a prospect, account, contact, opportunity or communication.
 import { createHash } from "node:crypto";
-import { validateObservation, type ObservationInput, type WorkSubmission } from "./contracts.ts";
+import { validateObservation, type ExpansionPolicy, type ObservationInput, type WorkSubmission } from "./contracts.ts";
 import { candidateSubjectKeys, resolveIdentity } from "./identity.ts";
 import { routeObservation, type RouteDecision } from "./routing.ts";
 import type { PipelineStore, RecordResult, SubmitResult } from "./store.ts";
@@ -47,7 +47,9 @@ export function operatorObservation(body: Record<string, unknown>, userId: strin
   };
 }
 
-export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext): Promise<IntakeResult> {
+// A root submission may narrow its expansion budget below the default (a signed Nexus research job
+// carries its own bounds). It never widens it: the database budget and hard limits still apply.
+export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext, rootPolicy?: ExpansionPolicy): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
   const identity = resolveIdentity(observation, lookup);
@@ -80,8 +82,9 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
   const effectiveAction = recorded.nextAction;
   let work: SubmitResult | null = null;
   if (recorded.outcome === "CREATED" && effectiveAction === decision.nextAction && decision.work) {
+    const root = !expansion && rootPolicy && decision.work.expansion ? { ...decision.work, expansion: { ...rootPolicy } } : decision.work;
     const submission: WorkSubmission = {
-      ...decision.work,
+      ...root,
       observationId: recorded.observationId,
       ...(expansion ? {
         expansion: null,
@@ -91,8 +94,8 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
         priority: Math.max(0, decision.work.priority - 10 * expansion.depth),
       } : {}),
       payload: {
-        ...decision.work.payload,
-        expansionMaxDepth: expansion ? expansion.expansionMaxDepth : decision.work.expansion?.maxDepth ?? 0,
+        ...root.payload,
+        expansionMaxDepth: expansion ? expansion.expansionMaxDepth : root.expansion?.maxDepth ?? 0,
       },
     };
     work = await store.submitWork(submission);
