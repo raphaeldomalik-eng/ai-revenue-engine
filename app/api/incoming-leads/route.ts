@@ -1,3 +1,4 @@
+import { directProgress } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
 import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
@@ -47,6 +48,14 @@ export async function GET(request: Request) {
   if (access.error) return access.error;
   const url = new URL(request.url);
   if (url.searchParams.get("view") === "meta") return NextResponse.json({ access: access.access });
+  if (url.searchParams.get("view")==="direct-progress") {
+    const result=await client.from("incoming_leads")
+      .select("id,display_name,organisation_name,owner_id,stage,lead_classification,current_intent,next_action,follow_up_at,hold_reason,product_opportunity_id,conversion_reference,highest_intent_source_category,latest_source_category,communication_policy",{count:"exact"})
+      .eq("is_test",false).in("highest_intent_source_category",["DEMO_REQUEST","TALK_TO_SALES"]).limit(1000);
+    if (result.error || !result.data || result.count!==result.data.length)
+      return NextResponse.json({message:"Complete direct enquiry totals unavailable."},{status:503});
+    return NextResponse.json(directProgress(result.data),{headers:{"Cache-Control":"private, no-store"}});
+  }
   const leadId = url.searchParams.get("leadId");
   if (leadId) {
     const [{ data: lead, error: leadError }, { data: changes, error: changesError }, { data: notes, error: notesError }, { data: submissions, error: submissionsError }, { data: activities, error: activitiesError }, { data: members, error: membersError }] = await Promise.all([

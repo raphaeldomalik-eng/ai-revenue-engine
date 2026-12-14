@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
+import { directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
 
 const lead={id:"a",owner_id:"owner",stage:"NEW",next_action:"Verify need",follow_up_at:"2030-01-01T12:00:00Z",lead_classification:"GENUINE_PROSPECT"};
 const plan:Change={id:"plan",actor_id:"director",action:"SET_WORK_PLAN",created_at:"2026-01-01",new_values:lead};
@@ -33,4 +33,19 @@ test("holds, exclusions, service and opportunities route separately",()=>{
   }
   assert.equal(commercialReview({...lead,stage:"TRIAL_ACTIVE"},[]).role,"Inbound & Response Agent");
   assert.equal(commercialReview({...lead,product_opportunity_id:"o"},[]).role,"Opportunity Manager");
+});
+
+test("direct progression separates service, holds, unassigned work and referenced conversions",()=>{
+  const direct={...lead,highest_intent_source_category:"DEMO_REQUEST",product_opportunity_id:"opp"};
+  const r=directProgress([direct,{...direct,id:"b",owner_id:null},{...direct,id:"c",stage:"TRIAL_ACTIVE"},
+    {...direct,id:"d",hold_reason:"Review"},{...direct,id:"e",stage:"CONVERTED",conversion_reference:"receipt"},
+    {...direct,id:"f",stage:"CONVERTED"},{...direct,id:"g",is_test:true},lead],new Date("2031-01-01"));
+  assert.deepEqual([r.total,r.open,r.held,r.active,r.planned,r.overdue,r.unassigned,r.opportunities,r.converted,r.referenced],
+    [6,3,1,2,1,1,1,1,2,1]);
+  assert.deepEqual(r.decisions.map(d=>d.leadId),["a","b"]);
+});
+
+test("same UTC deadline survives database and browser formats but time changes invalidate",()=>{
+  assert.equal(commercialReview({...lead,follow_up_at:"2030-01-01T12:00:00.000+00:00"},[plan,accept]).status,"Accepted");
+  assert.equal(commercialReview({...lead,follow_up_at:"2030-01-01T12:01:00Z"},[plan,accept]).status,"Confirm work plan");
 });

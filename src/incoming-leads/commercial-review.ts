@@ -11,7 +11,7 @@ export function reviewNote(plan:string, decision:string, evidence:string) {
   return prefix+plan+" · "+decision+" · "+evidence.trim();
 }
 function samePlan(a:AttentionLead|undefined,b:AttentionLead) {
-  return a?.id===b.id && a.owner_id===b.owner_id && a.follow_up_at===b.follow_up_at &&
+  return a?.id===b.id && a.owner_id===b.owner_id && Date.parse(a.follow_up_at??'')===Date.parse(b.follow_up_at??'') &&
     a.next_action===b.next_action && a.product_opportunity_id===b.product_opportunity_id &&
     a.stage===b.stage && a.lead_classification===b.lead_classification && !a.hold_reason;
 }
@@ -65,4 +65,24 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
   return {role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
     why:attention?.why || (lead.product_opportunity_id?"Linked opportunity on record.":"Review the recorded lead history."),
     next:blocked?goal:outcome && current?"Review the result and update the plan or stage.":attention?.nextStep || lead.next_action || "Set a dated work plan."};
+}
+
+// S1 / S8: measure unique lead records, keeping customer declarations separate
+// from financial attribution. Never infer conversations from a contact mark.
+export function directProgress(rows:(AttentionLead & {conversion_reference?:string|null})[],now=new Date()) {
+  const leads=rows.filter(l=>!l.is_test && ["DEMO_REQUEST","TALK_TO_SALES"].includes(l.highest_intent_source_category??""));
+  const open=leads.filter(l=>!isExcludedClassification(l.lead_classification??"NEEDS_REVIEW") &&
+    !["LOST","DISQUALIFIED","CONVERTED"].includes(l.stage??"") && leadSegment(l)==="NEW_PROSPECT");
+  const held=open.filter(l=>l.hold_reason);
+  const active=open.filter(l=>!l.hold_reason);
+  const plan=active.filter(l=>l.owner_id && l.next_action?.trim() && Number.isFinite(Date.parse(l.follow_up_at??"")));
+  const conversions=leads.filter(l=>l.stage==="CONVERTED");
+  return {total:leads.length,open:open.length,held:held.length,active:active.length,
+    unassigned:active.filter(l=>!l.owner_id).length,planned:plan.length,
+    overdue:plan.filter(l=>Date.parse(l.follow_up_at!)<now.getTime()).length,
+    opportunities:new Set(leads.map(l=>l.product_opportunity_id).filter(Boolean)).size,
+    converted:conversions.length,referenced:conversions.filter(l=>l.conversion_reference?.trim()).length,
+    decisions:active.map(l=>assessLeadAttention(l,now)).filter(item=>item!==null)
+      .sort((a,b)=>a.rank-b.rank || (a.dueAt??"~").localeCompare(b.dueAt??"~") || a.leadId.localeCompare(b.leadId))
+      .slice(0,5).map(({leadId,name,organisation,why,nextStep})=>({leadId,name,organisation,why,nextStep}))};
 }

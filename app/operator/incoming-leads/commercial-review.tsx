@@ -37,3 +37,33 @@ export function CommercialReview({lead,changes,userId,members,disabled,save}:{
     </details>}
   </section>;
 }
+
+export function DirectProgress() {
+  const [report,setReport]=useState<ReturnType<typeof import("../../../src/incoming-leads/commercial-review").directProgress>>();
+  const [status,setStatus]=useState("");
+  async function read(){
+    setStatus("Loading");
+    setReport(undefined);
+    try {
+      const res=await fetch("/api/incoming-leads?view=direct-progress",{cache:"no-store"});
+      if(!res.ok) throw new Error();
+      const data=await res.json();
+      if(!Array.isArray(data.decisions)) throw new Error();
+      setReport(data);
+      setStatus("");
+    } catch { setStatus("Complete direct enquiry figures unavailable."); }
+  }
+  return <section className="incoming-detail-card" aria-label="Direct sales enquiries">
+    <button type="button" className="operator-button secondary" disabled={status==="Loading"} onClick={()=>void read()}>
+      {report?"Refresh direct enquiry review":"Review demo and sales enquiries"}</button>
+    <span role="status">{status}</span>
+    {report && <>
+      <p>All dates · {report.total} non-test leads with a demo or sales request as their highest intent, across all queue filters.</p>
+      <p>{report.open} open prospects including {report.held} held · {report.unassigned} unassigned · {report.planned} of {report.active} active with a dated plan · {report.overdue} overdue plans</p>
+      <p>{report.opportunities} distinct linked opportunities · {report.converted} recorded conversions, {report.referenced} with a reference. Revenue and conversations require separate evidence.</p>
+      {report.decisions.length>0 && <><strong>Next decisions · up to five</strong>
+        <ol>{report.decisions.map(d=><li key={d.leadId}><a className="table-action" href={"/operator/incoming-leads/"+encodeURIComponent(d.leadId)}>{d.organisation} · {d.name}</a>
+          <p>{d.why} {d.nextStep}</p></li>)}</ol></>}
+    </>}
+  </section>;
+}
