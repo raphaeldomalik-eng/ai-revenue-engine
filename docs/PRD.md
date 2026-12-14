@@ -1,6 +1,6 @@
 # AI Revenue Engine — Product Charter
 
-**Status:** Active product definition V2  
+**Status** Historical V2 charter. [AIRE Master PRD V3](PRD/v3/D-master.md) controls from 14 December 2026. See [adoption and retained specifications](PRD/v3/ADOPTION.md).
 **Initial commercial product:** Event Suite  
 **Platform scope:** Prestige Nexus, AI Revenue Engine, Event Suite / Resources, Last Train Home, Ticket Report, Prestige Global Live Discovery  
 **Primary architecture:** [AIRE Platform Pipeline & Execution PRD V1](PRD/aire-platform-pipeline-v1.md)

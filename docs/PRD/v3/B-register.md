@@ -1,5 +1,7 @@
 # B · Requirements reconciliation register
 
+Adopted 14 December 2026. [Delivery evidence and outcome IDs](H-outcomes.md) bind S1–S10 to the existing acceptance requirements. The dated baseline below remains unchanged.
+
 [Adoption and precedence](ADOPTION.md) · [Operator Workspace reconciliation](G-workspace.md) · [Atlas workstreams](F-roadmap.md)
 
 [Findings and source index](README.md) · [Normative V3](D-master.md) · [Adjacent changes](E-amendments.md) · [Delivery priorities](F-roadmap.md)

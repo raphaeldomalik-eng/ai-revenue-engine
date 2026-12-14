@@ -1,8 +1,8 @@
 # D · AIRE Master Product Requirements V3
 
-Proposed for review · 14 December 2026 · [Evidence](README.md) · [Traceability](B-register.md) · [Architecture](C-architecture.md) · [Measurement](F-roadmap.md)
+Adopted · controlling product specification · 14 December 2026 · [Evidence](README.md) · [Traceability](B-register.md) · [Architecture](C-architecture.md) · [Measurement](F-roadmap.md)
 
-This specification describes intended behaviour. It grants no release, spending, access, publication or contact authority. Retain [V2](../../PRD.md), [Pipeline](../aire-platform-pipeline-v1.md), [Prospecting](../ai-revenue-prospecting-v1.md), [Workforce](../ai-revenue-workforce-v1.md), [ICP](../direct-prospecting-icp-v1.md), [Operator UX](../ai-revenue-operator-ui-ux-v1.md) and [Market Test](../market-test-operating-protocol-v1.md) as controlling detail until adoption. Preserve narrower restrictions and refer conflicts to the decision owner.
+This specification describes intended behaviour. It grants no release, spending, access, publication or contact authority. Retain [V2](../../PRD.md), [Pipeline](../aire-platform-pipeline-v1.md), [Prospecting](../ai-revenue-prospecting-v1.md), [Workforce](../ai-revenue-workforce-v1.md), [ICP](../direct-prospecting-icp-v1.md), [Operator UX](../ai-revenue-operator-ui-ux-v1.md) and [Market Test](../market-test-operating-protocol-v1.md) as subordinate detail under the adoption record. Preserve narrower restrictions and refer conflicts to the decision owner.
 
 The [adoption record](ADOPTION.md) defines precedence. Retain the separate [Operator Workspace V1](../../product/operator-workspace-v1-prd.md) and [its full crosswalk](G-workspace.md) alongside Operator UI/UX.
 

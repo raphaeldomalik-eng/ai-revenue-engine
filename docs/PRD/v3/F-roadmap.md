@@ -2,6 +2,8 @@
 
 14 December 2026 · [Adoption](ADOPTION.md) · [Audit and receipts](README.md) · [Register](B-register.md) · [PRD](D-master.md) · [Workspace](G-workspace.md)
 
+**Adopted on 14 December.** Use [outcome IDs, current checkpoints and acceptance evidence](H-outcomes.md) in the existing delivery channel. The underlying ten slices remain unchanged.
+
 Atlas coordinates dependencies and collects evidence through the existing owners. Don retains commercial ownership. Raphael remains the signed reviewer until delegated. This document creates no jobs, permissions, tickets, conversation threads or release slots. Continue approved programmes in parallel within their existing bounds. Where no active assignment could be confirmed, retain the item for the incumbent domain owner to reconcile before scheduling. No fresh release claim follows from a merge.
 
 ## Five concurrent workstreams
@@ -35,7 +37,7 @@ Each slice has one home. Other streams consume its receipts. Priorities reflect 
 
 | Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
 |---|---|---|
-| S7 P1 · Nexus music incumbent, PI music analyst and AIRE broker custodian | O for [regional cohort](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/138#issuecomment-7693726656) and [PI cache handover](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/20#issuecomment-7694341047). [PI #76](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/76) and [#77](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/77) merged for projection work. The same #137 job pair in S5 owns the bounded research path | Continue existing qualification experiments using retained evidence. Explain one artist decision, excluding weak legacy and duplicate signals. Separately trace one article to two correct credits, syndication, correction and restricted contact denial. Reuse the authorised six-job acceptance if applicable. No new cohort or credit allowance |
+| S7 P1 · Nexus music incumbent, PI music analyst and AIRE broker custodian | O for [regional cohort](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/138#issuecomment-7693726656) and [PI cache handover](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/20#issuecomment-7694341047). [PI #76](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/76) and [#77](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/77) merged for projection work. [PI #78](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/78) merged. [PI #79](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/79) is the existing Version A experiment, open at this check. The same #137 job pair in S5 owns the bounded research path | Continue existing qualification experiments using retained evidence. Explain one artist decision, excluding weak legacy and duplicate signals. Separately trace one article to two correct credits, syndication, correction and restricted contact denial. Reuse the authorised six-job acceptance if applicable. No new cohort or credit allowance |
 
 ### 5. Operator experience
 

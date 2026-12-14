@@ -4,7 +4,7 @@
 
 [Audit](README.md) · [Authority](C-architecture.md) · [V3](D-master.md)
 
-Proposals only. Preserve the native identifiers and existing restrictions. The links identify the editions reviewed. Each amendment closes a specific break in a journey. Where a duty already exists, add proof to the existing duty.
+Owner-directed incorporation pending separate Nexus and PI documentation receipts. See the [shared handoff](https://github.com/raphaeldomalik-eng/Prestige-Nexus/issues/137#issuecomment-7708008232). Preserve the native identifiers and existing restrictions. The links identify the editions reviewed. Each amendment closes a specific break in a journey. Where a duty already exists, add proof to the existing duty.
 
 ## Nexus
 

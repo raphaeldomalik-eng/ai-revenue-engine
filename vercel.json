@@ -19,7 +19,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "main": false
+      "main": false,
+      "docs/aire-master-prd-v3": false
     }
   }
 }
