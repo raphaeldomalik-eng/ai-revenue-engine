@@ -14,7 +14,7 @@ import { CHARTMETRIC_PROVIDER_ID } from "./contracts.ts";
  */
 const CHARTMETRIC_API_BASE = "https://api.chartmetric.com";
 const ALLOW_LIST_PATH_RE =
-  /^\/api\/(genres|artist\/list\/filter|artist\/(?:[0-9]{1,12}(?:\/cmStats|\/stat\/[a-z_]+|\/tracks|\/albums|\/top-tracks\/[a-z]+|\/(?:spotify|applemusic|deezer|amazon|youtube|soundcloud)\/(?:current|past)\/playlists|\/(?:where-people-listen|instagram-audience-stats|tiktok-audience-stats|youtube-audience-stats)|\/similar-artists\/by-configurations|\/[a-z_]+\/charts)?|[a-z]+\/[A-Za-z0-9_-]{1,64}\/get-ids)|track\/[A-Za-z0-9_-]{1,32}\/[a-z]+\/stats\/(?:highest-playcounts|most-history))$/;
+  /^\/api\/(genres|artist\/list\/filter|artist\/(?:[0-9]{1,12}(?:\/cmStats|\/stat\/[a-z_]+|\/tracks|\/albums|\/top-tracks\/[a-z]+|\/(?:spotify|applemusic|deezer|amazon|youtube|soundcloud)\/(?:current|past)\/playlists|\/(?:where-people-listen|instagram-audience-stats|tiktok-audience-stats|youtube-audience-stats|market-coverage-views\/youtube)|\/similar-artists\/by-configurations|\/[a-z_]+\/charts)?|[a-z]+\/[A-Za-z0-9_-]{1,64}\/get-ids)|track\/[A-Za-z0-9_-]{1,32}\/[a-z]+\/stats\/(?:highest-playcounts|most-history))$/;
 
 export type ChartmetricRateLimitState = {
   limit: number | null;

@@ -13,6 +13,7 @@ import {
   handleChartmetricBrokerHttpRequest,
   handleChartmetricStatusHttpRequest,
 } from "../src/nexus/chartmetric/broker.ts";
+import { createAireChartmetricTransport } from "../src/nexus/chartmetric/transport.ts";
 import { executeDueChartmetricRefreshes } from "../src/nexus/chartmetric/scheduler.ts";
 
 const NOW_ISO = "2026-12-02T18:00:00.000Z";
@@ -248,6 +249,7 @@ test("enforces tariff/stat-path gates and conservative vs pre-dispatch failure a
       ["ARTIST_TOP_TRACKS", { chartmetricArtistId: "5712820", source: "cm", limit: 5 }, "/api/artist/5712820/top-tracks/cm", 1],
       ["ARTIST_PLAYLISTS", { chartmetricArtistId: "5712820", platform: "spotify", status: "current", limit: 100, offset: 0, sortColumn: "followers", playlistKind: "editorial" }, "/api/artist/5712820/spotify/current/playlists", 2],
       ["ARTIST_AUDIENCE", { chartmetricArtistId: "5712820", source: "instagram", geoOnly: false }, "/api/artist/5712820/instagram-audience-stats", 2],
+      ["ARTIST_AUDIENCE", { chartmetricArtistId: "5712820", source: "youtube_market_coverage", since: "2025-12-14", until: "2026-12-14", duration: "monthly" }, "/api/artist/5712820/market-coverage-views/youtube", 2],
       ["ARTIST_CHARTS", { chartmetricArtistId: "5712820", chartType: "applemusic_top", since: "2025-12-03", until: "2026-12-02" }, "/api/artist/5712820/applemusic_top/charts", 1],
       ["ARTIST_SIMILAR", { chartmetricArtistId: "5712820", audience: "high", genre: "medium", musicality: "medium", limit: 20, offset: 0 }, "/api/artist/5712820/similar-artists/by-configurations", 1],
       ["TRACK_DETAIL", { chartmetricTrackId: "12345", platform: "spotify", mode: "most-history", field: "streams", since: "2025-12-03", until: "2026-12-02" }, "/api/track/12345/spotify/stats/most-history", 1],
@@ -402,4 +404,42 @@ test("HMAC-signed broker and status HTTP handlers reject unsigned callers and ne
   assert.equal(signedBroker.status, 409);
   const brokerBody = await signedBroker.json();
   assert.equal(brokerBody.reasonCode, "CHARTMETRIC_LIVE_DISABLED");
+});
+
+test("youtube_market_coverage validates params, enforces premium gate, and passes transport allow-list", async () => {
+  assert.throws(
+    () =>
+      validateChartmetricBrokerRequest(
+        makeRequest({
+          operation: "ARTIST_AUDIENCE",
+          params: { chartmetricArtistId: "12653520", source: "youtube_market_coverage" },
+          gates: { discoveryTariffApproved: false, statPathConfirmed: false, premiumEntitlementConfirmed: false },
+        }),
+      ),
+    (err: unknown) => err instanceof ChartmetricBrokerContractError && err.code === "CHARTMETRIC_PREMIUM_ENTITLEMENT_UNVERIFIED",
+  );
+
+  assert.throws(
+    () =>
+      validateChartmetricBrokerRequest(
+        makeRequest({
+          operation: "ARTIST_AUDIENCE",
+          params: { chartmetricArtistId: "12653520", source: "youtube_market_coverage", duration: "hourly" },
+          gates: { discoveryTariffApproved: false, statPathConfirmed: false, premiumEntitlementConfirmed: true },
+        }),
+      ),
+    (err: unknown) => err instanceof ChartmetricBrokerContractError && err.code === "CHARTMETRIC_MARKET_COVERAGE_DURATION_INVALID",
+  );
+
+  const stub = createStubChartmetricFetcher();
+  const transport = createAireChartmetricTransport({
+    refreshToken: "test-refresh-token",
+    fetcher: stub.fetcher,
+    now: () => NOW_MS,
+  });
+  const okRes = await transport.getJson("/api/artist/12653520/market-coverage-views/youtube", {
+    since: "2025-12-14",
+    until: "2026-12-14",
+  });
+  assert.equal(okRes.ok, true);
 });
