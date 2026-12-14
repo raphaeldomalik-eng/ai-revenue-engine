@@ -1,0 +1,802 @@
+[
+  {
+    "category": "Hotels and hospitality",
+    "batch": 1,
+    "stratum": "London",
+    "candidateId": "68e835e0-6c89-41cc-8255-dd4b87bfb4db",
+    "name": "CHANCERY ROSEWOOD HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 2,
+    "stratum": "South East and East",
+    "candidateId": "186e035d-e7c9-4834-8773-8f45bafed28a",
+    "name": "THE MITRE HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 3,
+    "stratum": "South West",
+    "candidateId": "902ba0d2-1795-4724-81c0-0eede9210d7e",
+    "name": "THE FALMOUTH HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 4,
+    "stratum": "Midlands",
+    "candidateId": "27a83b5d-f676-4dd1-b35b-4e7101f4d5bd",
+    "name": "THE PARK HOUSE HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 5,
+    "stratum": "North",
+    "candidateId": "20620858-a577-4dbf-a829-8cb1258aa30d",
+    "name": "CHILTON COUNTRY HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 1,
+    "stratum": "Wales",
+    "candidateId": "0794e7b8-f5c0-46f1-8004-6becd7715e39",
+    "name": "HOLIDAY INN",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 2,
+    "stratum": "Scotland",
+    "candidateId": "4d1d4157-72f5-44fc-9602-9712d9c98e3c",
+    "name": "Barony Castle Hotel",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 3,
+    "stratum": "Northern Ireland",
+    "candidateId": "1df71b02-2156-42cd-b6f9-84c4af5b1240",
+    "name": "Maldron Hotel Belfast City",
+    "city": "Belfast"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 4,
+    "stratum": "No postcode held",
+    "candidateId": "3ca96a5d-bb2d-4678-9d75-5067bc052ae3",
+    "name": "The Bull Inn",
+    "city": "Paisley"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 5,
+    "stratum": "London",
+    "candidateId": "fadc063d-e850-4870-8462-9c24f5e65648",
+    "name": "SHERLOCK HOLMES HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 1,
+    "stratum": "South East and East",
+    "candidateId": "f42613c5-b4e6-47cf-bc95-0fc53d28a5a2",
+    "name": "OXFORD BELFRY HOTEL AND",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 2,
+    "stratum": "South West",
+    "candidateId": "112a273c-7db8-4ed8-a222-105a5814e5cf",
+    "name": "QUEEN`S COURT HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 3,
+    "stratum": "Midlands",
+    "candidateId": "c1d2c654-b477-4e2d-8c6e-645a000dc611",
+    "name": "Holiday Inn Express Walsall",
+    "city": "Walsall"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 4,
+    "stratum": "North",
+    "candidateId": "2eb30566-c05b-4153-bb6e-23a883670e80",
+    "name": "HERRIOTS HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 5,
+    "stratum": "Wales",
+    "candidateId": "4fd2f97b-8274-4be5-a482-acc1712488bf",
+    "name": "ASHBURNHAM HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 1,
+    "stratum": "Scotland",
+    "candidateId": "32f7e18f-73ec-47d4-b17e-ae602da51302",
+    "name": "Glen Clova Hotel",
+    "city": "Dundee"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 2,
+    "stratum": "Northern Ireland",
+    "candidateId": "f7cd8eb8-7360-4f94-bb9c-2b8099b8b613",
+    "name": "Millbrook Lodge",
+    "city": "Belfast"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 3,
+    "stratum": "No postcode held",
+    "candidateId": "90ac6dea-6644-4e93-b7d3-d33f348a25d2",
+    "name": "Commercial Inn",
+    "city": "Letham"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "da72c19a-078d-4a2b-a11b-c3ecda89b772",
+    "name": "ONE ALDWYCH HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Hotels and hospitality",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "16d821e2-99c1-4da8-a6c3-78f7ddd8298e",
+    "name": "THE PHEASANT HOTEL",
+    "city": "-"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 1,
+    "stratum": "London",
+    "candidateId": "e00ac2b7-b2fa-4e7c-bbdb-5b3b203cc7e6",
+    "name": "The Peoples Park Tavern",
+    "city": "London"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 2,
+    "stratum": "South East and East",
+    "candidateId": "6ad39b65-0d8e-4c67-b964-4206f1bdfceb",
+    "name": "Regus Potters Bar High Street",
+    "city": "Enfield"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 3,
+    "stratum": "South West",
+    "candidateId": "ae1044ea-1f89-4d26-8e88-2a62bdf5b25c",
+    "name": "Bar Beyond",
+    "city": "Bournemouth"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 4,
+    "stratum": "Midlands",
+    "candidateId": "398a5ca0-17f6-4099-bfae-d958009cc77a",
+    "name": "All Bar One Brindley Place",
+    "city": "Birmingham"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 5,
+    "stratum": "North",
+    "candidateId": "c5c218b0-922d-4dc3-8cdb-7a11363c1e28",
+    "name": "PUPA Restaurant & Bar",
+    "city": "Manchester"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 1,
+    "stratum": "Wales",
+    "candidateId": "ae4e114e-8e4e-4a6c-9024-0c98271bdf8a",
+    "name": "DNC BAR",
+    "city": "Cardiff"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 2,
+    "stratum": "Scotland",
+    "candidateId": "47f23bea-5dcf-45f7-a08c-b3942f9a2378",
+    "name": "Merchants Restaurant",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 3,
+    "stratum": "Northern Ireland",
+    "candidateId": "0eeb2412-59f0-4e32-88d5-d10f80db4539",
+    "name": "Betty's Cafe & Bistro",
+    "city": "Belfast"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 4,
+    "stratum": "No postcode held",
+    "candidateId": "8ee646cc-6361-4097-99d8-efced5725d73",
+    "name": "Cheetahs Bar & Grill",
+    "city": "Porthcawl"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 5,
+    "stratum": "London",
+    "candidateId": "e8c4e081-4ffc-4574-990a-c70a93a568ee",
+    "name": "Kks Cafe Bar Grill",
+    "city": "London"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 1,
+    "stratum": "South East and East",
+    "candidateId": "24e0f098-d60e-4b7e-a048-1a3e903ea2fd",
+    "name": "Lost And Found Taproom",
+    "city": "Brighton"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 2,
+    "stratum": "South West",
+    "candidateId": "829fca1f-5d77-4c01-b9fc-d95fb7aa010c",
+    "name": "THE COVE CAFE",
+    "city": "-"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 3,
+    "stratum": "Midlands",
+    "candidateId": "8e6c3979-1326-4315-b6a0-6e4fa6d882dd",
+    "name": "BREWHOUSE AND KITCHEN",
+    "city": "-"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 4,
+    "stratum": "North",
+    "candidateId": "02d0b4d2-9e18-4e12-8900-50ef023bf7fd",
+    "name": "Roland Arms",
+    "city": "Sheffield"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 5,
+    "stratum": "Wales",
+    "candidateId": "d8133e7d-c8de-4a3d-9dc7-8ba878563c24",
+    "name": "THOMAS ARMS",
+    "city": "-"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 1,
+    "stratum": "Scotland",
+    "candidateId": "384ef67a-23f6-4262-8918-e35496934425",
+    "name": "The Golf Tavern",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 2,
+    "stratum": "Northern Ireland",
+    "candidateId": "3d129a3b-5266-4f90-805f-0deb4d0be16c",
+    "name": "AMPM Restaurant",
+    "city": "Belfast"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 3,
+    "stratum": "No postcode held",
+    "candidateId": "8633fe05-0b2e-4571-b7f9-98c1658fb308",
+    "name": "The Olive Tree (Sergi's Tapas Bar)",
+    "city": "Spalding"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "dadd1bb4-004b-589d-9d8b-6d5b974e6052",
+    "name": "Berry and Barrel",
+    "city": "London"
+  },
+  {
+    "category": "Restaurants, pubs and bars",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "87d5f518-7e12-446a-8e42-d31d28b5e118",
+    "name": "NOTWENTY9 BAR AND",
+    "city": "-"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 1,
+    "stratum": "London",
+    "candidateId": "ee9ecd7c-8a1c-4b5d-b9c6-0468202d88ad",
+    "name": "The Royal Exchange",
+    "city": "London"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 2,
+    "stratum": "South East and East",
+    "candidateId": "b054e6b8-44e8-43e1-8334-0a5792925629",
+    "name": "Hurtwood Hideout",
+    "city": "Redhill"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 3,
+    "stratum": "South West",
+    "candidateId": "239aa676-a8c3-49c1-9aa3-dbc9a22bbde9",
+    "name": "The White Harte Bristol",
+    "city": "Bristol"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 4,
+    "stratum": "Midlands",
+    "candidateId": "11fe1da2-7756-430d-b0eb-852b361c902d",
+    "name": "Three Counties Centre",
+    "city": "Worcester"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 5,
+    "stratum": "North",
+    "candidateId": "b9fde164-c4b2-4970-abb9-d33db61f4020",
+    "name": "The New Roxy",
+    "city": "Halifax"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 1,
+    "stratum": "Wales",
+    "candidateId": "4077f5df-ee37-4211-ad0c-8577599cbffe",
+    "name": "Luna's Vegan Corner",
+    "city": "Cardiff"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 2,
+    "stratum": "Scotland",
+    "candidateId": "c9065f02-49f3-4404-bf4e-394760a35aa0",
+    "name": "Saspod Studio",
+    "city": "Glasgow"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 3,
+    "stratum": "Northern Ireland",
+    "candidateId": "aabac1d1-eccc-46b3-8dca-f1e1da0d4bee",
+    "name": "Cido Innovation Centre",
+    "city": "Belfast"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 4,
+    "stratum": "No postcode held",
+    "candidateId": "2dee55b0-9855-409b-bb32-26d2f531e650",
+    "name": "Skye Gathering Hall",
+    "city": "Portree"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 5,
+    "stratum": "London",
+    "candidateId": "81dd3b9b-9c84-4137-add5-f7a4442ff00d",
+    "name": "THE HOUSE MILL",
+    "city": "-"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 1,
+    "stratum": "South East and East",
+    "candidateId": "9c403662-5827-41a0-92c8-b1bea1e0d61d",
+    "name": "THE GREAT HOUSE AT",
+    "city": "-"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 2,
+    "stratum": "South West",
+    "candidateId": "83b285a0-c507-44a2-a560-46b695d5f75a",
+    "name": "The Royal West Of England Academy",
+    "city": "Bristol"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 3,
+    "stratum": "Midlands",
+    "candidateId": "88efb55d-65ee-4d39-908c-b4cf617021ee",
+    "name": "UBCUK Birmingham Airport/NEC",
+    "city": "Birmingham"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 4,
+    "stratum": "North",
+    "candidateId": "5422c3c6-e082-4e5e-ab14-f776acb61561",
+    "name": "The Park Suite",
+    "city": "Bradford"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 5,
+    "stratum": "Wales",
+    "candidateId": "c5532977-4007-47f8-80bd-dced67792c1f",
+    "name": "THE LLANDAFF SUITE",
+    "city": "-"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 1,
+    "stratum": "Scotland",
+    "candidateId": "115c569d-c098-427b-b238-d5cd235fb30f",
+    "name": "Innoflate Cumbernauld",
+    "city": "Glasgow"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 2,
+    "stratum": "Northern Ireland",
+    "candidateId": "419aae04-3c76-4a32-bd18-56e043a223f3",
+    "name": "1G1 Studio's Belfast",
+    "city": "Belfast"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 3,
+    "stratum": "No postcode held",
+    "candidateId": "1570af92-904b-4692-8292-c1dbaeda3d45",
+    "name": "Ye Olde Murenger House",
+    "city": "Newport"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "df202785-c87d-44b2-bc85-3ffc02156e88",
+    "name": "The Boardrooms At Barbican",
+    "city": "London"
+  },
+  {
+    "category": "Wedding and event venues",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "c5b66f31-5099-4bfd-adcb-1bf31d6ac3e1",
+    "name": "MARRIOTT HANBURY MANOR",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 1,
+    "stratum": "London",
+    "candidateId": "77924738-8f63-48d2-ace3-670060b8b2bf",
+    "name": "THE NATIONAL THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 2,
+    "stratum": "South East and East",
+    "candidateId": "de843cf6-4db3-4792-8c8c-670d675c1ff0",
+    "name": "KENNETH MORE THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 3,
+    "stratum": "South West",
+    "candidateId": "887a3a38-49ee-4b3c-bbb5-d046149ef9be",
+    "name": "THE MARINE THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 4,
+    "stratum": "Midlands",
+    "candidateId": "4f4faab6-c43e-4ba4-a24c-098dffc8ab7a",
+    "name": "Wolverhampton Grand Theatre",
+    "city": "Wolverhampton"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 5,
+    "stratum": "North",
+    "candidateId": "eb0f6270-6832-4a3b-bbca-8449fd788770",
+    "name": "CLONTER OPERA THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 1,
+    "stratum": "Scotland",
+    "candidateId": "a8731c4e-76cf-4d20-bb90-825c2300554c",
+    "name": "Edinburgh Festival Theatre",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 2,
+    "stratum": "No postcode held",
+    "candidateId": "7d0fef2a-c587-4dec-8e3e-e37f4f3b39eb",
+    "name": "Barnfield Theatre",
+    "city": "Exeter"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 3,
+    "stratum": "London",
+    "candidateId": "79175250-3d37-53be-839b-e8876fb82b97",
+    "name": "The Red Lion",
+    "city": "London"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 4,
+    "stratum": "South East and East",
+    "candidateId": "e11b28a1-faa1-4b14-9761-d4dd83514a97",
+    "name": "THE BARRANDOV OPERA",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 5,
+    "stratum": "South West",
+    "candidateId": "2f1cc46d-637b-47d0-911f-d1dfe7c7e644",
+    "name": "LANDMARK THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 1,
+    "stratum": "Midlands",
+    "candidateId": "241f0bf8-6ff3-409a-9cad-6c9fe1885f76",
+    "name": "THE ALBANY THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 2,
+    "stratum": "North",
+    "candidateId": "e6e007b4-6efe-49f9-86d5-1585ad0549ae",
+    "name": "THE HIPPODROME THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 3,
+    "stratum": "Scotland",
+    "candidateId": "4894e625-fb6a-409a-83d1-aa861ff2adde",
+    "name": "Church Hill Theatre",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "fd918bf7-f447-4b2e-accd-db42fec05e82",
+    "name": "Bloomsbury Theatre",
+    "city": "London"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "334e1895-51ef-497e-ad1e-351c45aabf49",
+    "name": "THE THEATRE CHIPPING",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 1,
+    "stratum": "South West",
+    "candidateId": "d80cbcb2-32b9-432b-9063-faf45b96f63e",
+    "name": "Tobacco Factory Theatres",
+    "city": "Bristol"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 2,
+    "stratum": "Midlands",
+    "candidateId": "940fdb0a-56b3-41de-93f5-1c4fa5a88383",
+    "name": "The Birmingham Repertory Theatre",
+    "city": "Birmingham"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 3,
+    "stratum": "North",
+    "candidateId": "287dd337-0189-4618-95e6-deca27f0aa5f",
+    "name": "STEPHEN JOSEPH THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "dd1e6a94-b5c8-4425-b01c-5ac4146b88af",
+    "name": "THE BROADWAY THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Theatres and live music",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "b71d523b-53de-44fb-9de1-d44aebf006ee",
+    "name": "NORWICH PUPPET THEATRE",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 1,
+    "stratum": "London",
+    "candidateId": "b3a70264-8c4c-41ac-9a58-06a001855f91",
+    "name": "LEA ROWING CLUB",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 2,
+    "stratum": "South East and East",
+    "candidateId": "fd86413b-02f0-4e8d-a4c8-3ec82cea7464",
+    "name": "Batchworth Park Golf Club",
+    "city": "Watford"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 3,
+    "stratum": "South West",
+    "candidateId": "9722bbbc-f4b4-4cb8-8e40-cd0d140e87aa",
+    "name": "WELLWORTHY SPORTS AND",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 4,
+    "stratum": "Midlands",
+    "candidateId": "3e406b20-8309-4af6-bdcb-e6ed3f9bba00",
+    "name": "WEST MIDLANDS GOLF CLUB",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 5,
+    "stratum": "North",
+    "candidateId": "404c4659-0d49-48dc-b924-5ed6caf85435",
+    "name": "CREWE ALEXANDRA FOOTBALL",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 1,
+    "stratum": "Wales",
+    "candidateId": "14817d69-c852-45a2-aaf8-9949dc1f5663",
+    "name": "WEST MONMOUTHSHIRE GOLF",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 2,
+    "stratum": "Scotland",
+    "candidateId": "d2dd604b-e624-5ae9-b55c-45d92cd780ae",
+    "name": "Elgin Library",
+    "city": "Elgin"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 3,
+    "stratum": "No postcode held",
+    "candidateId": "38916122-70e9-4efd-a741-b4ea370f9854",
+    "name": "Glenn Social & Sports Club",
+    "city": "Watford"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 4,
+    "stratum": "London",
+    "candidateId": "87d240b7-4898-56fa-ad52-221456c86109",
+    "name": "Staffordshire St",
+    "city": "London"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 5,
+    "stratum": "South East and East",
+    "candidateId": "1a0019c3-51bd-464d-aa43-35d96d96dd11",
+    "name": "BLAKES GOLF CLUB",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 1,
+    "stratum": "South West",
+    "candidateId": "87f4902c-3852-4d6e-89a5-5def416de281",
+    "name": "DAINTON PARK GOLF CLUB",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 2,
+    "stratum": "Midlands",
+    "candidateId": "9430443e-654b-4680-b7f4-9e7e1be198b7",
+    "name": "PRIDE PARK STADIUM",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 3,
+    "stratum": "North",
+    "candidateId": "86acb9b3-2272-4c66-83b6-899d01e0d5c1",
+    "name": "ROMANBY GOLF AND COUNTRY",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 4,
+    "stratum": "Wales",
+    "candidateId": "9abde536-b48c-44bb-8133-77766066c9d3",
+    "name": "CARDIFF CITY STADIUM",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 5,
+    "stratum": "Scotland",
+    "candidateId": "b6d407b0-6b78-47d5-a6cf-b889f404479c",
+    "name": "Scottish Rugby Hospitality",
+    "city": "Edinburgh"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 1,
+    "stratum": "No postcode held",
+    "candidateId": "5a0f3afe-cee9-4f77-9c1f-ee9d15386f98",
+    "name": "Guildford Jubilee Social Club",
+    "city": "Guildford"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 2,
+    "stratum": "London",
+    "candidateId": "eed02fa1-fc37-4cfc-bc7f-8c4df0aeecbb",
+    "name": "SWISS COTTAGE LIBRARY",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 3,
+    "stratum": "South East and East",
+    "candidateId": "288a5580-3a30-447b-8982-286badbe4bf7",
+    "name": "BEARSTED GOLF CLUB",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 4,
+    "stratum": "South West",
+    "candidateId": "22ea70c9-1628-4c6a-8791-2208309661e2",
+    "name": "DARTMOUTH GOLF AND",
+    "city": "-"
+  },
+  {
+    "category": "Sports, civic and community",
+    "batch": 5,
+    "stratum": "Midlands",
+    "candidateId": "f6be55df-63e3-4067-8187-78bd8eaf922e",
+    "name": "OAKRIDGE GOLF CLUB",
+    "city": "-"
+  }
+]

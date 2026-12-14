@@ -1,0 +1,7 @@
+AIRE main 7fbd4011f54bb3aa8df8c727485548cb38377566 (merge of PR #152, head a657d4d), recorded 2026-12-13T13:30Z. Not yet deployed: latest AIRE production deployment dpl_9hCDfJQzENxcX3JZRSZpzyKkVgvb predates #151. Serving revision to be recorded before the first venue runs.
+
+Serving revision (2026-12-13T13:45Z): AIRE production dpl_126vbms5MTeUGNSidPrBVYu8d27K = main 68110b9 (7fbd401 engine + #153 provider throughput control; extraction code unchanged). Experiment not started.
+
+Serving revision (2026-12-13, post #154): AIRE production dpl_85vaJxFpcXvQMcyHBP9G6Tb3Dpv7 = main ae423df (adds standing-path adaptive budget support; extraction code unchanged from 7fbd401). Adaptive DB control installed OFF. Experiment not started.
+
+2026-12-13 retry: AIRE f9a82e0 (dpl_7HvHnfKc3pSdsHZmsN5pGjwAaNTD, PR #155); Nexus 65ded2e (PR #151); Event Suite migration resources_cohort_discovery_retry applied; 20 subjects discovery_retry_ref set. Run 1 results preserved in RUN-1-RESULTS.md.
