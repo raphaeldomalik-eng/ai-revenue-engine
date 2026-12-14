@@ -3,10 +3,11 @@ export function foundation(owner:string,accountId:string,contactId:string,opport
   return `
     create role authenticated; create role anon; create role service_role;
     create schema auth; create schema private;
+    grant usage on schema auth,private to authenticated;
     create table auth.users(id uuid primary key);
     create function auth.uid() returns uuid language sql as $$ select '${owner}'::uuid $$;
     create table public.revenue_members(user_id uuid primary key, active boolean, member_role text);
-    create function private.current_revenue_member_role() returns text language sql as $$
+    create function private.current_revenue_member_role() returns text language sql security definer set search_path=pg_catalog,public as $$
       select member_role from revenue_members where user_id=auth.uid() and active $$;
     create table accounts(id uuid primary key,name text default 'Fixture');
     create table contacts(id uuid primary key, account_id uuid, email text);

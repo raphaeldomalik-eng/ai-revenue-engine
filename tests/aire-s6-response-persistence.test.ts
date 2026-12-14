@@ -245,6 +245,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.ok(!(await queue()).some(r => r.response_id===id));
     await db.exec("reset role; update revenue_members set member_role='viewer'; set role authenticated");
     assert.equal((await queue()).length,0);
+    assert.equal(await count("outreach_responses"),0);
     await db.exec("reset role");
     assert.equal(await count("activities where activity_type='OUTREACH_RESPONSE_ACCEPTED'"),3);
     assert.equal(await count("outreach_suppressions"),2);
