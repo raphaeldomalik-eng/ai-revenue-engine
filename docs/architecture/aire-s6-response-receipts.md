@@ -1,6 +1,6 @@
 # AIRE S6 response receipts
 
-[Adopted outcome](https://github.com/raphaeldomalik-eng/ai-revenue-engine/blob/docs/aire-master-prd-v3/docs/PRD/v3/H-outcomes.md) · V3 §§15–16, V3-09, PL-16–18 and OW-07. Don retains commercial ownership. AIRE owns the local sequence, activity, review and execution decision. Approval alone never triggers a send. No automatic opportunity, contact, canonical edit or outreach is authorised.
+[Adopted outcome](https://github.com/raphaeldomalik-eng/ai-revenue-engine/blob/docs/aire-master-prd-v3/docs/PRD/v3/H-outcomes.md) Â· V3 Â§Â§15â€“16, V3-09, PL-16â€“18 and OW-07. Don retains commercial ownership. AIRE owns the local sequence, activity, review and execution decision. Approval alone never triggers a send. No automatic opportunity, contact, canonical edit or outreach is authorised.
 
 ## Boundary
 
@@ -10,7 +10,7 @@ The response POST under /api/ai-sales/outreach/responses accepts normalised enve
 
 ## Operator outcome
 
-Use the existing signed operator session and row-level security. Open work is outreach_responses with a due date and no review date, ordered by due date and receipt ID. The active sequence creator receives review responsibility where eligible. Missing owners go to the unassigned review queue. The immediate due date is a review prompt, never an outbound schedule. assign_outreach_response records a new owner and due date. review_outreach_response records a verified or dismissed result, or a referral to an existing same-account opportunity after commercial review. Review does not lift suppression or restart cancelled work. Delivery means a transport observation only. No-contact refusals hold the matching address within that account and purpose. Provider uncertainty requires reconciliation before any further action.
+Use the existing signed operator session and row-level security. WF-06 and V3-06 use outreach_response_work for a bounded, read-only list of unreviewed cases. Urgent stops precede binding or delivery exceptions, due decisions and upcoming work. Each row provides the evidence pointer, deadline and handoff state. Only the appointed active operator can call accept_outreach_response. Reassignment resets acceptance and deactivation exposes an unassigned exception. A review closes the case without lifting the stop. The active sequence creator receives review responsibility where eligible. Missing owners go to the unassigned review queue. The immediate due date is a review prompt, never an outbound schedule. assign_outreach_response records a new owner and due date. review_outreach_response records a verified or dismissed result, or a referral to an existing same-account opportunity after commercial review. Review does not lift suppression or restart cancelled work. Delivery means a transport observation only. No-contact refusals hold the matching address within that account and purpose. Provider uncertainty requires reconciliation before any further action.
 
 ## Acceptance and release
 

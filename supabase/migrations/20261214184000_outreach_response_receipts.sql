@@ -10,7 +10,7 @@ create table public.outreach_responses (
   message_id uuid references public.outreach_messages(id),
   purpose text not null, evidence_ref text not null, kind text not null,
   intent text not null, next_action text not null,
-  owner_id uuid references public.revenue_members(user_id),
+  owner_id uuid references public.revenue_members(user_id), accepted_at timestamptz,
   due_at timestamptz, observed_at timestamptz not null,
   received_at timestamptz not null default now(),
   reviewed_by uuid references public.revenue_members(user_id), reviewed_at timestamptz,
@@ -215,7 +215,8 @@ begin
   select * into r from public.outreach_responses where id=p_id for update;
   if not found or r.reviewed_at is not null or r.due_at is null then raise exception 'INVALID_REVIEW'; end if;
   if r.owner_id=p_owner and r.due_at=p_due then return; end if;
-  update public.outreach_responses set owner_id=p_owner,due_at=p_due where id=p_id;
+  update public.outreach_responses set owner_id=p_owner,due_at=p_due,
+    accepted_at=case when r.owner_id=p_owner then r.accepted_at end where id=p_id;
   insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
     values((select account_id from public.outreach_messages where id=r.message_id),
       (select contact_id from public.outreach_messages where id=r.message_id),
@@ -224,3 +225,51 @@ begin
 end $$;
 revoke all on function public.assign_outreach_response(uuid,uuid,timestamptz) from public,anon;
 grant execute on function public.assign_outreach_response(uuid,uuid,timestamptz) to authenticated;
+
+-- WF-06 / V3-06: a proposed owner is not an accepted handoff. Read through
+-- the existing authenticated operator session, independent of the send switch.
+create function public.accept_outreach_response(p_id uuid) returns void
+language plpgsql security definer set search_path = pg_catalog, public as $$
+declare r public.outreach_responses%rowtype;
+begin
+  if not exists(select 1 from public.revenue_members where user_id=auth.uid() and active and member_role in ('operator','admin'))
+    then raise exception 'OPERATOR_REQUIRED'; end if;
+  select * into r from public.outreach_responses where id=p_id and owner_id=auth.uid() for update;
+  if not found or r.reviewed_at is not null or r.due_at is null then raise exception 'NOT_ASSIGNED'; end if;
+  if r.accepted_at is not null then return; end if;
+  update public.outreach_responses set accepted_at=now() where id=p_id;
+  insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
+    values((select account_id from public.outreach_messages where id=r.message_id),
+      (select contact_id from public.outreach_messages where id=r.message_id),
+      'OUTREACH_RESPONSE_ACCEPTED','Review responsibility accepted',
+      jsonb_build_object('responseId',p_id,'owner',auth.uid()));
+end $$;
+revoke all on function public.accept_outreach_response(uuid) from public,anon;
+grant execute on function public.accept_outreach_response(uuid) to authenticated;
+
+create function public.outreach_response_work(p_limit integer default 50, p_offset integer default 0)
+returns table(response_id uuid, message_id uuid, owner_id uuid, handoff text, due_at timestamptz,
+  overdue boolean, priority text, evidence_ref text, observed_at timestamptz,
+  kind text, intent text, next_action text, remaining_count bigint)
+language sql stable security definer set search_path = pg_catalog, public as $$
+  with work as (
+    select r.*,case when member.user_id is null then 'UNASSIGNED'
+      when r.accepted_at is null then 'AWAITING_ACCEPTANCE' else 'ACCEPTED' end handoff_state,
+      case when r.kind in ('bounce','unsubscribe','complaint','refusal') then 1
+        when r.kind in ('unmatched','unknown','conflict') then 2
+        when r.due_at<=now() then 3 else 4 end urgency
+    from public.outreach_responses r
+    left join public.revenue_members member on member.user_id=r.owner_id and member.active
+      and member.member_role in ('operator','admin')
+    where r.reviewed_at is null and r.due_at is not null
+      and exists(select 1 from public.revenue_members actor where actor.user_id=auth.uid() and actor.active
+        and actor.member_role in ('operator','admin'))
+  )
+  select w.id,w.message_id,w.owner_id,w.handoff_state,w.due_at,w.due_at<=now(),
+    case w.urgency when 1 then 'STOP' when 2 then 'EXCEPTION' when 3 then 'DUE' else 'UPCOMING' end,
+    w.evidence_ref,w.observed_at,w.kind,w.intent,w.next_action,count(*) over()
+  from work w order by w.urgency,w.due_at,w.received_at,w.id
+  limit least(greatest(coalesce(p_limit,50),1),100) offset greatest(coalesce(p_offset,0),0)
+$$;
+revoke all on function public.outreach_response_work(integer,integer) from public,anon;
+grant execute on function public.outreach_response_work(integer,integer) to authenticated;
