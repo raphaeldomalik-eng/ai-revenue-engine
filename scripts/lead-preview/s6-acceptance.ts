@@ -85,14 +85,14 @@ try {
       });
       await page.goto(base+"/operator/incoming-leads");
       const panel=page.getByRole("region",{name:"Communication reviews"});
-      await expect(panel.getByText("Buying interest",{exact:false})).toBeVisible();
+      await expect(panel.getByText("sales · Buying interest",{exact:true})).toBeVisible();
       await panel.locator("summary").click();
       await panel.getByText("Accept responsibility").click();
-      await expect(panel.getByText("accepted ·",{exact:false})).toBeVisible();
+      await expect(panel.getByText(/^You · accepted · Overdue /)).toBeVisible();
       if (!(await panel.locator("details").evaluate(node=>node.hasAttribute("open")))) await panel.locator("summary").click();
       await panel.locator('select[name="decision"]').selectOption("REFERRED");
-      await panel.getByLabel("Opportunity for referral only").selectOption(opportunity);
-      await panel.getByLabel("Outcome and evidence").fill("Synthetic demo request verified");
+      await panel.locator('select[name="opportunity"]').selectOption(opportunity);
+      await panel.locator('textarea[name="feedback"]').fill("Synthetic demo request verified");
       await panel.getByText("Record outcome").click();
       await expect(panel.getByText("No reviews in this selection.")).toBeVisible();
       await panel.getByRole("button",{name:"Completed"}).click();
