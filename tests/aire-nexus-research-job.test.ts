@@ -92,7 +92,8 @@ async function setup() {
   const deps = {
     enabled: true, secret, store, now: () => now,
     readTree: researchJobReader(client),
-    foreignClaimable: foreignClaimableCounter(client, () => new Date(now + 60_000)),
+    // Queue availability is stamped by PostgreSQL at insertion. Only envelope signing uses the frozen clock.
+    foreignClaimable: foreignClaimableCounter(client),
     run: (workerId: string, batchSize: number) => runPipelineWorker({ store, resultStore, executeSourceDiscovery: executeSourceDiscovery as any, workerId, batchSize, maxBatches: 1 }),
   };
   const call = async (request: Request, opts: Partial<typeof deps> = {}) => {

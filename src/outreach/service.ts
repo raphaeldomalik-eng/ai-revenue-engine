@@ -30,8 +30,12 @@ export async function sendApprovedOutreachMessage(client: SupabaseClient, messag
   await assertNoBlockedProspect(client, message.account_id);
   const { data: sequence, error: sequenceError } = await client.from("outreach_sequences").select("status").eq("id", message.sequence_id).single();
   if (sequenceError) throw sequenceError;
-  const { data: suppression } = await client.from("outreach_suppressions").select("id").eq("account_id", message.account_id).eq("active", true).or(`contact_id.is.null,contact_id.eq.${message.contact_id ?? "00000000-0000-0000-0000-000000000000"}`).limit(1).maybeSingle();
-  if (suppression) throw new Error("OUTREACH_STOPPED_SUPPRESSED");
+  // Only a successful, explicitly empty result proves that no active stop was found.
+  const lookup = await client.from("outreach_suppressions").select("id").eq("account_id", message.account_id).eq("active", true).or(`contact_id.is.null,contact_id.eq.${message.contact_id ?? "00000000-0000-0000-0000-000000000000"}`).limit(1);
+  if (lookup?.status !== 200 || lookup.error !== null || !Array.isArray(lookup.data)) {
+    throw new Error("OUTREACH_SUPPRESSION_CHECK_FAILED");
+  }
+  if (lookup.data.length > 0) throw new Error("OUTREACH_STOPPED_SUPPRESSED");
   if (!canSendMessage(message, sequence.status, false, false, eligibility)) throw new Error(message.status !== "APPROVED" ? "OUTREACH_APPROVAL_REQUIRED" : "OUTREACH_RECIPIENT_UNKNOWN");
   const recipient = knownRecipient(message.recipient_email);
   if (!recipient) throw new Error("OUTREACH_RECIPIENT_UNKNOWN");
