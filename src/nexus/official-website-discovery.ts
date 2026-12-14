@@ -16,6 +16,7 @@ import { executeSourceDiscoveryRequest, InMemoryNexusResultStore, type NexusResu
 import { locationCandidateTerms, nameMatches, verifyFirstPartyIdentity, withinAcceptedSite } from "./public-web.ts";
 import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import type { ContactPurpose } from "./source-discovery/extractors/resources.ts";
+import { assessGroupPropertyPage, propertyScopeFor, withinPropertyScope } from "./source-discovery/property-scope.ts";
 import type { CachedDocument, DocumentCache, FetchedDocument } from "./source-discovery/types.ts";
 import { createSerperPublicWebSearchProvider, isPublicWebSearchBudgetExhausted, serperApiKeyFromEnv } from "./search/serper-public-web-search.ts";
 import { acceptHeldVenueEmail, acceptVenueEmail, candidateRejection, distinctiveNameTokens, isGenericVenueName, isLabelSplitFragment, registrableDomain } from "./venue-email.ts";
@@ -153,7 +154,10 @@ type CrawledContact = { type: "EMAIL" | "PHONE" | "CONTACT_FORM"; value: string;
 // an email must also pass venue-mailbox acceptance.
 export function acceptCrawledContacts(result: Pick<ReturnType<typeof validateSourceDiscoveryResult>, "source" | "publicContacts">, venueName: string, fallbackEvidenceRef: string) {
   const siteDomain = registrableDomain(new URL(result.source.finalUrl).hostname);
-  const onVerifiedSite = (value: string | null | undefined) => { try { return registrableDomain(new URL(value!).hostname) === siteDomain; } catch { return false; } };
+  // A venue page on a multi-property operator site: only contacts published inside the venue's own path prefix count.
+  // Operator-shared pages may be read, but a group contact directory never supplies this venue's contact.
+  const propertyScope = propertyScopeFor(result.source.verifiedUrl ?? result.source.finalUrl, venueName);
+  const onVerifiedSite = (value: string | null | undefined) => { try { return registrableDomain(new URL(value!).hostname) === siteDomain && (!propertyScope || withinPropertyScope(value!, propertyScope)); } catch { return false; } };
   const contacts: CrawledContact[] = [];
   let rejectedEmails = 0;
   const pageEmails = result.publicContacts.filter((item) => item.type === "EMAIL").map((item) => ({ value: item.value.toLowerCase(), sourceUrl: item.sourceUrl }));
@@ -235,10 +239,18 @@ export function siteOperatedBySubject(venueName: string, finalUrl: string, ident
 
 export function assessWebsiteIdentity(input: { venueName: string; country: "GB" | "ZA"; heldAddress: string | null; context: IdentityContext; finalUrl: string; identityFacts: Array<{ fieldName: string; value: unknown; sourceUrl?: string }>;contactObservations?:Array<{label?:string|null;sourceUrl:string;evidenceRef?:string}>;
   /** True for a candidate that came from a web search. Held and Nexus-verified websites keep their existing evidence path. */
-  requireOperatedSite?: boolean }) {
+  requireOperatedSite?: boolean;
+  /** Fetched pages of this crawl; lets the group-property rule read the page's own title, H1 and text. */
+  documents?: Array<{ url: string; body: string; kind?: string }> }): { verified: boolean; state: "SELECTED" | "REJECTED" | "UNVERIFIED"; reason: string; path: string | null; signals: string[]; nameSignal: boolean; scopeUrl?: string } {
   if (candidateRejection(input.finalUrl)) return { verified: false, state: "REJECTED" as const, reason: "REDIRECTED_TO_NON_FIRST_PARTY_HOST", path: null, signals: [] as string[], nameSignal: false };
   const heldPostcode=postcodeOf(input.heldAddress,input.country);
   const acceptedScope=input.context.existingFacts?.find(f=>f.fieldName==='acceptedWebsiteScope'&&f.evidenceRef)?.value;
+  // A venue's page on a multi-property operator site (oetkerhotels.com/hotels/the-lanesborough/) is that venue's
+  // website only under the strict same-page rule in property-scope.ts, and then only as its path prefix. A failed
+  // group check adds no acceptance; the ordinary evidence paths below run unchanged.
+  const group=assessGroupPropertyPage({venueName:input.venueName,country:input.country,heldAddress:input.heldAddress,pageUrl:input.finalUrl,identityFacts:input.identityFacts,documents:input.documents});
+  if(group.applicable&&group.verified&&(typeof acceptedScope!=='string'||withinAcceptedSite(input.finalUrl,acceptedScope)))
+    return {verified:true,state:'SELECTED' as const,reason:'VERIFIED_DIRECT',path:'DIRECT',signals:group.signals,nameSignal:true,scopeUrl:group.scopeUrl};
   const acceptedOperator=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true)&&input.context.existingFacts?.some(f=>f.fieldName==='acceptedWebsiteAssociation'&&Boolean((f.value as Record<string,unknown>)?.operatorName));
   const sitePostcodes=input.identityFacts.filter(f=>f.fieldName==='address'&&typeof f.value==='string'&&(typeof acceptedScope!=='string'||!f.sourceUrl||withinAcceptedSite(f.sourceUrl,acceptedScope))).map(f=>postcodeOf(f.value as string,input.country)).filter(Boolean) as string[];
   // A domain that spells every distinctive word of the venue name (wyllyottstheatre.co.uk) is the venue's own.
@@ -322,6 +334,8 @@ export function candidateFrom(result: PublicWebSearchResult, rank: number, name:
   const host = normalise(domainTarget).replace(/\s+/g, "");
   if (domainNameTokens(name).some((token) => token.length >= 4 && host.includes(token))) { score += 2; reasons.push("DOMAIN_NAME_ALIGNMENT"); }
   else if (domainIsAcronym(name, reg)) { score += 2; reasons.push("DOMAIN_ACRONYM_ALIGNMENT"); }
+  // A venue-named page on a multi-property operator domain; it still has to pass the group-property rule.
+  else if (propertyScopeFor(parsed.toString(), name)) { score += 2; reasons.push("PROPERTY_PATH_ALIGNMENT"); }
   if (result.title && distinctiveNameTokens(name).every((token) => normalise(result.title!).includes(token))) { score += 1; reasons.push("TITLE_NAME_ALIGNMENT"); }
   if (EVENT_DETAIL_PATH.test(parsed.pathname)) { score -= 2; reasons.push("EVENT_DETAIL_PATH_DEPRIORITISED"); }
   return { url: result.url.slice(0, 4096), origin, source: "PUBLIC_WEB_SEARCH", rank, state: "NOT_EVALUATED", reasons, score };
@@ -431,6 +445,34 @@ export async function executeOfficialWebsiteDiscovery(input: unknown, options: O
   let nameAligned = 0;
   let evaluated = 0;
 
+  const verifyPropertyPage = async (candidate: Candidate, entryUrl: string, scopeUrl: string, budget: CrawlBudget) => {
+    let output;
+    try {
+      output = await crawlVerifiedSource({ verifiedUrl: entryUrl, scopeUrl, requestedExtractors: ["IDENTITY"], budget, subjectType: request.subject.entityType, fetchImpl: options.fetchImpl, resolveHost: options.resolveHost, terminalUrlHistory });
+    } catch {
+      crawl.unavailable += 1;
+      candidate.state = "UNVERIFIED";
+      candidate.reasons.push("CRAWL_UNAVAILABLE");
+      return;
+    }
+    crawl.requestCount += output.stats.requestCount;
+    if (!output.documents.length) {
+      if (output.stats.status === "BLOCKED") { crawl.blocked += 1; candidate.reasons.push("CRAWL_BLOCKED"); }
+      else { crawl.unavailable += 1; candidate.reasons.push("CRAWL_UNAVAILABLE"); }
+      candidate.state = "UNVERIFIED";
+      return;
+    }
+    evaluated += 1;
+    const extracted = extractFromFetchedDocuments(output.documents, ["IDENTITY", "SOURCE_CLASSIFICATION"]);
+    const assessment = assessWebsiteIdentity({ venueName: identity.venueName, country: identity.country, heldAddress, context: verificationContext, finalUrl: output.finalUrl, identityFacts: extracted.identityFacts, requireOperatedSite: candidate.source === "PUBLIC_WEB_SEARCH", documents: output.documents });
+    if (assessment.nameSignal) nameAligned += 1;
+    candidate.reasons.push(assessment.reason);
+    if (!assessment.verified) { candidate.state = assessment.state; return; }
+    // Only a page proven by the group-property rule carries a path scope; any other accepted page keeps today's origin scope.
+    const finalUrl = assessment.scopeUrl && withinPropertyScope(output.finalUrl, assessment.scopeUrl) ? assessment.scopeUrl : output.finalUrl;
+    verified.push({ candidate, finalUrl, documents: output.documents, path: assessment.path, signals: assessment.signals });
+  };
+
   const verifyCandidate = async (candidate: Candidate) => {
     if (!crawlAllowed) { candidate.reasons.push("PUBLIC_WEB_NOT_AUTHORISED"); return; }
     crawl.verificationCrawls += 1;
@@ -444,6 +486,11 @@ export async function executeOfficialWebsiteDiscovery(input: unknown, options: O
       !EVENT_DETAIL_PATH.test(new URL(deepUrl).pathname) &&
       !/\.pdf(?:$|\?)/i.test(deepUrl),
     );
+    // A venue page on a multi-property operator site is verified from that page alone, crawled inside its own
+    // path prefix: the operator homepage and sibling properties are never fetched or used as evidence.
+    const propertyEntry = candidate.source === "PUBLIC_WEB_SEARCH" ? deepUrl : heldCrawlUrl(candidate.url);
+    const propertyScope = propertyEntry && !EVENT_DETAIL_PATH.test(new URL(propertyEntry).pathname) && !/\.pdf(?:$|\?)/i.test(propertyEntry) ? propertyScopeFor(propertyEntry, identity.venueName) : null;
+    if (propertyScope) return verifyPropertyPage(candidate, propertyEntry!, propertyScope, budget);
     let output;
     try {
       output = await crawlVerifiedSource({ verifiedUrl: candidate.source === "PUBLIC_WEB_SEARCH" ? candidate.origin! : heldCrawlUrl(candidate.url), requestedExtractors: ["IDENTITY"], budget, subjectType: request.subject.entityType, fetchImpl: options.fetchImpl, resolveHost: options.resolveHost, terminalUrlHistory });

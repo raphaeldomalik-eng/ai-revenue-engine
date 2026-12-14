@@ -8,6 +8,7 @@ import type {CrawlInput} from './source-discovery/types.ts';
 import {discoverOrganisationSource,type OrganisationSeedOptions} from "./organisation-source-seed.ts";
 import type { ProviderResult, ResearchContext } from "./executor.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "./venue-email.ts";
+import { propertyScopeFor } from "./source-discovery/property-scope.ts";
 
 export type PublicWebProviderOptions = {
   auditCapture?: CrawlInput['auditCapture'];
@@ -440,6 +441,8 @@ export function createPublicWebProvider(options: PublicWebProviderOptions = {}) 
         renderAdapter: options.renderAdapter,
         renderPolicy: options.renderPolicy,
         venueName: targetName(request, context) ?? '',
+        // A venue page on a multi-property operator site is crawled only inside its own path prefix.
+        ...(propertyScopeFor(website, targetName(request, context)) ? { scopeUrl: propertyScopeFor(website, targetName(request, context))! } : {}),
         seedUrls: (context.existingFacts ?? []).filter(f => f.fieldName === 'sourceSeedUrl' && typeof f.value === 'string' && f.evidenceRef && request.existingEvidenceRefs.includes(f.evidenceRef)).map(f => f.value as string),
       });
       await options.onCrawl?.(crawl);
@@ -498,6 +501,7 @@ export function createPublicWebProvider(options: PublicWebProviderOptions = {}) 
           crawlStatus: crawl.stats.status,
           crawlStopReason: crawl.observability?.stopReason,
           grantedOrigins: crawl.observability?.grantedOrigins,
+          ...(crawl.observability?.verifiedScope ? { verifiedScope: { kind: crawl.observability.verifiedScope.kind, url: crawl.observability.verifiedScope.url } } : {}),
           verificationPath: verification.path,
           verificationSignals: verification.signals,
           sourceHashes: crawl.documents.map((item) => item.sourceHash),
