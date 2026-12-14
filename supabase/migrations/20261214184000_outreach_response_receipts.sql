@@ -28,13 +28,13 @@ create policy "operators read response evidence" on public.outreach_responses fo
 -- A claim alone never authorises transport. Linearise the final handoff with stops.
 alter table public.outreach_messages add column dispatch_started_at timestamptz;
 create function private.serialize_outreach_stop() returns trigger language plpgsql security definer
-set search_path = pg_catalog, public as $
+set search_path = pg_catalog, public as $$
 begin
   if new.active then
     perform pg_advisory_xact_lock(hashtextextended(new.account_id::text,6));
   end if;
   return new;
-end $;
+end $$;
 create trigger outreach_stop_guard before insert or update on public.outreach_suppressions
 for each row execute function private.serialize_outreach_stop();
 

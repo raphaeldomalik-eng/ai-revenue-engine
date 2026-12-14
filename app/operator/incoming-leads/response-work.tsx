@@ -77,7 +77,7 @@ export function ResponseWork({data,mine,label}:{data:TodayData;mine:boolean;labe
         const urgent = ["STOP","EXCEPTION"].includes(r.priority);
         return <li key={r.response_id} className={"attention-card "+(!done && (urgent||r.overdue)?"attention-urgent":"attention-review")}>
           <span className="attention-rank">{offset+i+1}</span>
-          <div className="attention-body">
+          <div className="attention-body" style={{overflowWrap:"anywhere"}}>
             <div className="attention-title"><strong>{r.account_name||"Unmatched message"}</strong>
               <span>{words(r.purpose)} · {r.kind==="interested"?"Buying interest":words(r.kind)}</span>
               <span className="attention-reason">{done ? words(r.decision||"completed") : urgent ? "Urgent review" : "Decision needed"}</span>
@@ -88,7 +88,7 @@ export function ResponseWork({data,mine,label}:{data:TodayData;mine:boolean;labe
             {r.opportunity_id && <p>Referred to Don · Opportunity {r.opportunity_id}</p>}
             <details><summary>{done?"Evidence":"Review and assign"} · {date(r.observed_at)}</summary>
               <p>Evidence reference {r.evidence_ref}</p>
-              {!done && <fieldset disabled={busy}>
+              {!done && <fieldset disabled={busy} style={{minWidth:0,overflowWrap:"anywhere"}}>
                 <legend>Review only. No messages will be sent.</legend>
                 <form onSubmit={e=>{e.preventDefault();void save(r.response_id,"assign",e.currentTarget);}}>
                   <label>Reviewer <select required name="owner" defaultValue={r.owner_id||""}>
@@ -105,7 +105,7 @@ export function ResponseWork({data,mine,label}:{data:TodayData;mine:boolean;labe
                     <option value="">Choose outcome</option><option value="VERIFIED">Verified</option>
                     <option value="DISMISSED">Dismissed</option>
                     {!!r.choices?.length && <option value="REFERRED">Refer to Don</option>}</select></label>
-                  {!!r.choices?.length && <label>Opportunity for referral only <select name="opportunity">
+                  {!!r.choices?.length && <label>Opportunity for referral only <select style={{maxWidth:"100%"}} name="opportunity">
                     <option value="">No referral</option>{r.choices.map(o=><option key={o.id} value={o.id}>{words(o.stage)} · {o.id}</option>)}
                   </select></label>}
                   <label>Outcome and evidence <textarea required name="feedback" maxLength={500}/></label>
