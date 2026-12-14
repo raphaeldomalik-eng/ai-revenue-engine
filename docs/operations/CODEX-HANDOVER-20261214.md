@@ -166,6 +166,10 @@ Two generated stubs were set aside in `stash@{0}` ("closeout-20261214"), with no
 - Batch 2 is activated (20 subjects). Its timers `batch2a` and `batch2b` run every 15 minutes on SA; 2a lost the 11:00 lease race and retries automatically.
 - Batches 3–5 are not activated, and their timers are disabled.
 - **The next operator** (Codex) checks batch 2 against the stop rules, then activates batches 3, 4 and 5 one at a time (section 3 and the Nexus runbook).
-- Mareida and Spices are on the retry timer.
+- **Mareida and Spices** (`8acbe3e0`, `6228caed`) are on the retry timer.
+  - **Correction at 11:10 UTC:** until then the retry timer had refused every tick since 06:50 with `COHORT_SUBJECTS_NOT_ACTIVATED: 0/2`. Its manifest has no `qualityExperimentId`, so activation is read under `uk-second-20-scheduled-retries-20261214`, which had no rows.
+  - Both subjects are now activated under that experiment (expiry 2026-12-20, same retry reference).
+  - Due: Mareida at 15:56 UTC on 14 Dec, Spices at 03:27 UTC on 15 Dec.
+  - **Codex:** confirm both receipts after those times.
 
 **SA timer operating change.** The 15-minute cadence drop-in and live-only timers are documented in Nexus branch `docs/sa-executor-operating-route` (41cd46e). It could not open as a PR because the Nexus lane is occupied by #177. Open it once #177 clears.
