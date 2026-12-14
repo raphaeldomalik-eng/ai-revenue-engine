@@ -7,7 +7,7 @@ import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, typ
 import type {CrawlInput} from './source-discovery/types.ts';
 import {discoverOrganisationSource,type OrganisationSeedOptions} from "./organisation-source-seed.ts";
 import type { ProviderResult, ResearchContext } from "./executor.ts";
-import { acceptVenueEmail, distinctiveNameTokens } from "./venue-email.ts";
+import { acceptVenueEmail, distinctiveNameTokens, INTERCHANGEABLE_VENUE_SUFFIXES } from "./venue-email.ts";
 import { propertyScopeFor } from "./source-discovery/property-scope.ts";
 
 export type PublicWebProviderOptions = {
@@ -49,13 +49,6 @@ const SOCIAL_HOSTS = new Set([
   "youtube.com",
   "tiktok.com",
   "linktr.ee",
-]);
-const INTERCHANGEABLE_VENUE_SUFFIXES = new Set([
-  "venue", "venues", "centre", "center", "hall", "halls", "room", "rooms", "space", "spaces",
-  "function", "functions", "event", "events", "estate", "farm", "lodge", "hotel", "guesthouse",
-  "inn", "resort", "retreat", "garden", "gardens", "park", "club", "group", "bar", "lounge",
-  "restaurant", "cafe", "bistro", "grill", "theatre", "theater", "studio", "studios", "house",
-  "manor", "villa", "villas", "court", "place", "pavilion", "arena",
 ]);
 const COUNTRY_AND_PROVINCE_STOP_WORDS = new Set([
   "south africa", "uk", "united kingdom", "england", "scotland", "wales", "northern ireland",
