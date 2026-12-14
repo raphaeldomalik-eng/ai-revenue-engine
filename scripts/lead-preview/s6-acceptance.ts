@@ -8,8 +8,8 @@ import pg from "pg";
 import { foundation } from "../../tests/fixtures/s6-foundation.ts";
 
 const {PGPORT, PGHOST, PGUSER, PGPASSWORD} = process.env;
-assert.ok(PGPORT && Number(PGPORT)>=5432 && PGUSER && PGPASSWORD && ["localhost","127.0.0.1"].includes(PGHOST??""));
-const options = {host:"127.0.0.1",port:Number(PGPORT),user:PGUSER,password:PGPASSWORD,database:"postgres",statement_timeout:5000};
+assert.ok(PGPORT && Number(PGPORT)>=5432 && PGUSER && PGPASSWORD && (PGHOST==="localhost" || PGHOST==="127.0.0.1" || PGHOST?.startsWith("/")));
+const options = {host:PGHOST,port:Number(PGPORT),user:PGUSER,password:PGPASSWORD,database:"postgres",statement_timeout:5000};
 const a = new pg.Client(options), b = new pg.Client(options);
 const owner=randomUUID(), account=randomUUID(), contact=randomUUID(), opportunity=randomUUID();
 const sequence=randomUUID(), sent=randomUUID(), claim=randomUUID();
@@ -56,7 +56,7 @@ try {
   await b.query("set role authenticated");
   const base="http://127.0.0.1:3186";
   const server=spawn(process.execPath,["node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3186"],
-    {stdio:"inherit",env:{PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:"1"}});
+    {stdio:"inherit",env:{NODE_ENV:"production",PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:"1"}});
   try {
     await expect.poll(async()=>fetch(base+"/operator/incoming-leads").then(r=>r.status).catch(()=>0),{timeout:20000}).toBe(200);
     const browser=await chromium.launch({channel:"chrome"});
