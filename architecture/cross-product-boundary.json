@@ -22,6 +22,8 @@
     "event-suite.incoming-lead.v1",
     "nexus.research-request.v1",
     "nexus.research-result.v1",
+    "nexus.research-job.v1",
+    "nexus.research-job-result.v1",
     "nexus.source-discovery-request.v1",
     "nexus.source-discovery-result.v1",
     "nexus.source-discovery-result.v2",
