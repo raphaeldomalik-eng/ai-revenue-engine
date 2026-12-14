@@ -1,0 +1,68 @@
+import { assessLeadAttention, leadSegment, type AttentionLead } from "./attention.ts";
+import { isExcludedClassification } from "./workspace.ts";
+
+export type Change = {
+  id:string; actor_id:string; action:string; created_at:string;
+  previous_values?:AttentionLead; new_values?:AttentionLead & {note?:string};
+};
+export const results = ["Next step agreed","Awaiting evidence","Decision needed","No further action"] as const;
+const prefix = "Work review · ";
+export function reviewNote(plan:string, decision:string, evidence:string) {
+  return prefix+plan+" · "+decision+" · "+evidence.trim();
+}
+function samePlan(a:AttentionLead|undefined,b:AttentionLead) {
+  return a?.id===b.id && a.owner_id===b.owner_id && a.follow_up_at===b.follow_up_at &&
+    a.next_action===b.next_action && a.product_opportunity_id===b.product_opportunity_id &&
+    a.stage===b.stage && a.lead_classification===b.lead_classification && !a.hold_reason;
+}
+
+// Only the RPC's stored actor and locked before-image can substantiate a handoff.
+// An operator statement never counts as a contact, conversion or attributed revenue.
+export function commercialReview(lead:AttentionLead, changes:Change[], now=new Date()) {
+  const attention=assessLeadAttention(lead,now);
+  const service=leadSegment(lead)!=="NEW_PROSPECT";
+  const blocked=!!lead.is_test || !!lead.hold_reason ||
+    isExcludedClassification(lead.lead_classification??"NEEDS_REVIEW") ||
+    ["CONVERTED","LOST","DISQUALIFIED"].includes(lead.stage??"");
+  const role=blocked?"Human Commercial Owner":service?"Inbound & Response Agent":
+    lead.product_opportunity_id?"Opportunity Manager":
+    lead.lead_classification==="GENUINE_PROSPECT"?"Commercial Researcher":"Inbound & Response Agent";
+  const goal=blocked?"Review the restriction. No commercial action.":
+    service?"Resolve the service or trial request.":lead.product_opportunity_id?
+    "Agree the next opportunity milestone.":"Confirm fit and decide whether to qualify.";
+  const history=[...changes].sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at));
+  let plan:Change|undefined;
+  let accepted:Change|undefined;
+  let outcome:Change|undefined;
+  const completed:{decision:string;evidence:string;at:string;owner:string;action:string}[]=[];
+  for(const row of history) {
+    if(row.action!=="ADD_NOTE") {
+      if(row.action==="SET_WORK_PLAN" || (plan && (!row.new_values || !plan.new_values ||
+        !samePlan(row.new_values,plan.new_values)))) {
+        plan=row.action==="SET_WORK_PLAN"?row:undefined;
+        accepted=outcome=undefined;
+      }
+      continue;
+    }
+    const snapshot=plan?.new_values;
+    const note=row.new_values?.note;
+    if(!plan || outcome || !snapshot?.owner_id || snapshot.id!==lead.id || row.actor_id!==snapshot.owner_id ||
+      !samePlan(row.previous_values,snapshot) || typeof note!=="string" || !snapshot.next_action?.trim() ||
+      !snapshot.follow_up_at || !note.startsWith(prefix+plan.id+" · ")) continue;
+    const [decision,...parts]=note.slice((prefix+plan.id+" · ").length).split(" · ");
+    const evidence=parts.join(" · ").trim();
+    if(!evidence) continue;
+    if(decision==="Accepted" && !accepted) accepted=row;
+    else if(accepted && Date.parse(accepted.created_at)<Date.parse(row.created_at) && results.some(v=>v===decision)) {
+      outcome=row;
+      completed.push({decision,evidence,at:row.created_at,owner:row.actor_id,action:snapshot.next_action});
+    }
+  }
+  const current=!blocked && lead.owner_id && lead.next_action?.trim() && lead.follow_up_at &&
+    plan && samePlan(plan.new_values,lead) ? plan:undefined;
+  const status=blocked?"Restricted":!lead.owner_id?"Unassigned":!current?"Confirm work plan":
+    outcome?"Outcome recorded":accepted?"Accepted":"Awaiting acceptance";
+  return {role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
+    why:attention?.why || (lead.product_opportunity_id?"Linked opportunity on record.":"Review the recorded lead history."),
+    next:blocked?goal:outcome && current?"Review the result and update the plan or stage.":attention?.nextStep || lead.next_action || "Set a dated work plan."};
+}
