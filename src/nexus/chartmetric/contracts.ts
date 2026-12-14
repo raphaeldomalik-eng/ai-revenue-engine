@@ -106,7 +106,7 @@ export type ChartmetricFanStatSource = (typeof CHARTMETRIC_FAN_STAT_SOURCES)[num
 
 const CHARTMETRIC_TOP_TRACK_SOURCES = ["cm", "youtubeforartist", "tiktok"] as const;
 const CHARTMETRIC_PLAYLIST_PLATFORMS = ["spotify", "applemusic", "deezer", "amazon", "youtube", "soundcloud"] as const;
-const CHARTMETRIC_AUDIENCE_SOURCES = ["spotify_listeners", "instagram", "tiktok", "youtube"] as const;
+const CHARTMETRIC_AUDIENCE_SOURCES = ["spotify_listeners", "instagram", "tiktok", "youtube", "youtube_market_coverage"] as const;
 const CHARTMETRIC_CHART_TYPES = ["spotify_viral_daily", "spotify_viral_weekly", "spotify_top_daily", "spotify_top_weekly", "applemusic_top", "applemusic_daily", "applemusic_albums", "itunes_top", "itunes_albums", "shazam", "beatport", "youtube", "youtube_tracks", "youtube_videos", "youtube_trends", "amazon"] as const;
 const CHARTMETRIC_TRACK_PLATFORMS = ["shazam", "spotify", "youtube", "tiktok", "genius", "soundcloud", "chartmetric", "line", "melon", "radio"] as const;
 const CHARTMETRIC_TRACK_MODES = ["highest-playcounts", "most-history"] as const;
@@ -791,6 +791,29 @@ function resolveOperationEndpoint(
       return {
         normalizedParams: { chartmetricArtistId: id, source, limit, offset, ...dateQuery() },
         endpoint: { path: `/api/artist/${id}/where-people-listen`, queryParams, estimatedCredits: 2, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2, defaultTtlHours: 24 * 30 },
+      };
+    }
+    if (source === "youtube_market_coverage") {
+      const dates = dateQuery();
+      Object.assign(queryParams, dates);
+      let duration: "daily" | "weekly" | "monthly" | "semi-yearly" | "yearly" | "all_time" | undefined;
+      if (rawParams.duration != null) {
+        duration = requireEnum(
+          rawParams.duration,
+          ["daily", "weekly", "monthly", "semi-yearly", "yearly", "all_time"] as const,
+          "CHARTMETRIC_MARKET_COVERAGE_DURATION_INVALID",
+        );
+        queryParams.duration = duration;
+      }
+      return {
+        normalizedParams: { chartmetricArtistId: id, source, ...dates, ...(duration ? { duration } : {}) },
+        endpoint: {
+          path: `/api/artist/${id}/market-coverage-views/youtube`,
+          queryParams,
+          estimatedCredits: 2,
+          estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2,
+          defaultTtlHours: 24 * 30,
+        },
       };
     }
     const audienceDate = rawParams.date == null
