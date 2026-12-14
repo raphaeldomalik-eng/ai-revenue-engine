@@ -4,8 +4,8 @@ import { receiveResponse } from "../../../../../src/outreach/responses";
 export async function POST(request: Request) {
   return receiveResponse(request, {
     enabled: process.env.AIRE_RESPONSE_INGEST_ENABLED,
-    mailbox: process.env.AIRE_RESPONSE_MAILBOX_SECRET,
-    sendgrid: process.env.AIRE_RESPONSE_DELIVERY_SECRET,
+    mailbox: process.env.AIRE_MAILBOX_PRODUCER_VERIFIED === "true" ? process.env.AIRE_RESPONSE_MAILBOX_SECRET : undefined,
+    sendgrid: process.env.AIRE_SENDGRID_EVENT_PUBLIC_KEY,
   }, async p => {
     const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

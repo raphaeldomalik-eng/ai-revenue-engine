@@ -25,12 +25,30 @@ grant select on public.outreach_responses to authenticated;
 create policy "operators read response evidence" on public.outreach_responses for select to authenticated
   using (private.current_revenue_member_role() in ('operator','admin'));
 
+-- A claim alone never authorises transport. Linearise the final handoff with stops.
+alter table public.outreach_messages add column dispatch_started_at timestamptz;
+create function private.serialize_outreach_stop() returns trigger language plpgsql security definer
+set search_path = pg_catalog, public as $
+begin
+  if new.active then
+    perform pg_advisory_xact_lock(hashtextextended(new.account_id::text,6));
+  end if;
+  return new;
+end $;
+create trigger outreach_stop_guard before insert or update on public.outreach_suppressions
+for each row execute function private.serialize_outreach_stop();
+
 -- Serialize an in-flight claim with receipt admission. Recheck after the application lookup.
 create function private.check_outreach_claim() returns trigger language plpgsql security definer
 set search_path = pg_catalog, public as $$
 begin
   if new.status <> 'SENDING' then return new; end if;
-  if tg_op='INSERT' or old.status not in ('APPROVED','SCHEDULED')
+  if old.status='SENDING' and old.dispatch_started_at is null and new.dispatch_started_at is not null then
+    new.dispatch_started_at:=clock_timestamp();
+  elsif old.dispatch_started_at is not null or new.dispatch_started_at is not null or old.status='SENDING'
+    then raise exception 'OUTREACH_INVALID_CLAIM';
+  end if;
+  if tg_op='INSERT' or old.status not in ('APPROVED','SCHEDULED','SENDING')
      or (new.account_id,new.contact_id,new.sequence_id,new.recipient_email,new.subject,new.body)
      is distinct from (old.account_id,old.contact_id,old.sequence_id,old.recipient_email,old.subject,old.body)
   then raise exception 'OUTREACH_INVALID_CLAIM'; end if;
@@ -51,7 +69,7 @@ begin
   then raise exception 'OUTREACH_CLAIM_HELD'; end if;
   return new;
 end $$;
-create trigger outreach_claim_guard before insert or update of status on public.outreach_messages
+create trigger outreach_claim_guard before insert or update on public.outreach_messages
 for each row execute function private.check_outreach_claim();
 
 create function public.record_outreach_response(p jsonb) returns uuid
@@ -76,20 +94,25 @@ begin
   if src is null or ek is null or length(ek) not between 1 and 150 or fingerprint is null
     or fingerprint !~ '^[a-f0-9]{64}$' or k is null or ref is null or length(ref) not between 1 and 150
     or not ((src='sendgrid' and k in ('delivered','bounce','unsubscribe','unknown','complaint'))
-      or (src='mailbox' and k in ('refusal','unsubscribe','interested','referral','away','ambiguous')))
+      or (src='mailbox' and k in ('refusal','unsubscribe','interested','referral','away','ambiguous','objection','information')))
   then raise exception 'INVALID_RECEIPT'; end if;
   perform pg_advisory_xact_lock(hashtextextended(src||':'||ek,7));
   select id into rid from public.outreach_responses where issuer=src and event_key=ek and digest=fingerprint;
   if found then return rid; end if;
   conflict := exists(select 1 from public.outreach_responses where issuer=src and event_key=ek);
-  perform pg_advisory_xact_lock(hashtextextended((p->>'accountId')::uuid::text,6));
+  perform pg_advisory_xact_lock(hashtextextended(account_id::text,6))
+    from public.outreach_messages where id=(p->>'messageId')::uuid;
   select * into m from public.outreach_messages where id=(p->>'messageId')::uuid for update;
   select * into s from public.outreach_sequences where id=m.sequence_id for update;
-  matched := coalesce(m.account_id=(p->>'accountId')::uuid and s.account_id=m.account_id
-    and s.id=(p->>'sequenceId')::uuid and m.contact_id is not distinct from s.contact_id
-    and m.contact_id is not distinct from (p->>'contactId')::uuid and m.channel='EMAIL'
-    and m.status in ('SENT','SENDING','FAILED') and m.provider_message_id=p->>'providerId'
-    and m.provider='sendgrid' and s.purpose=p->>'purpose',false);
+  matched := coalesce(s.account_id=m.account_id and m.contact_id is not distinct from s.contact_id
+    and m.channel='EMAIL' and m.status in ('SENT','SENDING','FAILED') and m.provider='sendgrid'
+    and s.purpose is not null and nullif(trim(m.provider_message_id),'') is not null
+    and encode(sha256(convert_to(lower(trim(m.recipient_email)),'UTF8')),'hex')=p->>'recipientHash'
+    and ((src='sendgrid' and (m.provider_message_id=p->>'providerId'
+          or starts_with(p->>'providerId',m.provider_message_id||'.')))
+      or (src='mailbox' and m.provider_message_id=p->>'providerId' and m.account_id=(p->>'accountId')::uuid
+        and s.id=(p->>'sequenceId')::uuid and m.contact_id is not distinct from (p->>'contactId')::uuid
+        and s.purpose=p->>'purpose')),false);
   if not matched then
     k := 'unmatched';
     action := 'VERIFY_BINDING';
@@ -106,6 +129,10 @@ begin
       when 'interested' then
         if s.purpose='SALES' then classification:='POTENTIAL_OPPORTUNITY'; action:='REFER_TO_DON';
         else action:='REVIEW_NONCOMMERCIAL'; end if;
+      when 'information','objection' then
+        classification:=upper(k);
+        action:=case when s.purpose<>'SALES' then 'REVIEW_NONCOMMERCIAL'
+          when k='information' then 'REVIEW_INFORMATION_REQUEST' else 'REVIEW_OBJECTION' end;
       when 'referral' then action:='VERIFY_NEW_CONTACT';
       when 'away' then action:='REVIEW_RETURN_DATE';
       else action:='HUMAN_REVIEW';
@@ -139,7 +166,7 @@ begin
   end if;
   insert into public.outreach_responses(issuer,event_key,digest,message_id,purpose,evidence_ref,kind,intent,
     next_action,owner_id,due_at,observed_at)
-    values(src,ek,fingerprint,case when matched then m.id end,p->>'purpose',ref,k,classification,
+    values(src,ek,fingerprint,case when matched then m.id end,case when matched then s.purpose else 'UNKNOWN' end,ref,k,classification,
       action,owner,due,(p->>'observedAt')::timestamptz) returning id into rid;
   if matched then
     insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
@@ -158,12 +185,12 @@ begin
   if not exists(select 1 from public.revenue_members where user_id=auth.uid() and active and member_role in ('operator','admin'))
     then raise exception 'OPERATOR_REQUIRED'; end if;
   select * into r from public.outreach_responses where id=p_id for update;
-  if not found or r.reviewed_at is not null or r.due_at is null or p_decision is null
+  if not found or r.reviewed_at is not null or r.due_at is null or r.owner_id is distinct from auth.uid() or r.accepted_at is null or p_decision is null
     or p_decision not in ('VERIFIED','DISMISSED','REFERRED') or nullif(trim(p_feedback),'') is null or length(p_feedback)>500
     then raise exception 'INVALID_REVIEW'; end if;
   select * into m from public.outreach_messages where id=r.message_id;
   if (p_decision='REFERRED' and (r.next_action<>'REFER_TO_DON' or not exists(
-    select 1 from public.product_opportunities where id=p_opportunity and account_id=m.account_id)))
+    select 1 from public.product_opportunities where id=p_opportunity and account_id=m.account_id and lower(stage::text) not in ('lost','won','converted','disqualified','closed_lost','closed_won'))))
     or (p_decision<>'REFERRED' and p_opportunity is not null)
     then raise exception 'INVALID_REFERRAL'; end if;
   update public.outreach_responses set reviewed_by=auth.uid(),reviewed_at=now(),decision=p_decision,
@@ -247,10 +274,12 @@ end $$;
 revoke all on function public.accept_outreach_response(uuid) from public,anon;
 grant execute on function public.accept_outreach_response(uuid) to authenticated;
 
-create function public.outreach_response_work(p_limit integer default 50, p_offset integer default 0)
+create function public.outreach_response_work(p_limit integer default 50, p_offset integer default 0,
+  p_mine boolean default false,p_completed boolean default false)
 returns table(response_id uuid, message_id uuid, owner_id uuid, handoff text, due_at timestamptz,
   overdue boolean, priority text, evidence_ref text, observed_at timestamptz,
-  kind text, intent text, next_action text, remaining_count bigint)
+  kind text, intent text, next_action text, remaining_count bigint, purpose text, account_name text,
+  decision text,feedback text,reviewed_at timestamptz,opportunity_id uuid,choices jsonb)
 language sql stable security definer set search_path = pg_catalog, public as $$
   with work as (
     select r.*,case when member.user_id is null then 'UNASSIGNED'
@@ -261,15 +290,21 @@ language sql stable security definer set search_path = pg_catalog, public as $$
     from public.outreach_responses r
     left join public.revenue_members member on member.user_id=r.owner_id and member.active
       and member.member_role in ('operator','admin')
-    where r.reviewed_at is null and r.due_at is not null
+    where (r.reviewed_at is not null)=p_completed and r.due_at is not null and (not p_mine or r.owner_id=auth.uid())
       and exists(select 1 from public.revenue_members actor where actor.user_id=auth.uid() and actor.active
         and actor.member_role in ('operator','admin'))
   )
   select w.id,w.message_id,w.owner_id,w.handoff_state,w.due_at,w.due_at<=now(),
     case w.urgency when 1 then 'STOP' when 2 then 'EXCEPTION' when 3 then 'DUE' else 'UPCOMING' end,
-    w.evidence_ref,w.observed_at,w.kind,w.intent,w.next_action,count(*) over()
-  from work w order by w.urgency,w.due_at,w.received_at,w.id
+    w.evidence_ref,w.observed_at,w.kind,w.intent,w.next_action,count(*) over(),w.purpose,a.name::text,
+    w.decision,w.feedback,w.reviewed_at,w.opportunity_id,
+    case when w.next_action='REFER_TO_DON' and not p_completed then (
+      select jsonb_agg(jsonb_build_object('id',o.id,'stage',o.stage) order by o.id)
+      from public.product_opportunities o where o.account_id=m.account_id
+        and lower(o.stage::text) not in ('lost','won','converted','disqualified','closed_lost','closed_won')) end
+  from work w left join public.outreach_messages m on m.id=w.message_id left join public.accounts a on a.id=m.account_id
+  order by w.reviewed_at desc,w.urgency,w.due_at,w.received_at,w.id
   limit least(greatest(coalesce(p_limit,50),1),100) offset greatest(coalesce(p_offset,0),0)
 $$;
-revoke all on function public.outreach_response_work(integer,integer) from public,anon;
-grant execute on function public.outreach_response_work(integer,integer) to authenticated;
+revoke all on function public.outreach_response_work(integer,integer,boolean,boolean) from public,anon;
+grant execute on function public.outreach_response_work(integer,integer,boolean,boolean) to authenticated;

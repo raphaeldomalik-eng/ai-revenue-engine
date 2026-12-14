@@ -1,5 +1,6 @@
 "use client";
 
+import { ResponseWork } from "./response-work";
 import { formatDate } from "../../../src/operator-ui/logic";
 import {
   ATTENTION_SEGMENTS,
@@ -71,8 +72,10 @@ export function TodayBoard({ data, mine, segment, onMine, onSegment, onOpen }: {
     <div className="incoming-metrics attention-metrics" aria-label="Attention summary">
       {headline.map((reason) => <div key={reason}><span>{attentionReasonLabels[reason]}</span><strong>{board.byReason[reason]}</strong><small>{reason === "OVERDUE" ? "promised follow-ups missed" : reason === "NEW_HIGH_INTENT" ? "demo / sales requests to triage" : reason === "DUE_TODAY" ? "follow-ups to complete today" : "leads nobody owns"}</small></div>)}
     </div>
+    {!segment && data.access !== "VIEWER" && <ResponseWork key={String(mine)} data={data} mine={mine}
+      label={id=>ownerLabel(id,data.members,data.userId)} />}
     {board.items.length ? <ol className="attention-list">{board.items.map((item, index) => <AttentionCard key={item.leadId} item={item} index={index} members={data.members} userId={data.userId} onOpen={() => onOpen(item.leadId)} />)}</ol>
-      : <div className="operator-empty"><span className="operator-kicker">ALL CLEAR</span><h2>{mine ? "Nothing in your work needs attention right now." : "No lead needs attention right now."}</h2><p>Every open lead has an owner, a next action and a follow-up date that is not yet due.</p></div>}
+      : <div className="operator-empty"><span className="operator-kicker">LEAD REVIEW</span><h2>{mine ? "No lead assigned to you needs attention right now." : "No lead needs attention right now."}</h2><p>Every open lead has an owner, a next action and a follow-up date that is not yet due.</p></div>}
     {data.truncated ? <p className="muted">Showing priorities from the 2,000 most recently active open leads.</p> : null}
   </section>;
 }

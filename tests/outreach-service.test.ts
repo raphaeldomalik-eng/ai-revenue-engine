@@ -20,7 +20,7 @@ test("failed provider submission never becomes SENT", async () => {
         async maybeSingle() {
           if (table === "ai_prospect_candidates") return { data: null, error: null };
           if (table === "accounts") return { data: { metadata: { outreachEligibility: "ELIGIBLE", prospectIntelligence: { outreachEligibility: "ELIGIBLE", salesMotion: "DIRECT", nextBestCommercialAction: { type: "PRODUCT_EXPLORATION", productDestinationUrl: "https://www.eventsuite.pro/", resourceOffer: { canonicalUrl: "https://www.eventsuite.pro/resources" } } } } }, error: null };
-          if (table === "outreach_messages" && updateValues?.status === "SENDING") return { data: { id: message.id, subject: message.subject, body: message.body }, error: null };
+          if (table === "outreach_messages" && updateValues?.status === "SENDING") return { data: message, error: null };
           return { data: message, error: null };
         },
         async single() { return { data: table === "accounts" ? { metadata: { outreachEligibility: "ELIGIBLE", prospectIntelligence: { outreachEligibility: "ELIGIBLE", salesMotion: "DIRECT", nextBestCommercialAction: { type: "PRODUCT_EXPLORATION", productDestinationUrl: "https://www.eventsuite.pro/", resourceOffer: { canonicalUrl: "https://www.eventsuite.pro/resources" } } } } } : { status: "ACTIVE" }, error: null }; },

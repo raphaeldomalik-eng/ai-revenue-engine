@@ -41,12 +41,18 @@ export async function sendApprovedOutreachMessage(client: SupabaseClient, messag
   if (!recipient) throw new Error("OUTREACH_RECIPIENT_UNKNOWN");
 
   // Claiming APPROVED atomically makes browser retries, job retries, and double-clicks harmless.
-  const { data: claimed, error: claimError } = await client.from("outreach_messages").update({ status: "SENDING", send_attempts: (message.send_attempts ?? 0) + 1, updated_at: new Date().toISOString() }).eq("id", messageId).in("status", ["APPROVED", "SCHEDULED"]).select("id, subject, body").maybeSingle();
+  const { data: claimed, error: claimError } = await client.from("outreach_messages").update({ status: "SENDING", send_attempts: (message.send_attempts ?? 0) + 1, updated_at: new Date().toISOString() }).eq("id", messageId).in("status", ["APPROVED", "SCHEDULED"]).select("id, subject, body, recipient_email, account_id, contact_id, sequence_id").maybeSingle();
   if (claimError) throw claimError;
   if (!claimed) return { alreadyClaimed: true };
   try {
     const action = prospectIntelligence.nextBestCommercialAction;
     const content = sanitizeOutboundContent(claimed.subject, claimed.body, [action.productDestinationUrl, action.resourceOffer.canonicalUrl]);
+    if (claimed.recipient_email !== message.recipient_email || claimed.account_id !== message.account_id ||
+        claimed.contact_id !== message.contact_id || claimed.sequence_id !== message.sequence_id ||
+        claimed.subject !== message.subject || claimed.body !== message.body) throw new Error("OUTREACH_CLAIM_CHANGED");
+    const handoff = await client.from("outreach_messages").update({ dispatch_started_at: new Date().toISOString() })
+      .eq("id", messageId).eq("status", "SENDING").select("id").maybeSingle();
+    if (handoff.error || handoff.data?.id !== messageId) throw new Error("OUTREACH_CLAIM_HELD");
     const result = await sendEmail({ messageId, recipientEmail: recipient, subject: content.subject, body: content.body });
     if (!result.providerMessageId?.trim()) throw new Error("OUTREACH_DELIVERY_UNCERTAIN");
     const saved = await client.from("outreach_messages").update({ status: "SENT", provider: result.provider, provider_message_id: result.providerMessageId, sent_at: new Date().toISOString(), sent_subject: content.subject, sent_body: content.body, updated_at: new Date().toISOString() }).eq("id", messageId).eq("status", "SENDING").select("id").maybeSingle();

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { generateKeyPairSync, sign, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { receiveResponse } from "../src/outreach/responses.ts";
 
-const settings = { enabled: "true", mailbox: "m".repeat(32), sendgrid: "d".repeat(32) };
+const pair = generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+const settings = { enabled: "true", mailbox: "m".repeat(32), sendgrid: pair.publicKey.export({type:"spki",format:"der"}).toString("base64") };
 const migration = (name: string) => readFileSync("supabase/migrations/" + name, "utf8");
 const accountId = randomUUID(), contactId = randomUUID(), owner = randomUUID(), opportunity = randomUUID();
 const db = new PGlite();
@@ -24,16 +25,23 @@ async function thread(purpose = "SALES", contact: string | null = contactId) {
     values ('${messageId}','${sequenceId}','${accountId}',${who},0,'first@example.invalid','s','b','r','SENT','sendgrid','${providerId}'),
       ('${pending}','${sequenceId}','${accountId}',${who},1,'first@example.invalid','s','b','r','SCHEDULED',null,null);
   `);
-  return { sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
+  return { recipient:"first@example.invalid", sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
     eventId: randomUUID(), observedAt: new Date().toISOString() };
 }
 
 async function submit(event: Record<string, unknown>, source: "sendgrid" | "mailbox" = "mailbox",
   options: { age?: number; key?: string; off?: boolean } = {}) {
-  const body = JSON.stringify(event);
+  const body = JSON.stringify(source==="mailbox" ? event : [{
+    event:event.type==="unknown"?"deferred":event.type, email:event.recipient, sg_event_id:event.eventId,
+    sg_message_id:String(event.providerId)+".filter", aire_message_id:event.messageId,
+    timestamp:Math.floor(Date.parse(String(event.observedAt))/1000)
+  }]);
   const time = String(Math.floor(Date.now()/1000) - (options.age ?? 0));
   const mac = createHmac("sha256", options.key ?? settings[source]).update(`aire.response.v1.${source}.${time}.${body}`).digest("hex");
-  return receiveResponse(new Request("https://fixture.invalid", { method: "POST", body, headers: {
+  return receiveResponse(new Request("https://fixture.invalid", { method: "POST", body, headers: source==="sendgrid" ? {
+    "x-twilio-email-event-webhook-timestamp": time,
+    "x-twilio-email-event-webhook-signature":sign("sha256",Buffer.from(time+body+(options.key??"")),pair.privateKey).toString("base64")
+  } : {
     "x-aire-source": source, "x-aire-timestamp": time, "x-aire-signature": "sha256="+mac,
   }}), options.off ? {} : settings, async p => {
     const result = await db.query<{id:string}>("select public.record_outreach_response($1::jsonb) id", [JSON.stringify(p)]);
@@ -58,10 +66,10 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     create table public.revenue_members(user_id uuid primary key, active boolean, member_role text);
     create function private.current_revenue_member_role() returns text language sql as $$
       select member_role from revenue_members where user_id=auth.uid() and active $$;
-    create table accounts(id uuid primary key);
+    create table accounts(id uuid primary key,name text default 'Fixture');
     create table contacts(id uuid primary key, account_id uuid, email text);
     create table ai_sales_briefs(id uuid primary key);
-    create table product_opportunities(id uuid primary key, account_id uuid);
+    create table product_opportunities(id uuid primary key, account_id uuid, stage text default 'identified');
     create table activities(id uuid primary key default gen_random_uuid(),account_id uuid,contact_id uuid,
       opportunity_id uuid, activity_type text not null, summary text, metadata jsonb);
     insert into auth.users values ('${owner}');
@@ -79,7 +87,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal((await submit(e, "mailbox", {off:true})).status,404);
     assert.equal((await submit(e, "mailbox", {age:400})).status,401);
     assert.equal((await submit(e, "mailbox", {key:settings.sendgrid})).status,401);
-    assert.equal((await submit(e, "sendgrid")).status,400);
+    assert.equal((await submit(e, "sendgrid",{key:"tamper"})).status,401);
     assert.equal(await count("outreach_responses"),0);
     await db.exec("set role authenticated");
     await assert.rejects(db.exec("select record_outreach_response('{}')"),/permission denied/);
@@ -143,6 +151,8 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal(result.evidence_ref,e.evidence);
     assert.equal(JSON.stringify(result).includes(e.text),false);
     const review = (id:string) => db.exec(`select review_outreach_response('${result.id}','REFERRED','Operator verified','${id}')`);
+    await assert.rejects(review(opportunity),/INVALID_REVIEW/);
+    await db.exec(`select accept_outreach_response('${result.id}')`);
     await assert.rejects(review(randomUUID()),/INVALID_REFERRAL/);
     await db.exec("update revenue_members set member_role='viewer'");
     await assert.rejects(review(opportunity),/OPERATOR_REQUIRED/);
@@ -157,7 +167,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
   await t.test("refusal with no contact prevents re-entry via the same address, without account-wide suppression",async () => {
     const unlinked = await thread("SALES", null);
     await db.exec(`update outreach_messages set recipient_email='unlinked@example.invalid' where sequence_id='${unlinked.sequenceId}'`);
-    const r = await receipt(await submit({...unlinked,type:"reply",text:"no thanks"}));
+    const r = await receipt(await submit({...unlinked,recipient:"unlinked@example.invalid",type:"reply",text:"no thanks"}));
     assert.equal(r.kind,"refusal");
     assert.equal(await count("outreach_suppressions"),0);
     const retry = await thread("SALES",null);
@@ -181,7 +191,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     await db.exec(`insert into contacts values ('${bounced}','${accountId}','bounce@example.invalid')`);
     const row = await thread("SALES",bounced);
     await db.exec(`update outreach_messages set recipient_email='bounce@example.invalid' where sequence_id='${row.sequenceId}'`);
-    const e = {...row,type:"bounce"};
+    const e = {...row,recipient:"bounce@example.invalid",type:"bounce"};
     await db.exec("alter table outreach_suppressions add constraint fixture_failure check(false)");
     const before = await count("outreach_responses");
     assert.equal((await submit(e,"sendgrid")).status,503);
@@ -193,6 +203,25 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal(r.id,(await receipt(await submit(e,"sendgrid"))).id);
     assert.equal(await status(row.pending),"CANCELLED");
     assert.equal(await count("outreach_suppressions"),1);
+  });
+
+  await t.test("recipient binding, active claim stop and intent",async () => {
+    const row = await thread("SALES",null);
+    await db.exec(`update outreach_messages set recipient_email='race@example.invalid' where sequence_id='${row.sequenceId}';
+      update outreach_messages set status='SENDING' where id='${row.pending}'`);
+    const wrong = await receipt(await submit({...row,type:"bounce"},"sendgrid"));
+    assert.equal(wrong.kind,"unmatched");
+    const stop = await receipt(await submit({...row,eventId:randomUUID(),recipient:"race@example.invalid",type:"reply",text:"no thanks"}));
+    assert.equal(stop.kind,"refusal");
+    await assert.rejects(db.exec(`update outreach_messages set dispatch_started_at=now() where id='${row.pending}'`),/OUTREACH_CLAIM_HELD/);
+    await db.exec(`update outreach_messages set status='FAILED' where id='${row.pending}'`);
+    for (const [text,kind] of [["Too expensive","objection"],["Please send more information","information"]]) {
+      const r = await receipt(await submit({...await thread(),type:"reply",text}));
+      assert.equal(r.kind,kind);
+    }
+    const done = await one("select * from outreach_response_work(100,0,true,true)");
+    assert.equal(done.opportunity_id,opportunity);
+    assert.equal(done.feedback,"Operator verified");
   });
 
   await t.test("duplicate opt-out cancels pending sales once and leaves service intact",async () => {
@@ -236,7 +265,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     await db.exec("reset role; update revenue_members set member_role='viewer'; set role authenticated");
     assert.equal((await queue()).length,0);
     await db.exec("reset role");
-    assert.equal(await count("activities where activity_type='OUTREACH_RESPONSE_ACCEPTED'"),2);
+    assert.equal(await count("activities where activity_type='OUTREACH_RESPONSE_ACCEPTED'"),3);
     assert.equal(await count("outreach_suppressions"),2);
   });
 });
