@@ -1,5 +1,7 @@
 # C · Who decides, who acts, who knows
 
+[Adoption and precedence](ADOPTION.md) · [Operator Workspace reconciliation](G-workspace.md) · [Atlas workstreams](F-roadmap.md)
+
 [Audit](README.md) · [V3](D-master.md) · [Contract amendments](E-amendments.md)
 
 Adopted authority remains [Nexus 2026-09-28-v1](https://github.com/raphaeldomalik-eng/Prestige-Nexus/blob/6b6740eea531255b3f95efe25040a67db52d25c1/docs/architecture/cross-product-architecture-contract.md). No departure proposed. The policy below extends the required receipts and preserves independent releases. New shared identifiers need Nexus registration and coordinated compatibility review before use.

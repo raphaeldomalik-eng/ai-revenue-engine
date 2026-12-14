@@ -1,5 +1,7 @@
 # A · Where intelligence reaches a decision
 
+[Adoption and precedence](ADOPTION.md) · [Operator Workspace reconciliation](G-workspace.md) · [Atlas workstreams](F-roadmap.md)
+
 14 December 2026 · Review draft · [Register](B-register.md) · [Ownership](C-architecture.md) · [Master PRD](D-master.md) · [Adjacent PRDs](E-amendments.md) · [Delivery and measures](F-roadmap.md)
 
 **Prioritise the cost of getting a correct decision into somebody's hands.** AIRE can find more evidence than the portfolio can currently turn into verified, usable results. The most valuable next steps are to resolve an existing lead, correct a published profile from retained facts, and close a research request back at its origin. Each should produce a result someone can inspect.

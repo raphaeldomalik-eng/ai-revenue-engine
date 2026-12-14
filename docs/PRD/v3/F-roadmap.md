@@ -1,21 +1,51 @@
-# F · Delivery sequence and economics
+# F · Coordinated delivery roadmap for Atlas
 
-[Audit and receipts](README.md) · [Register](B-register.md) · [PRD](D-master.md)
+14 December 2026 · [Adoption](ADOPTION.md) · [Audit and receipts](README.md) · [Register](B-register.md) · [PRD](D-master.md) · [Workspace](G-workspace.md)
 
-The order reflects lost commercial intent, incorrect public information and avoidable spending. These are recommendations to existing owners, with no new queue, activation or reassignment. P0 protects current decisions, P1 closes the feedback loop, P2 expands only after proof.
+Atlas coordinates dependencies and collects evidence through the existing owners. Don retains commercial ownership. Raphael remains the signed reviewer until delegated. This document creates no jobs, permissions, tickets, conversation threads or release slots. Continue approved programmes in parallel within their existing bounds. Where no active assignment could be confirmed, retain the item for the incumbent domain owner to reconcile before scheduling. No fresh release claim follows from a merge.
 
-| Slice and owner | Dependency and smallest useful outcome | Exit evidence and stop condition |
+## Five concurrent workstreams
+
+Each slice has one home. Other streams consume its receipts. Priorities reflect risk within a stream, not a portfolio-wide sequence. D = documented obligation, I = source or candidate exists, O = operational evidence, B = business acceptance of the stated scope only. Date and source take precedence over assumed status. The original six-file review remains available at [baseline](https://github.com/raphaeldomalik-eng/ai-revenue-engine/tree/c0448da090faf701a807d42109dbfad289d2a0d7/docs/PRD/v3).
+
+### 1. Research and acquisition quality
+
+| Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
 |---|---|---|
-| S1 P0 · Don, signed reviewer Raphael, AIRE Incoming | Use existing #123. Review demo and sales cases first, then the 23 referred trials individually, then credible download intent | Owner, reason, next step and date or disposition for each selected case. Preserve original labels. Zero bulk moves or sends. Do not wait for a producer release |
-| S2 P0 · EventSuite Root and Public Next, AIRE receiver | Reconcile #2557 deployment with existing custodian. Preserve accepted PI reporting | First genuine free registration, product trial and demo/sales journey traced by ID to Incoming and totals. No synthetic production leads. Keep paid outcome unavailable until independent feed |
-| S3 P0 · Nexus and Resources with AIRE extraction | Use R1 evidence and R2 watermarks. Review the eight identity holds before acquiring more. Resolve missing fields and repeated labels using stored sources | Adjudicated reason for each hold, no sibling false accept, corrected render and explained listing difference. Revert projection on regression |
-| S4 P0 · Nexus runtime and AIRE operations | Existing #16/#28. Separate retry eligibility from timer state and manifest grant | Every overdue class has cause, next permitted action and owner. Demonstrate expired lease, no double charge and safe stop. No broad replay |
-| S5 P1 · PI gap owner, Nexus decision owner, AIRE execution | Reuse S3/S4 evidence. First prove display-only correction, then one allowed missing field | One original question to product receipt and measured change or documented no change. Reject duplicate, stale and unauthorised work |
-| S6 P1 · AIRE communications and Don | Use S1 work plan and existing approval controls. Prove response handling on isolated fixtures | Duplicate refusal stops pending sends once. Ambiguous reply reaches reviewer. No expansion to live outreach |
-| S7 P1 · Nexus music and PI, AIRE broker | Reuse #137/#138, existing artist sample and S5 tracking | One article to two correct artist links, one duplicate, one withdrawal and restricted route denial. Explain one ranking decision without additional paid lookup |
-| S8 P1 · PI and product revenue owners | S1/S2 plus authorised order, refund and opportunity results | One mature acquisition cohort with unmatched records and net attributable value. Keep marketing contribution distinct from causation |
-| S9 P1 · AIRE operator owner and PI UX | Reuse Today and S3–S5 receipts. Link to Nexus review and PI outcome | Nontechnical reviewer resolves one lead and explains one held listing without raw logs. Keyboard and denied-access tests pass |
-| S10 P2 · Revenue Director and donor owners | S4–S9, approved limits and market plan. Shadow one additional source or segment at a time | Demonstrate equal or improved accepted yield at known cost, no rights regression and reversible cutover. Leave incumbent in place otherwise |
+| S3 P0 · AIRE enrichment custodian, Nexus identity, Resources and Public Next display | O · [Architecture #28 handover](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/28#issuecomment-7696803977) transfers enrichment to Codex. Batch 2 running at checkpoint. [AIRE #164](https://github.com/raphaeldomalik-eng/ai-revenue-engine/pull/164) and [Public Next #23](https://github.com/raphaeldomalik-eng/eventsuite-public-next/pull/23) merged with distinct discovery and copy changes | Classify eight identity holds against retained evidence. Track four incomplete profiles separately. Verify a corrected rendered facility and reconcile the one-listing difference by ID. Existing copy work alone does not prove this correction |
+| S4 P0 · Nexus runtime and AIRE operations with existing SA custodian | O · [Architecture #16](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/16#issuecomment-7691965273), [Nexus #176](https://github.com/raphaeldomalik-eng/Prestige-Nexus/pull/176), #28. Timer activation and old retry issues have distinct histories | Show eligible overdue work separately from pending grants, permanent holds and unknown charges. Prove a fenced recovery without duplicate effects. Preserve active cohort caps and stop conditions. No replay request |
+
+### 2. Commercial operations
+
+| Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
+|---|---|---|
+| S1 P0 · Don, Raphael, AIRE Incoming #123 | O · [Don’s review](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/123#issuecomment-7571634105) found five direct submissions across four leads. Three needed review, one had ambiguous customer status. [Trial referral](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/123#issuecomment-7600190566) covers 23 lead records | Check current status and prior replies first. Record a disposition, responsible reviewer and due next step or documented closure for each unresolved direct case through the existing workflow. Then review trials individually and high-intent downloads. No bulk overwrite or automatic contact |
+| S2 P0 · Public Next forms, EventSuite Root producer and AIRE Incoming receiver, PI reporting | B for [aggregate split](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/123#issuecomment-7600813225) only. [Root #2557](https://github.com/raphaeldomalik-eng/Event-project/pull/2557) backend has a [release receipt](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/19#issuecomment-7600961436). [Checkpoint #2559](https://github.com/raphaeldomalik-eng/Event-project/pull/2559) merged at 6de4f9fe0. Genuine typed journey unverified | Existing Root custodian reconciles serving revision. Trace first genuine free registration, product trial and demo/sales event independently through outbox, Incoming and PI. Keep 24 historical unknown submissions separate from 23 trial leads. No fabricated test leads or second report |
+| S6 P1 · AIRE communications purpose owner and Don | D for reply closure. A17 covers existing sending safeguards. [#123 ownership](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/123#issuecomment-7580868404) is commercial. [Root #2562](https://github.com/raphaeldomalik-eng/Event-project/pull/2562) is Artist OS delivery-event work, not acceptance of AIRE reply handling. No dedicated active reply PR identified | Preserve current communications custody. Before execution establish the receiving owner and prove on isolated fixtures that duplicate opt-outs stop pending work once and ambiguous replies reach review. Requires purpose and message IDs, independent of S2 |
+
+### 3. Shared intelligence and cross-product feedback
+
+| Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
+|---|---|---|
+| S5 P1 · PI gap owner, Nexus governance, AIRE execution | I · A11 and [#137](https://github.com/raphaeldomalik-eng/Prestige-Nexus/issues/137#issuecomment-7694217916). **Existing Nexus music session holds the bounded AIRE receiver** in [AIRE #166](https://github.com/raphaeldomalik-eng/ai-revenue-engine/pull/166) paired with [Nexus #177](https://github.com/raphaeldomalik-eng/Prestige-Nexus/pull/177), both open at check | Reuse the existing work for one eligible question. Track request, accepted job or refusal, result, governed decision, product readback and PI closure. Independently prove a display-only correction costs no acquisition. A local queue, disabled receiver or music contract alone cannot certify general PI dispatch |
+| S8 P1 · PI analytics, live EventSuite Root Ticketing, campaign owners, AIRE and Don | I with B for intake totals only. [Custody correction](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/20#issuecomment-7568593557) and [checkout evidence](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/20#issuecomment-7581225393) place orders and refunds with live Root Ticketing. [PI #55](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/55) covers intake reporting | Preserve that assignment. Trace a consented order and reversal to net attributable revenue at equal maturity, with unmatched orders visible. Opportunity attribution uses S1/S2 origin records. Ticket reconciliation can proceed independently. Missing refund data remains unknown |
+| S10 P2 · Don for market learning, applicable donor and receiving product owners for parity | D · [AIRE #115](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/115) preserves deferred LTH requirements. No new donor cutover or external programme is evidenced | Keep current LTH authority. For any separately approved extension require its own budget, shadow comparison, rollback and owner verdict. Only the affected workflow needs reliability evidence. No global wait for S4–S9 |
+
+### 4. Music industry intelligence
+
+| Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
+|---|---|---|
+| S7 P1 · Nexus music incumbent, PI music analyst and AIRE broker custodian | O for [regional cohort](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/138#issuecomment-7693726656) and [PI cache handover](https://github.com/raphaeldomalik-eng/Prestige-Architecture/issues/20#issuecomment-7694341047). [PI #76](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/76) and [#77](https://github.com/raphaeldomalik-eng/prestige-intelligence/pull/77) merged for projection work. The same #137 job pair in S5 owns the bounded research path | Continue existing qualification experiments using retained evidence. Explain one artist decision, excluding weak legacy and duplicate signals. Separately trace one article to two correct credits, syndication, correction and restricted contact denial. Reuse the authorised six-job acceptance if applicable. No new cohort or credit allowance |
+
+### 5. Operator experience
+
+| Slice and current custody | Existing work and evidence | Next usable outcome and dependency |
+|---|---|---|
+| S9 P1 · AIRE operator incumbent, Don for workflow, Raphael for design approval, PI and Nexus for links | I and limited O · [Sales Today release](https://github.com/raphaeldomalik-eng/ai-revenue-engine/issues/123#issuecomment-7403051834), [AIRE #140](https://github.com/raphaeldomalik-eng/ai-revenue-engine/pull/140), [identity review](https://github.com/raphaeldomalik-eng/ai-revenue-engine/commit/455565d32363cdd104d11ee2ce0666457472b839) and [OW register](G-workspace.md). No separate full redesign acceptance found | Reuse existing screens. Reconcile the six-surface design pack against all three widths before redesign. Demonstrate a once-only review after lost response and one held venue explained without logs. Design review can proceed while S3–S5 supply evidence |
+
+## Atlas reporting rule
+
+Keep one line per slice in the existing reporting channel. Record the existing owner and link, narrow evidence stage, what changed, accepted numerator and denominator, actual versus authorised spend, next dependency and who can remove it. No reassignment by silence. Resolve a missing receipt with the current custodian first. Report business acceptance only when the intended recipient can verify the result. Do not reopen accepted intake reporting or count the same music job twice.
 
 ## Measurement contract
 
@@ -60,7 +90,4 @@ These are comparison criteria, not purchasing recommendations.
 
 ## Owner decisions
 
-1. **Commercial success.** Recommend qualified conversation as the first supervised measure for recurring organisers. Report self-service paid activation separately. Confirm the first offer, included accounts, period and response expectation. Keep Don accountable and Raphael as signed reviewer unless explicitly delegated.
-2. **Quality versus coverage.** Recommend high-quality verified listings per eligible venue as the headline. Decide which missing fields permit a basic listing, which require a hold and how much human review is affordable. Keep identity and rights gates absolute.
-3. **Operating envelope.** Before expansion set territory-specific account, credit, cash and review limits, active channels, approved claims and stop thresholds. Preserve US external hold pending its playbook and Europe as strategic. No new authority is assumed.
-4. **Adoption.** Approve or amend V3 and the proposed cross-product receipt obligations after owner review. No change to canonical ownership is needed. Restricted use remains the default wherever redistribution rights are unresolved.
+See the [adoption record](ADOPTION.md) for remaining exceptions. Direction is settled. No new spend, activation or approval is implied by the parallel structure.

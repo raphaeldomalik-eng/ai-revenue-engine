@@ -1,5 +1,7 @@
 # B · Requirements reconciliation register
 
+[Adoption and precedence](ADOPTION.md) · [Operator Workspace reconciliation](G-workspace.md) · [Atlas workstreams](F-roadmap.md)
+
 [Findings and source index](README.md) · [Normative V3](D-master.md) · [Adjacent changes](E-amendments.md) · [Delivery priorities](F-roadmap.md)
 
 IDs are fixed to this review. Preserve them when headings change. Each entry incorporates the **full linked source range**, including its subordinate rules, scenarios, exclusions and deferred items. Scope and status sections are context. A section row is a requirement family, not certification of every embedded clause. Join its A-key below to the owner, evidence, strength, gap, dependencies, priority and remaining acceptance work. The row-specific check is additional. Incomplete proof defaults to Partial or Unverified. No blanket supersession.
@@ -32,6 +34,10 @@ P0 = protect current work, P1 = prove closure, P2 = gated expansion. S numbers r
 | [A20](README.md#a20-continuous-discovery-and-donors) Continuous discovery and donors | AIRE / product owners · Partial · I R7 | Structured events, first-party acquisition and legacy donor paths | Continuous production parity and rollback unverified. Global Discovery has design and landing surface | S10 P2 | Compare one frozen market for omissions, changes, cancellations and duplicates. Exercise rollback with incumbent remaining authoritative |
 | [A21](README.md#a21-custody-and-access) Custody and access | All owners · Partial · O R4 R9 | Separate authenticated reads, role grants and candidate isolation | No whole-chain expiry, withdrawal or tenant leakage proof | S4 P0 | Reject forged, expired and wrong-tenant requests and propagate a revoked source through every derivative |
 | [A22](README.md#a22-acquisition-economics) Acquisition economics | AIRE / infrastructure · Partial · O R1 R2 | Search guards, adaptive bounds and regional execution exist | Reservations, actual charges and loaded cost per usable result diverge | S4 P0 | Reconcile authorisation to actuals, release unused reservations and include host, review and rejected work in unit cost |
+
+## Separate Workspace V1
+
+Incorporate [OW-01–10](G-workspace.md) and all 23 Workspace functional checks into A18/S9. UX-30 governs earlier layout examples only. Workspace §§30–31 govern redesign approval and binding decisions. S numbers are stable references to concurrent workstreams. A dependency column identifies the home slice, never a universal schedule.
 
 ## Recovery history
 

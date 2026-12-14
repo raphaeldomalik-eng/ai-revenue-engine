@@ -4,6 +4,8 @@ Proposed for review · 14 December 2026 · [Evidence](README.md) · [Traceabilit
 
 This specification describes intended behaviour. It grants no release, spending, access, publication or contact authority. Retain [V2](../../PRD.md), [Pipeline](../aire-platform-pipeline-v1.md), [Prospecting](../ai-revenue-prospecting-v1.md), [Workforce](../ai-revenue-workforce-v1.md), [ICP](../direct-prospecting-icp-v1.md), [Operator UX](../ai-revenue-operator-ui-ux-v1.md) and [Market Test](../market-test-operating-protocol-v1.md) as controlling detail until adoption. Preserve narrower restrictions and refer conflicts to the decision owner.
 
+The [adoption record](ADOPTION.md) defines precedence. Retain the separate [Operator Workspace V1](../../product/operator-workspace-v1-prd.md) and [its full crosswalk](G-workspace.md) alongside Operator UI/UX.
+
 ## 1. Objective
 
 A researcher should be able to answer a question once, show why the answer is credible, and let every entitled team act on it. A sales director should see which actions produced qualified conversations, customers and revenue. A product owner should see what changed for users. Each programme must name a decision, beneficiary, outcome and stopping condition before collecting data.
@@ -51,6 +53,8 @@ Required means resolve or record a specific absence or dispute. Optional fields 
 
 ## 9. Reuse and expansion
 
+For each apparent gap, identify the first failed stage. Acquisition means evidence is absent. Verification means evidence exists but identity or support is uncertain. Integration means acceptance or contract processing failed. Distribution means the approved version has not reached the entitled recipient. Presentation means the recipient holds the correct result but users cannot see or understand it. Record the owner and smallest corrective action. Reacquire only where missing or stale evidence warrants it.
+
 Check current Nexus facts, permitted retained observations, extraction history and prior negative results before acquiring. Distinguish stale content from missing extraction, missing distribution and missing display. Reinterpret admissible stored evidence first. A venue bill can yield candidate artists, a promoter, dated events and a supplier mention. Capture each assertion once with role, source and date. Route it to the appropriate private review queue. Do not fetch the next node until it wins its own prioritisation decision within the parent and programme caps. Prevent cycles and cross-tenant reuse.
 
 ## 10. Priority and actions
@@ -87,6 +91,8 @@ Retain submission identity, original time, source family, asset, campaign, permi
 
 ## 14. Sales and opportunity
 
+Prospect qualification follows Workspace §8. Require authoritative lane identity and an attributable viewable source. Proof of pain is optional at this stage. Count a qualified conversation only after a two-way exchange establishes fit and an agreed next step. Record separate dates for qualified conversation, opportunity, confirmed customer conversion and attributable net revenue. Report self-service conversions separately and preserve unknown history.
+
 Every actionable case must have a responsible reviewer, relevant evidence, next action and due time or a reasoned disposition. Preserve duplicate, non-commercial, unsupported, suppressed, existing customer and revisit outcomes. Open an opportunity only with a qualified need, credible buyer path, relevant offer and agreed progression under the existing gate. Carry source attribution without double-counting touches. Record accepted handoff, win, loss, reason, realised value and reversals separately. Don owns commercial progression. Raphael retains signed review until authorised delegation.
 
 ## 15. Communication
@@ -102,6 +108,8 @@ Use deterministic rules before model interpretation. For genuinely ambiguous tex
 ## 17. Learning
 
 Compare the predicted change with actual acceptance, elapsed time, quality, cost and later outcome. Preserve refusals, false positives, missing observations and no-change controls. Separate provider coverage from market demand. PI proposes a versioned adjustment with evidence, impacted populations and rollback conditions. The owner approves any policy change. Close each period with continue, adapt, pause or insufficient evidence.
+
+Promote a workflow only after representative supervised cases meet predeclared quality and recovery thresholds, including lost responses, denial, stop and rollback tests. Record monitoring owner, sampling cadence, budget and expiry per programme. Breach returns affected work to supervised review. Success in one programme grants no authority in another.
 
 ## 18. Integrations
 
@@ -121,11 +129,11 @@ Minimise personal data. Enforce authenticated least privilege, tenant and purpos
 
 ## 22. Operator experience
 
-Open on “What needs my decision?” Show urgent risks, recommended next step and consequence, then useful results, spending against allowance and ageing exceptions. Each item answers what changed, why, source date, confidence, who owns it, what is blocked and when it returns. From one item reveal evidence and alternatives, then restricted diagnostics. Nexus owns disputed identity, PI owns effect and AIRE owns the work. Preserve queue position, deep links, Escape/Back, keyboard focus, readable labels, non-colour statuses and separate historical mode. Distinguish no data, zero, unavailable, stale and denied. Never place a send control in draft review.
+Apply [OW-01–10](G-workspace.md) to all five core sections, the full review sequence and the laptop acceptance matrix. Open on “What needs my decision?” Show urgent risks, recommended next step and consequence, then useful results, spending against allowance and ageing exceptions. Each item answers what changed, why, source date, confidence, who owns it, what is blocked and when it returns. From one item reveal evidence and alternatives, then restricted diagnostics. Nexus owns disputed identity, PI owns effect and AIRE owns the work. Preserve queue position, deep links, Escape/Back, keyboard focus, readable labels, non-colour statuses and separate historical mode. Distinguish no data, zero, unavailable, stale and denied. Never place a send control in draft review.
 
 ## 23. Measurement
 
-Use the [metric definitions](F-roadmap.md) for programme reviews. Always show denominators, time window, segment, rights coverage and missing data. Compare matched cohorts at equal maturity. An unobserved payment feed leaves revenue unknown.
+Use verified, usable results per eligible subject as the primary yield measure. Processing counts explain performance. Use the [metric definitions](F-roadmap.md) for programme reviews. Always show denominators, time window, segment, rights coverage and missing data. Compare matched cohorts at equal maturity. An unobserved payment feed leaves revenue unknown.
 
 ## 24. Acceptance
 

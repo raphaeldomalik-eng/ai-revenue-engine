@@ -1,5 +1,7 @@
 # E · Targeted amendments to adjacent requirements
 
+[Adoption and precedence](ADOPTION.md) · [Operator Workspace reconciliation](G-workspace.md) · [Atlas workstreams](F-roadmap.md)
+
 [Audit](README.md) · [Authority](C-architecture.md) · [V3](D-master.md)
 
 Proposals only. Preserve the native identifiers and existing restrictions. The links identify the editions reviewed. Each amendment closes a specific break in a journey. Where a duty already exists, add proof to the existing duty.
