@@ -219,6 +219,82 @@ test("official website discovery: the Lanesborough page is selected as its path 
   assert.equal(emails.some((value: string) => /oetkercollection|lebristolparis/.test(value)), false, "operator directory and sibling mailboxes are never this venue's contact");
 });
 
+// Production case (run af1eecde, 2026-12-14): held name carries a trailing "HOTEL"; the held address joins the
+// property (truncated postcode) and a registered office. Page fixture modelled on the cached search title and the
+// published Lanesborough Place SW1X 7TA address; no network.
+const HELD_NAME = "THE LANESBOROUGH HOTEL";
+const PROD_HELD = "LANESBOROUGH PLACE, LONDON, SW1X 7A, 1 PORTLAND PLACE, LONDON, W1B 1PR";
+const REAL_LIKE_PAGE = `<html><head><title>The Lanesborough London | Luxury Hotel in Knightsbridge</title></head><body>
+<nav><a href="/hotels/le-bristol-paris/">Le Bristol Paris</a></nav><h1>The Lanesborough</h1>
+<p>The 5-star Lanesborough Hotel in London's Knightsbridge offers 93 luxury rooms.</p>
+<a href="/hotels/the-lanesborough/restaurants-bars/">Restaurants &amp; Bars</a>
+<p>Events enquiries: <a href="mailto:events@lanesborough.com">events@lanesborough.com</a></p>
+<address>The Lanesborough, Hyde Park Corner, 1 Lanesborough Place, London SW1X 7TA</address></body></html>`;
+const WITH_OFFICE_FOOTER = REAL_LIKE_PAGE.replace("</body>", "<footer>Registered office: 1 Portland Place, London W1B 1PR</footer></body>");
+const groupOf = (heldAddress: string, body: string, url = LANES, venueName = HELD_NAME) => assessGroupPropertyPage({ venueName, country: "GB", heldAddress, pageUrl: url, identityFacts: [], documents: page(url, body) });
+const reasonOf = (result: ReturnType<typeof assessGroupPropertyPage>) => result.applicable ? result.reason : "NOT_APPLICABLE";
+
+test("held name with a trailing venue-type word: the property slug and heading match without it, only with that type word on the page", () => {
+  assert.equal(propertyScopeFor(LANES, HELD_NAME), SCOPE, "the-lanesborough is the property slug of THE LANESBOROUGH HOTEL");
+  assert.equal(propertyScopeFor(`${GROUP}/hotels/grand/`, "Grand Hotel"), null, "a name with no distinctive word left is never shortened");
+  assert.equal(propertyScopeFor(`${GROUP}/hotels/the-lanesborough-club-spa/`, HELD_NAME), null);
+  assert.equal(headingNamesVenue("The Lanesborough", HELD_NAME), false, "the type word must appear in the page's title or H1");
+  assert.equal(headingNamesVenue("The Lanesborough", HELD_NAME, ["The Lanesborough London | Luxury Hotel in Knightsbridge", "The Lanesborough"]), true);
+  assert.equal(headingNamesVenue("The Lanesborough", "The Lanesborough Grill", ["The Lanesborough London | Luxury Hotel in Knightsbridge", "The Lanesborough"]), false, "a different type word is not the venue");
+  assert.equal(headingNamesVenue("The Lanesborough Club & Spa", HELD_NAME, ["The Lanesborough Club & Spa", "Hotel"]), false);
+});
+
+test("production Lanesborough evidence: held SW1X 7A is not a prefix of the page's SW1X 7TA, and the registered office alone does not prove the property", () => {
+  assert.equal(reasonOf(groupOf(PROD_HELD, REAL_LIKE_PAGE)), "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED");
+  assert.equal(reasonOf(groupOf(PROD_HELD, WITH_OFFICE_FOOTER)), "PROPERTY_PAGE_ADDRESS_CONFLICT");
+  assert.equal(assess(PROD_HELD, LANES, WITH_OFFICE_FOOTER, HELD_NAME).verified, false);
+});
+
+test("multi-address held record: every held postcode is considered, including a truncated one before a registered office", () => {
+  const consistent = "LANESBOROUGH PLACE, LONDON, SW1X 7T, 1 PORTLAND PLACE, LONDON, W1B 1PR";
+  const result = assess(consistent, LANES, REAL_LIKE_PAGE, HELD_NAME);
+  assert.equal(result.verified, true, JSON.stringify(result));
+  assert.equal(result.scopeUrl, SCOPE);
+  assert.ok(result.signals.includes("truncated held postcode completed on property page"));
+  assert.equal(assess(consistent, LANES, WITH_OFFICE_FOOTER, HELD_NAME).verified, true, "property and office both on the page");
+  assert.equal(assess("LANESBOROUGH PLACE, LONDON, SW1X 7TA, 1 PORTLAND PLACE, LONDON, W1B 1PR", LANES, WITH_OFFICE_FOOTER, HELD_NAME).signals.includes("held postcode published on property page"), true);
+  // Negatives.
+  const elsewhere = REAL_LIKE_PAGE.replace("SW1X 7TA", "SW3 1AA");
+  assert.equal(assess(consistent, LANES, elsewhere, HELD_NAME).verified, false, "a page postcode matching neither held postcode");
+  const officeOnly = WITH_OFFICE_FOOTER.replace("SW1X 7TA", "SW3 1AA");
+  assert.equal(reasonOf(groupOf(consistent, officeOnly)), "PROPERTY_PAGE_ADDRESS_CONFLICT", "the registered-office postcode alone does not verify a page whose address differs");
+  assert.equal(assess(consistent, LANES, officeOnly, HELD_NAME).verified, false);
+  const siblingUrl = `${GROUP}/hotels/le-bristol-paris/`;
+  assert.equal(assess(consistent, siblingUrl, SIBLING_PAGE.replace("</body>", "<p>Lanesborough Place, London SW1X 7TA</p></body>"), HELD_NAME).verified, false, "a sibling property page on the same operator domain");
+  assert.equal(reasonOf(groupOf("Unit B2, Some Street, London W1B 1PR", LANES_PAGE.replace("SW1X 7TA", "B2 1AA"), LANES, "The Lanesborough")), "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED", "a unit number inside an address part is not a truncated postcode");
+});
+
+test("official website discovery on the cached search results: the operator property page is offered to the property rule and selected only with consistent held evidence", async () => {
+  const cached: PublicWebSearchResult[] = [
+    { url: LANES, title: "The Lanesborough London | Luxury Hotel in Knightsbridge" },
+    { url: "https://www.booking.com/hotel/gb/the-lanesborough.en-gb.html", title: "The Lanesborough, Oetker Hotels, London" },
+    { url: "https://en.wikipedia.org/wiki/The_Lanesborough", title: "The Lanesborough" },
+    { url: "https://www.instagram.com/the_lanesborough/", title: "The Lanesborough (@the_lanesborough)" },
+    { url: `${GROUP}/hotels/the-lanesborough/restaurants-bars/`, title: "Restaurants & Bars in Knightsbridge | The Lanesborough Hotel" },
+  ];
+  const sites = { ...GROUP_SITES, [LANES]: REAL_LIKE_PAGE };
+  const run = async (formattedAddress: string) => {
+    const { fetchImpl, seen } = siteFetch(sites);
+    const result = await executeOfficialWebsiteDiscovery(request({ venueName: HELD_NAME, locality: "London", formattedAddress }),
+      { searchProvider: search(cached), fetchImpl, resolveHost: resolver, now: () => NOW, sourceDiscoveryBudget: { minRequestDelayMs: 0 } }) as any;
+    return { result, seen };
+  };
+  const prod = await run(PROD_HELD);
+  const lanes = prod.result.candidates.find((item: any) => item.origin === `${GROUP}/`);
+  assert.ok(lanes.reasons.includes("PROPERTY_PATH_ALIGNMENT"), JSON.stringify(lanes));
+  assert.notEqual(prod.result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
+  assert.equal(prod.seen.includes(`${GROUP}/`), false, "operator homepage never fetched");
+  const fixed = await run("LANESBOROUGH PLACE, LONDON, SW1X 7T, 1 PORTLAND PLACE, LONDON, W1B 1PR");
+  assert.equal(fixed.result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
+  assert.equal(fixed.result.officialWebsite.url, SCOPE);
+  assert.equal(fixed.seen.some(sibling), false);
+});
+
 test("regression: a normal single-venue site is unchanged (origin scope, no path-prefix signal or fact)", async () => {
   const home = '<html><head><title>Cornex Hall | Events venue in Bristol</title></head><body><h1>Cornex Hall</h1><address>12 Mill Lane, Bristol BS1 4AA</address><a href="/about/">About</a><a href="mailto:events@cornexhall.co.uk">events@cornexhall.co.uk</a></body></html>';
   assert.equal(propertyScopeFor("https://www.cornexhall.co.uk/cornex-hall/", "Cornex Hall"), null);

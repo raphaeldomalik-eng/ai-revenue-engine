@@ -50,6 +50,15 @@ function isSocialUrl(value: string) {
   return SOCIAL_HOSTS.some((socialHost) => host === socialHost || host.endsWith(`.${socialHost}`));
 }
 
+/** Venue-type words that may stand in for one another in a name match ("Foo Hotel" / "Foo Inn"). Shared by name matching and group-property pages. */
+export const INTERCHANGEABLE_VENUE_SUFFIXES: ReadonlySet<string> = new Set([
+  "venue", "venues", "centre", "center", "hall", "halls", "room", "rooms", "space", "spaces",
+  "function", "functions", "event", "events", "estate", "farm", "lodge", "hotel", "guesthouse",
+  "inn", "resort", "retreat", "garden", "gardens", "park", "club", "group", "bar", "lounge",
+  "restaurant", "cafe", "bistro", "grill", "theatre", "theater", "studio", "studios", "house",
+  "manor", "villa", "villas", "court", "place", "pavilion", "arena",
+]);
+
 export function distinctiveNameTokens(name: string) {
   return normalise(name).split(/\s+/).filter((token) => token.length > 2 && !GENERIC_NAME_TOKENS.has(token));
 }

@@ -1,4 +1,4 @@
-import { distinctiveNameTokens, registrableDomain } from "../venue-email.ts";
+import { distinctiveNameTokens, INTERCHANGEABLE_VENUE_SUFFIXES, registrableDomain } from "../venue-email.ts";
 import { tags, visibleText } from "./html.ts";
 
 /**
@@ -21,6 +21,19 @@ function nameVariants(venueName: string) {
   const bare = full.replace(/^the\s+/, "");
   return [...new Set([full, bare].filter((value) => value.length >= 3))];
 }
+/**
+ * A held name ending in a venue-type word ("THE LANESBOROUGH HOTEL") is also read without it ("The Lanesborough"),
+ * as ordinary name matching does, but only when the rest still has a distinctive word ("Grand Hotel" never
+ * shortens to "Grand"). Headings must then show that same type word somewhere in the page's title or H1.
+ */
+function typeWordTrimmed(venueName: string) {
+  const words = normalise(venueName).split(/\s+/).filter(Boolean);
+  const typeWord = words.at(-1);
+  if (words.length < 2 || !typeWord || !INTERCHANGEABLE_VENUE_SUFFIXES.has(typeWord)) return null;
+  const base = words.slice(0, -1).join(" ");
+  if (!distinctiveNameTokens(base).length) return null;
+  return { variants: nameVariants(base), typeWord };
+}
 function stripHost(host: string) { return host.toLowerCase().replace(/\.$/, "").replace(/^www\./, ""); }
 
 /**
@@ -38,9 +51,12 @@ export function hostNamesVenue(url: string, venueName: string) {
   return initials.length >= 3 && label === initials;
 }
 
-/** A path segment that spells the whole venue name once slugified ("the-lanesborough", "lanesborough"). */
+/**
+ * A path segment that spells the whole venue name once slugified ("the-lanesborough", "lanesborough"), or the
+ * name without a trailing venue-type word ("the-lanesborough" for "The Lanesborough Hotel").
+ */
 function venueNamedSegmentIndex(segments: string[], venueName: string) {
-  const wanted = new Set(nameVariants(venueName).map((value) => value.replace(/\s+/g, "")));
+  const wanted = new Set([...nameVariants(venueName), ...(typeWordTrimmed(venueName)?.variants ?? [])].map((value) => value.replace(/\s+/g, "")));
   return segments.findIndex((segment) => {
     let decoded = segment;
     try { decoded = decodeURIComponent(segment); } catch { /* keep raw */ }
@@ -131,36 +147,64 @@ function pageFacts(pageUrl: string, documents: PageDocument[] | undefined, ident
  * A title or H1 names the venue when one of its separated parts is exactly the venue name ("The Lanesborough |
  * Luxury Hotel in Knightsbridge | Oetker Collection"). "The Lanesborough Club & Spa" names a different thing.
  */
-export function headingNamesVenue(value: string, venueName: string) {
-  const wanted = new Set(nameVariants(venueName));
-  return value.split(/\s+[-–—|·•:]\s+|\s*[|·•–—]\s*|,\s*/).map(normalise).some((part) => wanted.has(part) || wanted.has(part.replace(/^the\s+/, "")));
+export function headingNamesVenue(value: string, venueName: string, pageHeadings: string[] = [value]) {
+  const parts = value.split(/\s+[-–—|·•:]\s+|\s*[|·•–—]\s*|,\s*/).map(normalise);
+  const named = (wanted: Set<string>) => parts.some((part) => wanted.has(part) || wanted.has(part.replace(/^the\s+/, "")));
+  if (named(new Set(nameVariants(venueName)))) return true;
+  // "The Lanesborough" names "THE LANESBOROUGH HOTEL" only when the page's own title or H1 also says "hotel".
+  const trimmed = typeWordTrimmed(venueName);
+  return Boolean(trimmed && named(new Set(trimmed.variants)) && pageHeadings.some((heading) => ` ${normalise(heading)} `.includes(` ${trimmed.typeWord} `)));
 }
 
 const FULL_UK_POSTCODE = /\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b/gi;
 function fullPostcodes(text: string) {
   return [...text.matchAll(FULL_UK_POSTCODE)].map((m) => ({ outward: m[1]!.toUpperCase(), inward: m[2]!.toUpperCase() }));
 }
-/** A held address that ends in a truncated UK postcode: an outward code alone, or with part of the inward code ("SW1X 7"). */
-function truncatedHeldPostcode(address: string) {
-  const match = address.trim().match(/(?:^|[\s,])([A-Z]{1,2}\d[A-Z\d]?)(?:\s+(\d[A-Z]?))?\s*$/i);
+/** A truncated UK postcode at the end of an address part: an outward code alone, or with part of the inward code ("SW1X 7"). */
+function truncatedPostcode(part: string) {
+  const match = part.trim().match(/(?:^|[\s,])([A-Z]{1,2}\d[A-Z\d]?)(?:\s+(\d[A-Z]?))?\s*$/i);
   if (!match) return null;
-  return { outward: match[1]!.toUpperCase(), inwardPrefix: (match[2] ?? "").toUpperCase() };
+  return { outward: match[1]!.toUpperCase(), inward: (match[2] ?? "").toUpperCase() };
+}
+const POSTCODE_ONLY_PART = /^[A-Z]{1,2}\d[A-Z\d]?(?:\s+\d[A-Z]?)?$/i;
+type HeldPostcode = { outward: string; inward: string; full: boolean };
+/**
+ * Every postcode a held address carries. Inventory rows can join two addresses ("LANESBOROUGH PLACE, LONDON,
+ * SW1X 7A, 1 PORTLAND PLACE, LONDON, W1B 1PR"): each full postcode counts, and so does a truncated one that is
+ * either its own comma-separated part or ends the whole address (where "Unit B2"-style text cannot be mistaken for it).
+ */
+function heldPostcodes(address: string): HeldPostcode[] {
+  const parts = address.split(",").map((part) => part.trim()).filter(Boolean);
+  const held: HeldPostcode[] = [];
+  parts.forEach((part, index) => {
+    const full = fullPostcodes(part);
+    if (full.length) { held.push(...full.map((p) => ({ ...p, full: true }))); return; }
+    const truncated = index === parts.length - 1 || POSTCODE_ONLY_PART.test(part) ? truncatedPostcode(part) : null;
+    if (truncated) held.push({ ...truncated, full: false });
+  });
+  return held.filter((item, index) => held.findIndex((other) => other.outward === item.outward && other.inward === item.inward && other.full === item.full) === index);
+}
+/** A page postcode is the held one, or completes a truncated held one (same outward code, starts with the held inward part). */
+function explains(page: { outward: string; inward: string }, held: HeldPostcode) {
+  return page.outward === held.outward && (held.full ? page.inward === held.inward : page.inward.startsWith(held.inward));
 }
 
 export type GroupPropertyAssessment =
   | { applicable: false }
-  | { applicable: true; verified: false; reason: "PROPERTY_PAGE_NOT_FETCHED" | "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING" | "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED" | "HELD_POSTCODE_UNAVAILABLE"; scopeUrl: string }
+  | { applicable: true; verified: false; reason: "PROPERTY_PAGE_NOT_FETCHED" | "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING" | "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED" | "PROPERTY_PAGE_ADDRESS_CONFLICT" | "HELD_POSTCODE_UNAVAILABLE"; scopeUrl: string }
   | { applicable: true; verified: true; reason: "VERIFIED_GROUP_PROPERTY_PAGE"; scopeUrl: string; signals: string[] };
 
 /**
  * Accepts a venue's page on a multi-property operator website only when all hold:
  * 1. The URL path has a segment that spells the whole venue name, and the host does not name the venue
  *    (otherwise it is an ordinary single-venue site and this rule does not apply). A bare origin never applies.
- * 2. The page's own <title> or <h1> has a part that is exactly the venue name (not a longer property name).
- * 3. The page publishes a held full UK postcode (any one of several when the held address joins two premises).
+ * 2. The page's own <title> or <h1> has a part that is exactly the venue name (not a longer property name). A held
+ *    name ending in a venue-type word may be named without it when the title or H1 also carries that word.
+ * 3. The page publishes a held full UK postcode (any one of several when the held address joins two addresses).
  *    A held postcode truncated to its outward code (optionally with the inward digit) is accepted only when a full
  *    postcode on the page has that same outward code and starts with the held inward part; rule 2 already requires
- *    the page to name the venue.
+ *    the page to name the venue. When the held record joins two addresses, the page shows only one of them and
+ *    also publishes a postcode neither explains, the page's address differs and it is rejected.
  * GB only: four-digit ZA postal codes are too ambiguous in free page text to carry this proof.
  */
 export function assessGroupPropertyPage(input: { venueName: string; country: "GB" | "ZA"; heldAddress: string | null; pageUrl: string; identityFacts: IdentityFact[]; documents?: PageDocument[] }): GroupPropertyAssessment {
@@ -168,14 +212,18 @@ export function assessGroupPropertyPage(input: { venueName: string; country: "GB
   if (!scopeUrl || input.country !== "GB") return { applicable: false };
   const page = pageFacts(input.pageUrl, input.documents, input.identityFacts);
   if (!page) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NOT_FETCHED", scopeUrl };
-  if (!page.titles.some((value) => headingNamesVenue(value, input.venueName))) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING", scopeUrl };
-  const held = fullPostcodes(input.heldAddress ?? "").map((p) => p.outward + p.inward);
-  const truncated = held.length ? null : truncatedHeldPostcode(input.heldAddress ?? "");
-  if (!held.length && !truncated) return { applicable: true, verified: false, reason: "HELD_POSTCODE_UNAVAILABLE", scopeUrl };
+  if (!page.titles.some((value) => headingNamesVenue(value, input.venueName, page.titles))) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING", scopeUrl };
+  const held = heldPostcodes(input.heldAddress ?? "");
+  if (!held.length) return { applicable: true, verified: false, reason: "HELD_POSTCODE_UNAVAILABLE", scopeUrl };
   const onPage = fullPostcodes(page.text);
-  const exact = onPage.some((p) => held.includes(p.outward + p.inward));
-  const completed = !exact && truncated !== null && onPage.some((p) => p.outward === truncated.outward && p.inward.startsWith(truncated.inwardPrefix));
-  if (!exact && !completed) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED", scopeUrl };
+  const matched = held.filter((h) => onPage.some((p) => explains(p, h)));
+  if (!matched.length) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED", scopeUrl };
+  // A record joining two addresses (premises plus a registered office) where the page shows only one of them and
+  // also publishes a postcode neither held address explains: the page's own address differs from the held
+  // premises, so the matched postcode (typically an operator office in a footer) does not prove this property.
+  if (held.length > 1 && matched.length < held.length && onPage.some((p) => !held.some((h) => explains(p, h))))
+    return { applicable: true, verified: false, reason: "PROPERTY_PAGE_ADDRESS_CONFLICT", scopeUrl };
+  const exact = matched.some((h) => h.full);
   return {
     applicable: true, verified: true, reason: "VERIFIED_GROUP_PROPERTY_PAGE", scopeUrl,
     signals: [
