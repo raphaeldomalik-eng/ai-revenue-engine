@@ -15,11 +15,13 @@ import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../t
 import {extractFromFetchedDocuments,type CrawlOutput,type FetchLike,type ResolveHost} from './crawler.ts';
 import {policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy,type RecoveryEntry} from './continuous-directory-recovery.ts';
+import type {RenderAdapter} from './render.ts';
 
 type ContinuationEntry={queueId:string;requestId:string;identityKey:string;host:string};
 type Continuation={sourcePolicyId:string;sourcePolicySha256:string;originalRequestBudget:number;priorRequestCount:number;additionalRequestBudget:number;entries:ContinuationEntry[]};
 export type VerificationPolicy=RecoveryPolicy&{continuation?:Continuation};
-type Options={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
+/** renderAdapter: injected only by the private SA render service; Vercel passes none (JavaScript-only pages stay unrendered). */
+export type DirectoryVerificationOptions={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;renderAdapter?:RenderAdapter;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
 export function validatedVerificationContinuation(policy:VerificationPolicy):Continuation|null{
  const c=policy.continuation;if(!c)return null;
  const window=Date.parse(policy.validUntil??'')-Date.parse(policy.validFrom);
@@ -35,7 +37,7 @@ const uuid=(seed:string)=>{const h=createHash('sha256').update(seed).digest('hex
 const cacheReceipt={cacheReused:1,executed:0,actualHttpRequestsKnown:0,knownCostUsd:0};
 
 /** Neutral research only: website authority does not establish canonical identity or venue type. */
-export async function handleDirectoryVerificationRequest(request:Request,options:Options):Promise<Response>{
+export async function handleDirectoryVerificationRequest(request:Request,options:DirectoryVerificationOptions):Promise<Response>{
  const nowMs=options.now?.()??Date.now(),now=new Date(nowMs).toISOString();
  try{validateStandingPolicy(options.policy,options.approvedPolicyHash,now)}catch{return Response.json({code:'DIRECTORY_STANDING_POLICY_INACTIVE'},{status:404})}
  let continuation:Continuation|null;
@@ -130,7 +132,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const auditConfig=activeDirectoryAuditConfig(options.auditCapture,input.requestId,options.now?.()??Date.now());
     const audit=auditConfig?await prepareDirectoryAudit({config:auditConfig,binding:{requestId:input.requestId,requestSha256:fingerprint,identityKey:identity,queueId:context.queueId,policySha256:options.approvedPolicyHash,runId:context.runId??null,attempt:context.attempts+1,reservationKey:reservation.reservationKey},store:options.store.privateAuditStore,now:options.now??Date.now}):null;
    let directoryAudit=cached?.directoryAudit;
-    const provider=createPublicWebProvider({auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
+    const provider=createPublicWebProvider({auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,renderAdapter:options.renderAdapter,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
    const adapted=async(args:Parameters<typeof provider>[0]):Promise<ProviderResult>=>{
     const value=await provider(args),crawl=observation.crawl;
     if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');

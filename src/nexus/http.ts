@@ -163,6 +163,15 @@ export function nexusSourceDiscoveryDisabled(env: NodeJS.ProcessEnv = process.en
   return nexusExecutorDisabled(env);
 }
 
+/**
+ * Per-host batch-budget accounting (reserveBatchRequest/completeBatchRequest) for signed source discovery.
+ * Vercel Production always requires it. A non-Vercel runtime (the private SA render service) opts in
+ * explicitly with AIRE_DIRECTORY_BUDGET_ACCOUNTING=required; the flag can only make execution stricter.
+ */
+export function directoryBudgetAccountingRequired(env: Readonly<Record<string, string | undefined>> = process.env) {
+  return env.VERCEL_ENV === "production" || env.AIRE_DIRECTORY_BUDGET_ACCOUNTING?.trim() === "required";
+}
+
 export function nexusContentInterpretationDisabled(env: NodeJS.ProcessEnv = process.env) {
   return !explicitlyEnabled(env.NEXUS_CONTENT_INTERPRETATION_ENABLED);
 }
@@ -229,8 +238,9 @@ export async function handleNexusExecuteRequest(request: Request, options: Nexus
           }
         }
       }
-      if (options.allowSourceDiscovery === false && !(production && options.allowScopedSourceDiscovery === true)) return json(404, { code: "NEXUS_SOURCE_DISCOVERY_NOT_AVAILABLE" });
-      if (production) {
+      const budgetAccounting = directoryBudgetAccountingRequired();
+      if (options.allowSourceDiscovery === false && !(budgetAccounting && options.allowScopedSourceDiscovery === true)) return json(404, { code: "NEXUS_SOURCE_DISCOVERY_NOT_AVAILABLE" });
+      if (budgetAccounting) {
         const scope = options.sourceDiscoveryBatchScope;
         if (!scope || !options.store.reserveBatchRequest || !options.store.completeBatchRequest) return json(404, { code: "NEXUS_SOURCE_DISCOVERY_NOT_AVAILABLE" });
         const { authorizeBatchRequest } = await import("./source-discovery/batch-scope.ts");
