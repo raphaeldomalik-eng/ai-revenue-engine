@@ -51,7 +51,7 @@ try {
         lead:(await tx.query("select *,updated_at::text as updated_at from incoming_leads where id=$1",[id])).rows[0],
         changes:(await tx.query("select * from incoming_lead_changes where incoming_lead_id=$1 order by created_at desc",[id])).rows,
         opportunity:(await tx.query("select p.* from product_opportunities p join incoming_leads l on l.product_opportunity_id=p.id where l.id=$1",[id])).rows[0]??null,
-        members:(await tx.query("select * from revenue_members")).rows,
+        members:(await tx.query("select * from revenue_member_directory()")).rows,
         submissions:(await tx.query("select * from incoming_submissions where incoming_lead_id=$1",[id])).rows,activities:[],notes:[],evidence:[],userId:user,access:user===viewerId?"VIEWER":"OPERATOR"
       }));
       return route.fulfill({json});
