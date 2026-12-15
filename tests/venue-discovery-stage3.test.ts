@@ -88,3 +88,12 @@ test("after verification a relevant facility gap outranks navigation and stops o
   assert.ok(facts.some(f=>f.fieldName==="parking"&&f.value==="Complimentary parking for residents"));
   assert.equal(result.observability?.stopReason,"VERIFICATION_EVIDENCE_COMPLETE");
 });
+
+test("a named room list needs a matching facility heading to distinguish a gallery from navigation",()=>{
+  for(const [heading,review] of [["River Library - Gallery and Meeting Rooms",false],["River Library - Photo Gallery and Meeting Rooms",true],["Other Library - Gallery and Meeting Rooms",true]] as const){
+    const found=extract("<h1>"+heading+"</h1><p>"+offer+"</p><p>Free Wi-Fi</p>");
+    assert.equal(found.venueFacts.some(f=>f.value==="The Gallery" && !f.reviewRequired),!review);
+    assert.ok(found.venueFacts.some(f=>f.fieldName==="wifi"&&f.value==="Free Wi-Fi"));
+  }
+  assert.equal(extract(title+'<a href="mailto:bookings@county.gov.uk">Meeting hire</a>').publicContacts[0]?.purpose,"BOOKINGS");
+});
