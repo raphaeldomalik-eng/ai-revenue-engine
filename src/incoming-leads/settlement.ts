@@ -183,3 +183,77 @@ export function reconcileConsentedSettlement(
   );
   return { sales, finance };
 }
+
+// Exact read subset of the existing EventSuite Root receipt. Ingress must verify
+// producer provenance before passing any receipt to this consumer.
+type RootSettlementReceipt = {
+  contractVersion: "eventsuite.aire-settlement-receipt.v1";
+  disposition: "matched";
+  scope: Pick<Scope, "tenantId" | "beneficiaryId" | "currencyCode"> & { eventId: string; orderId: string };
+  statement: Pick<Scope, "statementId" | "version" | "sourceRevision">;
+  orders: readonly OrderAttribution[];
+  reversals: readonly ProcessedReversal[];
+  items: readonly Pick<SettlementLine, "orderItemId" | "sourceId" | "grossPaidAmount" | "processedRefundAmount" | "chargebackAmount">[];
+};
+
+export function reconcileRootSettlementReceipts(
+  statement: Statement,
+  scope: Scope,
+  opportunity: { id: string; period: string },
+  receipts: readonly RootSettlementReceipt[],
+  finance: Pick<SettlementEvidence, "recognised" | "billedCosts">,
+) {
+  const orders: OrderAttribution[] = [];
+  const reversals: ProcessedReversal[] = [];
+  const covered = new Map<string, Set<string>>();
+  const blocked = new Set<string>();
+  for (const receipt of receipts) {
+    const orderScope = receipt.scope;
+    const identity = receipt.statement;
+    if (receipt.contractVersion !== "eventsuite.aire-settlement-receipt.v1" || receipt.disposition !== "matched" ||
+        orderScope.tenantId !== scope.tenantId || orderScope.beneficiaryId !== scope.beneficiaryId ||
+        orderScope.currencyCode !== scope.currencyCode || identity.statementId !== scope.statementId ||
+        identity.version !== scope.version || identity.sourceRevision !== scope.sourceRevision) continue;
+
+    const lines = statement.lines.filter(line => line.eventId === orderScope.eventId &&
+      line.orderId === orderScope.orderId && line.currencyCode === scope.currencyCode);
+    const itemIds = new Set(lines.map(line => line.orderItemId));
+    const expected = [...itemIds];
+    const actual = new Set(receipt.items.map(item => item.orderItemId));
+    if (!expected.length || actual.size !== receipt.items.length || actual.size !== expected.length ||
+        receipt.items.some(item => !lines.some(line => line.orderItemId === item.orderItemId &&
+          line.sourceId === item.sourceId && line.grossPaidAmount === item.grossPaidAmount &&
+          line.processedRefundAmount === item.processedRefundAmount && line.chargebackAmount === item.chargebackAmount)) ||
+        receipt.orders.length !== 1 || receipt.orders.some(order => order.orderId !== orderScope.orderId ||
+          order.tenantId !== scope.tenantId) ||
+        receipt.reversals.some(row => row.orderId !== orderScope.orderId || row.tenantId !== scope.tenantId ||
+          row.beneficiaryId !== scope.beneficiaryId || row.currencyCode !== scope.currencyCode ||
+          row.state !== "PROCESSED" || !itemIds.has(row.orderItemId))) {
+      blocked.add(orderScope.orderId);
+      continue;
+    }
+    const events = covered.get(orderScope.orderId) ?? new Set<string>();
+    events.add(orderScope.eventId);
+    covered.set(orderScope.orderId, events);
+    orders.push(...receipt.orders);
+    reversals.push(...receipt.reversals);
+  }
+
+  const attachments = new Map<string, string>();
+  for (const order of orders) {
+    const identity = JSON.stringify([order.version, order.opportunityId, order.route,
+      order.state, order.bindingReference, order.consentReference]);
+    const previous = attachments.get(order.orderId);
+    if (previous && previous !== identity) blocked.add(order.orderId);
+    attachments.set(order.orderId, identity);
+  }
+
+  for (const line of statement.lines) {
+    if (line.currencyCode === scope.currencyCode && !covered.get(line.orderId)?.has(line.eventId)) {
+      blocked.add(line.orderId);
+    }
+  }
+  return reconcileConsentedSettlement(statement, scope, opportunity, {
+    ...finance, orders: orders.filter(order => !blocked.has(order.orderId)), reversals,
+  });
+}
