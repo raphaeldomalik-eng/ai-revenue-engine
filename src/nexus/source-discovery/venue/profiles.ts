@@ -1,3 +1,4 @@
+import { ACCESS_DETAIL, ARRIVAL_DETAIL, HIRE_CONTACT, VENUE_DETAIL, detailDimensions } from "./targeted-acquisition.ts";
 import {RESOURCE_PRACTICAL_FIELDS} from '../extractors/resources.ts';
 import type { SourceExtractor } from "../../contracts.ts";
 import { profilesFor, propertyLinkStrength } from "../extractors/profiles.ts";
@@ -21,24 +22,26 @@ export function venueCrawlProfiles(site?: SiteIdentity, options: { emailGoal?: b
   return profilesFor([...VENUE_EXTRACTORS], site, options).map((profile) => {
     const dimensions = profile.extractor === "IDENTITY"
       ? [...profile.dimensions, "VENUE_DESCRIPTION:CHARACTER"]
-      : options.completeContent && profile.extractor === "VENUE_FACTS" ? [...profile.dimensions,...RESOURCE_PRACTICAL_FIELDS.map(field=>"VENUE_FACTS:"+field)] : profile.dimensions;
+      : options.completeContent && profile.extractor === "VENUE_FACTS" ? [...profile.dimensions,...RESOURCE_PRACTICAL_FIELDS.map(field=>"VENUE_FACTS:"+field),VENUE_DETAIL,ARRIVAL_DETAIL,ACCESS_DETAIL]
+      : options.completeContent && profile.extractor === "PUBLIC_CONTACT" ? [...profile.dimensions,HIRE_CONTACT] : profile.dimensions;
     return {
       ...profile,
       dimensions,
-      priorityDimensions: dimensions,
+      priorityDimensions: dimensions.filter(d=>![VENUE_DETAIL,ARRIVAL_DETAIL,ACCESS_DETAIL,HIRE_CONTACT].includes(d)),
       pageTier: (url, label) => venuePageTier(url, label, options.venueName ?? ""),
       linkDimensions(url, label) {
         // Menus, prices, news, promotions and shop pages are not planned for a venue crawl at all.
         if (venuePageTier(url, label, options.venueName ?? "") === 4) return [];
-        if (propertyLinkStrength(options.venueName,url,label)) return dimensions;
-        if (profile.extractor === 'PUBLIC_CONTACT') return profile.linkDimensions(url, label);
+        const targets = options.completeContent ? detailDimensions(url,label).filter(d=>dimensions.includes(d)) : [];
+        if (propertyLinkStrength(options.venueName,url,label)) return [...this.priorityDimensions,...targets];
+        if (profile.extractor === 'PUBLIC_CONTACT') return [...profile.linkDimensions(url, label),...targets];
         const base=venueLinkDimensions(url,label).filter(dim=>dimensions.includes(dim));
         if(options.completeContent&&profile.extractor==='VENUE_FACTS'){
           const text=`${url} ${label}`;
           const broad=base.some(dim=>['VENUE_FACTS:FACILITIES','VENUE_FACTS:ACCESSIBILITY','VENUE_FACTS:SPACES'].includes(dim))||/facilit|amenit|technical|accessib|catering|kitchen|wifi|wi-fi|parking|transport|loading|power|outdoor|garden|terrace|courtyard|accommodation|cloakroom/i.test(text);
           if(broad)base.push(...RESOURCE_PRACTICAL_FIELDS.map(field=>'VENUE_FACTS:'+field));
         }
-        return base;
+        return [...base,...targets];
       },
       linkStrength: (url,label) => Math.max(propertyLinkStrength(options.venueName,url,label),profile.extractor === 'PUBLIC_CONTACT' ? profile.linkStrength?.(url,label) ?? 1 : venueLinkStrength(url,label)),
       pdfDimensions(url, label) {
@@ -46,14 +49,14 @@ export function venueCrawlProfiles(site?: SiteIdentity, options: { emailGoal?: b
         if (profile.extractor !== "VENUE_FACTS" || !isPdfUrl(url)) return null;
         const text = `${url} ${label}`;
         if (!PDF_USEFUL.test(text) || PDF_SKIP.test(text)) return null;
-        return ["VENUE_FACTS:CAPACITY", "VENUE_FACTS:SPACES", "VENUE_FACTS:FACILITIES", ...(options.completeContent ? RESOURCE_PRACTICAL_FIELDS.map(field => "VENUE_FACTS:"+field) : [])];
+        return ["VENUE_FACTS:CAPACITY", "VENUE_FACTS:SPACES", "VENUE_FACTS:FACILITIES", ...(options.completeContent ? [...detailDimensions(url,label).filter(d=>dimensions.includes(d)),...RESOURCE_PRACTICAL_FIELDS.map(field => "VENUE_FACTS:"+field)] : [])];
       },
       observe(document, observation, state, selectedFor) {
         profile.observe(document, observation, state, selectedFor);
         const path = new URL(document.url).pathname;
         if (profile.extractor === "VENUE_FACTS") {
           const facts = observation.resources().venueFacts;
-          if(options.completeContent)state.observedFields=[...new Set([...(state.observedFields as string[]??[]),...facts.map(f=>f.fieldName)])];
+          if(options.completeContent)state.observedFields=[...new Set([...(state.observedFields as string[]??[]),...facts.filter(f=>!f.reviewRequired && (f.confidence??0)>=.8).map(f=>f.fieldName)])];
           const capacityLinked = new Set(facts.flatMap((fact) => {
             if (fact.fieldName !== "capacity" || !fact.value || typeof fact.value !== "object") return [];
             const space = (fact.value as { space?: string | null }).space;

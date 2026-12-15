@@ -9,6 +9,7 @@ import { extractResourcesFromDocuments } from "./extractors/resources.ts";
 import { documentNavigationHtml, hrefTags, selfClosingTags, tags, visibleText } from "./html.ts";
 import { calendarFallbackUrl, discoverCalendarUrls, discoverLikelyEventDetailUrls, discoverUsefulSourceUrls } from "./links.ts";
 import { assertPublicNetworkTarget, canonicalHttpsUrl, classifyTransportFailure, defaultResolveHost, DiscoveryTimeout, fetchPinned, NetworkRefusal, UnsupportedContent } from "./network.ts";
+import { VENUE_DETAIL, VenueNeeds } from "./venue/targeted-acquisition.ts";
 import { extractPdfText } from "./pdf.ts";
 import { pdfFetchCeiling } from "./venue/pdf-policy.ts";
 import { GapPlanner, isPdfUrl, planableUrl, planKey, type Candidate, type Dimension, type DocumentObservation, type ExtractorProfile, type ProfileState } from "./planner.ts";
@@ -876,6 +877,7 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
   let verified = false;
   const observed = new Set<string>();
   const inspected = new Set<string>();
+  const needs = set.requested.includes(VENUE_DETAIL) ? new VenueNeeds() : null;
   // Identity and a mailbox do not establish practical completeness. After
   // verification spend only the remaining base allowance on linked gaps.
   function remainingRoutes() {
@@ -919,7 +921,29 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
     if (pages >= args.budget.maxPages && !extending) { stop = "PAGE_BUDGET"; break; }
     if (ctx.stats.requestCount >= ctx.budget.maxRequests) { stop = "REQUEST_BUDGET"; break; }
     let preferred: Candidate | null = null;
-    if (args.directoryIdentity && documents.length && !extending) {
+    // Verification and direct Resources acquisition share the same bounded
+    // profile. The latter already has an authenticated property URL.
+    const targeted = needs && documents.length && !extending &&
+      (args.directoryIdentity ? verified : args.scopeUrl && needs.hasAddress);
+    if (targeted && needs) {
+      const open = new Set(planner.open());
+      const allowed = (item: Candidate, tier: number) => tier !== 4 &&
+        new URL(item.url).origin === new URL(documents[0]!.url).origin &&
+        (!ctx.site.scopeUrl || withinPropertyScope(item.url,ctx.site.scopeUrl));
+      let best = 0;
+      for (const item of planner.pending()) {
+        if (!item.dims.some(d=>open.has(d)) || !allowed(item,planner.tierFor(item)) ||
+            (item.kind === "PDF" && pdfs >= maxPdfs)) continue;
+        best = Math.max(best,needs.priority(item));
+      }
+      if (best) preferred = planner.next(pdfs < maxPdfs,(item,tier)=>allowed(item,tier) && needs.priority(item)===best);
+      if (preferred) needs.attempted(preferred);
+      else if (args.directoryIdentity || !args.emailGoal || needs.hasEmail) {
+        stop = args.directoryIdentity ? "VERIFICATION_EVIDENCE_COMPLETE" : "NO_GAP_CANDIDATES";
+        break;
+      }
+    }
+    if (!preferred && args.directoryIdentity && documents.length && !extending) {
       const located = planner.satisfied.has("IDENTITY:ADDRESS");
       const routes = verified ? remainingRoutes() : [...(!located ? ["location","contact"] : []), ...(!inspectedRooms ? ["rooms","facilities"] : [])];
       for (const route of routes) {
@@ -982,6 +1006,10 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
       if (candidate.kind === "PAGE" && document.kind === "CALENDAR") continue;
       const observation = createObservation(document, args.requestedExtractors, args.venueName);
       planner.setSatisfied(set.observe(document, observation, candidate.dims));
+      if (needs && document.kind !== "CALENDAR" && (!ctx.site.scopeUrl || withinPropertyScope(document.url,ctx.site.scopeUrl))) {
+        needs.observe(document.url,candidate.label,observation.resources());
+        planner.setSatisfied(needs.satisfied());
+      }
       if (args.directoryIdentity && document.kind === "HTML" &&
           (!ctx.site.scopeUrl || withinPropertyScope(document.url,ctx.site.scopeUrl))) {
         const route = directoryRoute(document.url,candidate.label);
