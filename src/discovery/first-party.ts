@@ -101,8 +101,8 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
       venue: venueLabel ? {
         label: venueLabel.slice(0, 300),
         subjectKey: venueSite && (!candidate.venueText || candidate.venueText === subject?.label) ? subject!.subjectKey : null,
-        locality: venueSite ? subject?.locality ?? null : null,
-        countryCode: context.market,
+        locality: candidate.venueLocality ?? (venueSite ? subject?.locality ?? null : null),
+        countryCode: candidate.venueCountryCode ?? (venueSite ? context.market : null),
         postalCode: null,
         latitude: null,
         longitude: null,
@@ -116,7 +116,7 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
       sourceUrl: candidate.sourceEventUrl,
       evidenceRef: `${context.resultRef}#event:${sha(candidate.sourceEventUrl)}`,
       fingerprint: sha(`first-party:${candidate.sourceFingerprint}:${candidate.startAt ?? ""}:${candidate.eventStatus ?? ""}`, 48),
-      market: context.market,
+      market: candidate.venueCountryCode ?? (venueSite ? context.market : context.market),
       observedAt: candidate.observedAt,
     });
   }

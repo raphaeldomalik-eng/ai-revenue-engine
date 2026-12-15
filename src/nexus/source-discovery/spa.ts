@@ -80,9 +80,17 @@ function collect(value: unknown, strings: string[], images: string[], depth: num
   if (value && typeof value === "object") for (const [childKey, child] of Object.entries(value as Record<string, unknown>)) collect(child, strings, images, depth + 1, childKey);
 }
 
+const EMBEDDED_TOUR_WIDGET_PATTERN = /(?:widget\.bandsintown\.com|bit-widget-initializer|bit-widget|widget\.songkick\.com|songkick-widget|cdn\.seated\.com|seated-events-widget)/i;
+const STATIC_JSON_LD_EVENT_PATTERN = /"@type"\s*:\s*(?:"(?:Music)?Event"|\[[^\]]*"(?:Music)?Event")/i;
+
+export function hasUnrenderedTourWidget(html: string): boolean {
+  return EMBEDDED_TOUR_WIDGET_PATTERN.test(html) && !STATIC_JSON_LD_EVENT_PATTERN.test(html);
+}
+
 /**
  * Static retrieval is materially incomplete when the visible body is thin while the markup carries a framework
- * mount point, hydration state, or metadata that the body does not render.
+ * mount point, hydration state, or metadata that the body does not render, or when an embedded client-side
+ * tour calendar widget (Bandsintown, Songkick, Seated) is present without static JSON-LD events.
  */
 export function assessStaticRetrieval(html: string): ShellAssessment {
   const body = tags(html, "body")[0]?.inner ?? html;
@@ -95,8 +103,9 @@ export function assessStaticRetrieval(html: string): ShellAssessment {
   if (/<meta\b[^>]*(?:name|property)=["'](?:description|og:description)["'][^>]*content=["'][^"']{40,}/i.test(html) && visibleChars < 200) signals.push("METADATA_WITHOUT_BODY");
   const scripts = (html.match(/<script\b/gi) ?? []).length;
   if (scripts >= 8 && visibleChars < 300) signals.push("SCRIPT_HEAVY_THIN_BODY");
+  if (hasUnrenderedTourWidget(html)) signals.push("EMBEDDED_TOUR_WIDGET");
   const thin = visibleChars < 400;
-  const shell = thin && signals.length > 0;
+  const shell = thin && signals.some((s) => s !== "EMBEDDED_TOUR_WIDGET");
   const hydrationStrings: string[] = [];
   const hydrationImages: string[] = [];
   if (shell || signals.includes("NEXT_DATA") || signals.includes("NUXT_STATE")) {

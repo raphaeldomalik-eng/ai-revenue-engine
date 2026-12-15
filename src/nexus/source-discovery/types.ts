@@ -188,6 +188,9 @@ export type CrawlInput = {
   freshnessMaxAgeHours?: number;
   renderAdapter?: RenderAdapter;
   renderPolicy?: RenderPolicy;
+  /** Music research only: render a page whose only events sit in an embedded tour widget. Off by default, so
+   * Resources/UK-100 crawls that also request EVENTS keep their existing render decisions and budget. */
+  renderTourWidgets?: boolean;
   /** When set, PUBLIC_CONTACT:EMAIL stays open until an accepted venue email is evidenced. */
   emailGoal?: boolean;
   /** Hard host allowlist for an owner-authorized batch; checked for every network request, including redirects and robots. */

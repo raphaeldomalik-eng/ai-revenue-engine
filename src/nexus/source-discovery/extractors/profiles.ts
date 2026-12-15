@@ -217,7 +217,7 @@ export function eventsProfile(site?: SiteIdentity): ExtractorProfile {
   };
 }
 
-const IDENTITY_NAME_LINK = /\b(?:about|about[- ]us|who[- ]we[- ]are|our[- ]story|history)\b/i;
+const IDENTITY_NAME_LINK = /\b(?:about|about[- ]us|who[- ]we[- ]are|our[- ]story|history|bio|biography|band|music|discography|releases?|albums?|press|epk)\b/i;
 const IDENTITY_ADDRESS_LINK = /\b(?:contact|find[- ]us|visit|location|getting[- ]here|directions)\b/i;
 export const identityProfile: ExtractorProfile = {
   extractor: "IDENTITY",
