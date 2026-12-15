@@ -18,6 +18,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
   const readiness=qualification(lead as QualificationLead,data.changes??[],data.userId);
   const [fit,setFit]=useState("");
   const [source,setSource]=useState("");
+  const [handoff,setHandoff]=useState(false);
   const [owner,setOwner]=useState(lead.owner_id??''); const [action,setAction]=useState(lead.next_action??'');
   const [due,setDue]=useState(localDate(lead.follow_up_at)); const [reason,setReason]=useState('');
   const [holdReason,setHoldReason]=useState(lead.hold_reason??''); const [condition,setCondition]=useState(lead.hold_review_condition??'');
@@ -30,6 +31,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
     try {
       const response=await fetch('/api/incoming-leads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({leadId:lead.id,action:name,value})});
       const result=await response.json(); if(!response.ok) throw Error(result.message??'Could not save');
+      if(name==="SET_WORK_PLAN") setHandoff(false);
       setMessage('Saved. Decision and previous values retained in audit history.');
       window.dispatchEvent(new Event('incoming-lead-updated')); await onUpdated();
     }catch(error){setMessage(error instanceof Error?explain(error.message):'Could not save');}finally{setBusy(false);}
@@ -42,14 +44,19 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
   const linkedReview=qualification(lead as QualificationLead,data.changes??[],data.userId,true);
   const customer=lead.lead_classification==='EXISTING_CUSTOMER'||lead.stage==='TRIAL_ACTIVE';
   return <section className="lead-work-plan"><h3>{customer?'Customer / trial service follow-up':'Ownership and next action'}</h3>
-    <CommercialReview signals={data as Signals} prepare={setAction} key={JSON.stringify([lead.id,lead.updated_at,data.changes?.[0]?.id])}
+    <CommercialReview signals={data as Signals} prepare={setAction} prepareHandoff={draft=>{
+        setAction(draft);setHandoff(true);
+        setOwner("");setDue("");setMessage("Draft only. Choose the recipient and due date, then save the work plan.");
+      }} key={JSON.stringify([lead.id,lead.updated_at,data.changes?.[0]?.id])}
       lead={lead as AttentionLead} members={members as {user_id:string;display_name?:string}[]} changes={data.changes??[]}
       userId={data.userId} disabled={readOnly||busy} save={save} />
     {!lead.owner_id?<p className="incoming-read-only">Unassigned review queue — an eligible owner must accept this work.</p>:null}
-    <fieldset disabled={readOnly||busy}><label>Work owner<select value={owner} onChange={e=>setOwner(e.target.value)}><option value="">Unassigned</option>{members.filter(m=>m.active&&['operator','admin'].includes(m.member_role.toLowerCase())).map(m=><option key={m.user_id} value={m.user_id}>{m.display_name??`${m.user_id.slice(0,8)} · ${m.member_role}`}</option>)}</select></label>
+    <fieldset disabled={readOnly||busy}><label>Work owner<select value={owner} onChange={e=>setOwner(e.target.value)}><option value="">Unassigned</option>{members.filter(m=>(!handoff||m.user_id!==lead.owner_id)&&m.active&&['operator','admin'].includes(m.member_role.toLowerCase())).map(m=><option key={m.user_id} value={m.user_id}>{m.display_name??`${m.user_id.slice(0,8)} · ${m.member_role}`}</option>)}</select></label>
     <label>Recorded next action<input value={action} maxLength={500} onChange={e=>setAction(e.target.value)} /></label>
     <label>Follow-up due<input type="datetime-local" value={due} onChange={e=>setDue(e.target.value)} /></label>
-    <button className="operator-button" disabled={!owner||!action.trim()||!due} onClick={()=>void save('SET_WORK_PLAN',{ownerId:owner,nextAction:action,followUpAt:due?new Date(due).toISOString():null})}>Save work plan</button>
+    {handoff && <p>Draft handoff from the recorded outcome. <button type="button" className="operator-button secondary"
+      onClick={()=>{setHandoff(false);setAction(lead.next_action??"");setOwner(lead.owner_id??"");setDue(localDate(lead.follow_up_at));setMessage("");}}>Cancel handoff</button></p>}
+    <button className="operator-button" disabled={!owner||!action.trim()||!due||(handoff && owner===lead.owner_id)} onClick={()=>void save('SET_WORK_PLAN',{ownerId:owner,nextAction:action.trim(),followUpAt:due?new Date(due).toISOString():null})}>Save work plan</button>
     {!lead.hold_reason&&(!lead.next_action?.trim()||!lead.follow_up_at)?<p>Incomplete work plan — visible in the Incomplete work queue until an eligible owner and action / due date or reviewed hold are recorded.</p>:null}
     <details><summary>Record past manual contact</summary><p>Record an interaction that already happened outside AIRE, supported by a retained receipt or note. This does not send anything or verify delivery.</p>
       <label>Contact occurred at<input type="datetime-local" max={localDate(new Date().toISOString())} value={contactAt} onChange={e=>setContactAt(e.target.value)}/></label>
