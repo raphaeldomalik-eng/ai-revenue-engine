@@ -1,4 +1,4 @@
-import { directProgress } from "../../../src/incoming-leads/commercial-review";
+import { directProgress, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
 import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
@@ -79,13 +79,13 @@ export async function GET(request: Request) {
     let responses=null;
     let responseState="disabled";
     if(process.env.AIRE_RESPONSE_REVIEW_ENABLED==="true" && ["ADMIN","OPERATOR"].includes(access.access)
-      && opportunity.data?.id && opportunity.data.id===lead.product_opportunity_id) {
+      && lead.account_id && opportunity.data?.id && opportunity.data.id===lead.product_opportunity_id) {
       try {
-        const linked=await client.from("outreach_responses").select("id,kind,decision,opportunity_id,observed_at")
-          .eq("opportunity_id",opportunity.data.id).eq("decision","REFERRED").eq("kind","interested")
-          .order("observed_at",{ascending:false}).limit(10);
+        const linked=await client.from("activities").select("activity_type,summary,account_id,opportunity_id,occurred_at,metadata")
+          .eq("account_id",lead.account_id).eq("opportunity_id",opportunity.data.id).eq("summary","REFERRED")
+          .order("occurred_at",{ascending:false}).limit(100);
         if(linked.error || !Array.isArray(linked.data)) responseState="unavailable";
-        else {responseState="checked";responses=linked.data;}
+        else {responseState="checked";responses=reviewedReferrals(linked.data,lead.account_id,opportunity.data.id);}
       } catch {responseState="unavailable";}
     }
     const candidates = lead.account_id ? await client.from('product_opportunities').select('id,stage').eq('account_id',lead.account_id).eq('product_id',lead.product_id).not('stage','in','(converted,disqualified,lost)') : {data:[],error:null};

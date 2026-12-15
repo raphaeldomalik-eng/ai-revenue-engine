@@ -87,12 +87,24 @@ export function directProgress(rows:(AttentionLead & {conversion_reference?:stri
       .slice(0,5).map(({leadId,name,organisation,why,nextStep})=>({leadId,name,organisation,why,nextStep}))};
 }
 
+// Shared commercial history only. A review records a referral, never a delivered
+// message, verified conversation, consent, or opportunity stage transition.
+export type ReviewActivity = {activity_type:string;summary:string;opportunity_id:string;
+  account_id:string;occurred_at:string;metadata?:{responseId?:string;reviewer?:string}};
+export function reviewedReferrals(rows:ReviewActivity[],account:string,opportunity:string){
+  return rows.filter(row=>account && opportunity && row.account_id===account && row.opportunity_id===opportunity &&
+    row.activity_type==="OUTREACH_RESPONSE_REVIEW" && row.summary==="REFERRED" &&
+    typeof row.metadata?.responseId==="string" && row.metadata.responseId &&
+    typeof row.metadata.reviewer==="string" && row.metadata.reviewer)
+    .map(row=>({id:row.metadata!.responseId!,decision:row.summary,opportunity_id:row.opportunity_id,observed_at:row.occurred_at}));
+}
+
 export type Signals = {
   submissions?:{id:string;source_category:string;occurred_at:string}[];
   evidence?:{id:string;claim?:string;observed_at?:string;source_title?:string}[];
   contact?:{verification_status?:string}|null;
   opportunity?:{id:string;stage:string;next_action?:string}|null;
-  responses?:{id:string;kind:string;decision:string;opportunity_id:string;observed_at:string}[]|null;
+  responses?:{id:string;decision:string;opportunity_id:string;observed_at:string}[]|null;
   responseState?:"unavailable"|"disabled"|"checked";
 };
 
@@ -101,7 +113,7 @@ export function routeWork(lead:AttentionLead & {account_id?:string|null}, work:R
   const research=signals.evidence?.find(e=>e.id && e.claim?.trim());
   const opportunity=lead.product_opportunity_id && signals.opportunity?.id===lead.product_opportunity_id ? signals.opportunity:null;
   const referral=opportunity && signals.responses?.find(r=>r.id && r.opportunity_id===opportunity.id &&
-    r.decision==="REFERRED" && r.kind==="interested");
+    r.decision==="REFERRED");
   const source=intake ? intake.source_category.toLowerCase().replaceAll("_"," ")+" · "+intake.id : "Lead record · "+lead.id;
   const last=work.completed.at(-1);
   const decision=(role:string,action:string,proof=source,guard=false)=>({role,action,proof,guard,
@@ -122,7 +134,7 @@ export function routeWork(lead:AttentionLead & {account_id?:string|null}, work:R
   if(opportunity){
     if(["lost","disqualified","converted"].includes(opportunity.stage))
       return decision("RevOps & Learning","Check the terminal stage and disposition against its evidence.",opportunity.id,true);
-    return decision("Opportunity Manager",referral?"Review the positive response with Don and confirm a dated milestone.":
+    return decision("Opportunity Manager",referral?"Review the recorded referral with Don and confirm a dated milestone.":
       "Review the "+opportunity.stage.replaceAll("_"," ")+" opportunity and confirm a dated milestone.",
       referral?"Reviewed referral · "+referral.id:"Opportunity · "+opportunity.id);
   }

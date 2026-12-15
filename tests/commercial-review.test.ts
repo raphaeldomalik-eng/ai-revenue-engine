@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { routeWork, directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
+import { reviewedReferrals, routeWork, directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
 
 const lead={id:"a",owner_id:"owner",stage:"NEW",next_action:"Verify need",follow_up_at:"2030-01-01T12:00:00Z",lead_classification:"GENUINE_PROSPECT"};
 const plan:Change={id:"plan",actor_id:"director",action:"SET_WORK_PLAN",created_at:"2026-01-01",new_values:lead};
@@ -59,12 +59,12 @@ test("retained research routes internal work without converting it to contact pe
   assert.equal(routeWork(l,w,{evidence,contact:{verification_status:"VERIFIED"}}).role,"Sales Engagement");
   assert.equal(routeWork({...l,stage:"TRIAL_ACTIVE"},w,{evidence}).guard,true);
 });
-test("only reviewed positive referrals on the same opportunity inform progression",()=>{
+test("only reviewed referrals on the same opportunity inform progression",()=>{
   const l={...lead,product_opportunity_id:"opp"};
   const w=commercialReview(l,[]);
   const opportunity={id:"opp",stage:"proposal"};
   const r={kind:"interested",decision:"REFERRED",opportunity_id:"opp",id:"r",observed_at:"2026-01-01"};
-  for(const wrong of [{...r,opportunity_id:"other"},{...r,decision:"DISMISSED"},{...r,kind:"ambiguous"}]){
+  for(const wrong of [{...r,opportunity_id:"other"},{...r,decision:"DISMISSED"}]){
     assert.equal(routeWork(l,w,{opportunity,responses:[wrong]}).referral,undefined);
   }
   assert.equal(routeWork(l,w,{opportunity,responses:[r]}).referral,"r");
@@ -74,4 +74,12 @@ test("only reviewed positive referrals on the same opportunity inform progressio
 test("recorded exceptions are routed to a human for decision",()=>{
   const review=commercialReview(lead,[plan,accept,note("Decision needed","2026-01-04")]);
   assert.equal(routeWork(lead,review,{}).role,"Human Commercial Owner");
+});
+
+test("only accountable same-account review activities can supply referral evidence",()=>{
+  const row={account_id:"a",opportunity_id:"o",occurred_at:"2026-01-01",summary:"REFERRED",
+    activity_type:"OUTREACH_RESPONSE_REVIEW",metadata:{responseId:"receipt",reviewer:"operator"}};
+  const actual=reviewedReferrals([row,{...row,account_id:"b"},{...row,opportunity_id:"other"},
+    {...row,metadata:{}},{...row,activity_type:"NOTE"},{...row,summary:"DISMISSED"}],"a","o");
+  assert.deepEqual(actual,[{id:"receipt",opportunity_id:"o",observed_at:"2026-01-01",decision:"REFERRED"}]);
 });
