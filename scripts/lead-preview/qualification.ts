@@ -32,13 +32,14 @@ try {
       if(req.method()==="POST"){
         const data=req.postDataJSON();
         assert.equal(data.leadId,id);
-        assert.ok(["ADD_NOTE","QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(data.action));
-        if(data.action==="QUALIFY"){
+        assert.ok(["SET_WORK_PLAN","ADD_NOTE","QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(data.action));
+        const linked=data.action==="PROGRESS_OPPORTUNITY" && data.value?.stage==="qualified";
+        if(data.action==="QUALIFY" || linked){
           const evidence=await asMember(db,user,async tx=>{
-            const lead=(await tx.query<QualificationLead>("select * from incoming_leads where id=$1",[id])).rows[0];
+            const lead=(await tx.query<QualificationLead>("select *,updated_at::text as updated_at from incoming_leads where id=$1",[id])).rows[0];
             const history=(await tx.query<Change>("select * from incoming_lead_changes where incoming_lead_id=$1",[id])).rows;
             const source=(await tx.query<{id:string;incoming_lead_id:string;is_test:boolean}>("select * from incoming_submissions where id=$1",[data.value.source])).rows[0];
-            return qualificationEvidence(JSON.parse(JSON.stringify(lead)),history,user,data.value,source);
+            return qualificationEvidence(JSON.parse(JSON.stringify(lead)),history,user,data.value,source,linked);
           });
           assert.ok(evidence);
           data.value=evidence;
@@ -47,7 +48,7 @@ try {
         return route.fulfill({json:{message:"Saved"}});
       }
       const json=await asMember(db,user,async tx=>({
-        lead:(await tx.query("select * from incoming_leads where id=$1",[id])).rows[0],
+        lead:(await tx.query("select *,updated_at::text as updated_at from incoming_leads where id=$1",[id])).rows[0],
         changes:(await tx.query("select * from incoming_lead_changes where incoming_lead_id=$1 order by created_at desc",[id])).rows,
         opportunity:(await tx.query("select p.* from product_opportunities p join incoming_leads l on l.product_opportunity_id=p.id where l.id=$1",[id])).rows[0]??null,
         members:(await tx.query("select * from revenue_members")).rows,
@@ -80,6 +81,12 @@ try {
     await planPanel.getByLabel("Decision evidence").fill("Fixture fit confirmed");
     await planPanel.getByText("Link justified opportunity",{exact:true}).click();
     await expect(planPanel).toContainText("Linked opportunity: identified");
+    await planPanel.getByText("Save work plan",{exact:true}).click();
+    await expect(panel).toContainText("Awaiting acceptance");
+    await panel.locator("textarea").fill("Reviewed linked opportunity");
+    await panel.getByText("Accept responsibility",{exact:true}).click();
+    await expect(panel.locator("select")).toBeVisible();
+    await planPanel.getByLabel("Original enquiry").selectOption({index:1});
     await planPanel.getByLabel("Decision evidence").fill("Fixture stage decision");
     await planPanel.getByLabel("Next opportunity stage").selectOption("qualified");
     await planPanel.getByText("Record opportunity progression",{exact:true}).click();

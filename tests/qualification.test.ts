@@ -12,7 +12,7 @@ const source={id:"demo",incoming_lead_id:"lead"};
 const input={version:"v1",plan:"plan",source:"demo",fit:"Confirmed need"};
 test("qualification binds the accepted plan and original enquiry",()=>{
   const history=[plan,acceptance];
-  assert.match(qualificationEvidence(lead,history,"owner",input,source)!.reason,/Confirmed need · Submission demo · Accepted plan plan/);
+  assert.deepEqual(qualificationEvidence(lead,history,"owner",input,source),input);
   for(const patch of [{identity_review_state:"AMBIGUOUS_ACCOUNT"},{owner_id:"other"},{stage:"LOST"},{is_test:true},
     {originating_source_category:"TRIAL_STARTED"},{hold_reason:"pause"},{contact_id:null},{product_opportunity_id:"o"},
     {updated_at:"v2"},{lead_classification:"EXISTING_CUSTOMER"}]){

@@ -34,6 +34,12 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
       window.dispatchEvent(new Event('incoming-lead-updated')); await onUpdated();
     }catch(error){setMessage(error instanceof Error?explain(error.message):'Could not save');}finally{setBusy(false);}
   };
+  const sourcePicker=<label>Original enquiry<select value={source} onChange={e=>setSource(e.target.value)}>
+          <option value="">Choose the supporting submission</option>
+          {data.submissions?.map(s=><option key={s.id} value={s.id}>{s.source_category.replaceAll("_"," ")} · {new Date(s.occurred_at).toLocaleString()} · {s.id.slice(0,8)}</option>)}
+        </select></label>;
+  const progressing=opportunity && stage==="qualified";
+  const linkedReview=qualification(lead as QualificationLead,data.changes??[],data.userId,true);
   const customer=lead.lead_classification==='EXISTING_CUSTOMER'||lead.stage==='TRIAL_ACTIVE';
   return <section className="lead-work-plan"><h3>{customer?'Customer / trial service follow-up':'Ownership and next action'}</h3>
     <CommercialReview signals={data as Signals} prepare={setAction} key={JSON.stringify([lead.id,lead.updated_at,data.changes?.[0]?.id])}
@@ -65,10 +71,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
       {lead.qualification_reason && <p style={{overflowWrap:"anywhere"}}>Recorded basis · {lead.qualification_reason}</p>}
       {readiness.reason?<p>{readiness.reason}</p>:<>
         <p>Check the original enquiry, retained research and any conflicting evidence. Qualification records a genuine prospect. It creates no opportunity or contact permission.</p>
-        <label>Original enquiry<select value={source} onChange={e=>setSource(e.target.value)}>
-          <option value="">Choose the supporting submission</option>
-          {data.submissions?.map(s=><option key={s.id} value={s.id}>{s.source_category.replaceAll("_"," ")} · {new Date(s.occurred_at).toLocaleString()} · {s.id.slice(0,8)}</option>)}
-        </select></label>
+        {sourcePicker}
         <label>Buyer need and evidence of fit<textarea maxLength={700} value={fit} onChange={e=>setFit(e.target.value)} /></label>
         <button type="button" className="operator-button" disabled={!source||!fit.trim()||!readiness.plan}
           onClick={()=>void save("QUALIFY",{source,fit,plan:readiness.plan,version:lead.updated_at})}>Qualify prospect</button>
@@ -77,7 +80,10 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
     <h3>Product opportunity</h3><p>{opportunity?`Linked opportunity: ${opportunity.stage}`:customer?'Customer service work — no new-sales opportunity assumed.':'No opportunity linked. Review identity, classification and work plan first.'}</p>
     <label>Decision evidence<textarea value={reason} maxLength={1000} onChange={e=>setReason(e.target.value)} placeholder="Source evidence supporting this link, progression or hold release"/></label>
     {!opportunity&&data.opportunityCandidates?.length?<label>Existing matching opportunity<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Select explicitly after review</option>{data.opportunityCandidates.map(o=><option key={o.id} value={o.id}>{o.id.slice(0,8)} · {o.stage}</option>)}</select></label>:null}
-    {!opportunity?<button className="operator-button" disabled={customer||!!(data.opportunityCandidates?.length&&!selected)||lead.lead_classification!=='GENUINE_PROSPECT'||Boolean(lead.hold_reason)||!lead.owner_id||!lead.next_action||!lead.follow_up_at||!reason.trim()} onClick={()=>void save('LINK_OPPORTUNITY',{reason,opportunityId:selected||undefined})}>Link justified opportunity</button>:<><label>Next opportunity stage<select value={stage} onChange={e=>setStage(e.target.value)}>{(nextStages[opportunity.stage]??[]).map(s=><option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label><button className="operator-button" disabled={!reason.trim()||Boolean(lead.hold_reason)||!(nextStages[opportunity.stage]??[]).includes(stage)} onClick={()=>void save('PROGRESS_OPPORTUNITY',{stage,reason})}>Record opportunity progression</button></>}
+    {!opportunity?<button className="operator-button" disabled={customer||!!(data.opportunityCandidates?.length&&!selected)||lead.lead_classification!=='GENUINE_PROSPECT'||Boolean(lead.hold_reason)||!lead.owner_id||!lead.next_action||!lead.follow_up_at||!reason.trim()} onClick={()=>void save('LINK_OPPORTUNITY',{reason,opportunityId:selected||undefined})}>Link justified opportunity</button>:<><label>Next opportunity stage<select value={stage} onChange={e=>setStage(e.target.value)}>{(nextStages[opportunity.stage]??[]).map(s=><option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
+      {progressing && (linkedReview.reason?<p>{linkedReview.reason}</p>:sourcePicker)}
+      {progressing && reason.length>700 && <p>Keep qualification evidence within 700 characters.</p>}
+      <button className="operator-button" disabled={!!(progressing && (linkedReview.reason || !source || reason.length>700))||!reason.trim()||Boolean(lead.hold_reason)||!(nextStages[opportunity.stage]??[]).includes(stage)} onClick={()=>void save('PROGRESS_OPPORTUNITY',progressing?{stage,source,fit:reason,plan:linkedReview.plan,version:lead.updated_at}:{stage,reason})}>Record opportunity progression</button></>}
     <section aria-label="Commercial decisions">
       <h3>Commercial decisions</h3>
       {(data.changes??[]).filter(x=>["QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(x.action)).map(x=>{

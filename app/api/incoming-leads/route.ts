@@ -175,7 +175,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ count: data, message: `${data} incoming lead${data === 1 ? "" : "s"} updated.` });
     }
     if (!body.leadId || !body.action) throw new Error("INCOMING_LEAD_INPUT_INVALID");
-    if(body.action==="QUALIFY"){
+    const linked=body.action==="PROGRESS_OPPORTUNITY" && body.value?.stage==="qualified";
+    if(body.action==="QUALIFY" || linked){
       const input=body.value??{};
       if(typeof input.source!=="string") return NextResponse.json({message:"Select the original enquiry."},{status:400});
       const [record,history,source]=await Promise.all([
@@ -185,7 +186,7 @@ export async function POST(request: Request) {
       ]);
       if(record.error || history.error || source.error || !record.data || !history.data)
         return NextResponse.json({message:"Cannot verify the saved plan or source."},{status:503});
-      const evidence=qualificationEvidence(record.data,history.data,access.userId,input,source.data);
+      const evidence=qualificationEvidence(record.data,history.data,access.userId,input,source.data,linked);
       if(!evidence) return NextResponse.json({message:"Refresh and check the responsible owner, accepted plan and original enquiry."},{status:409});
       body.value=evidence;
     }
@@ -195,6 +196,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Incoming lead action failed.";
     const known = message.match(/INCOMING_[A-Z_]+/)?.[0];
+    if(known?.startsWith("INCOMING_LEAD_QUALIFICATION_")) return NextResponse.json({message:"The record or responsibility has changed. Refresh and confirm the current plan before qualifying."},{status:409});
     const isInput = known?.includes("NOT_FOUND") || known?.includes("REQUIRED") || known?.includes("INVALID") || known?.includes("TOO_LARGE") || known?.includes("EXCLUDED") || known?.includes("RESTORE");
     return NextResponse.json({ code: known ?? "INCOMING_LEAD_ACTION_FAILED", message: known ? message : "Incoming lead action failed." }, { status: isInput ? 400 : 502 });
   }
