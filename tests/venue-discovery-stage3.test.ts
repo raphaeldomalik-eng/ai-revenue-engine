@@ -88,3 +88,19 @@ test("after verification a relevant facility gap outranks navigation and stops o
   assert.ok(facts.some(f=>f.fieldName==="parking"&&f.value==="Complimentary parking for residents"));
   assert.equal(result.observability?.stopReason,"VERIFICATION_EVIDENCE_COMPLETE");
 });
+
+test("a named room list needs a matching facility heading to distinguish a gallery from navigation",()=>{
+  for(const [heading,review] of [["River Library - Gallery and Meeting Rooms",false],["River Library - Photo Gallery and Meeting Rooms",true],["Other Library - Gallery and Meeting Rooms",true]] as const){
+    const found=extract("<h1>"+heading+"</h1><p>"+offer+"</p><p>Free Wi-Fi</p>");
+    assert.equal(found.venueFacts.some(f=>f.value==="The Gallery" && !f.reviewRequired),!review);
+    assert.ok(found.venueFacts.some(f=>f.fieldName==="wifi"&&f.value==="Free Wi-Fi"));
+  }
+  assert.equal(extract(title+'<a href="mailto:bookings@county.gov.uk">Meeting hire</a>').publicContacts[0]?.purpose,"BOOKINGS");
+});
+
+test("access follows a bounded facility block and guest parking terms remain separate from price",()=>{
+  const found=extract(title+"<p>Complimentary parking for residents</p><p>Car parking</p><p>Parking for registered guests only</p><p>Number of wheelchair accessible parking spaces: 2</p><p>Ramp access to reception</p><p>Other site</p><p>Ramp access to restaurant</p>");
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="accessibility"&&f.value==="wheelchair accessible parking spaces: 2. Ramp access to reception"));
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="parking"&&f.value==="Parking for registered guests only"&&f.reviewRequired));
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="parking"&&f.value==="Complimentary parking for residents"&&!f.reviewRequired));
+});

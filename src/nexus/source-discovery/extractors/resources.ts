@@ -60,6 +60,8 @@ function classifyPurpose(type: string, context: string): ContactPurpose {
   if (type === "WHATSAPP" || type === "BUSINESS_MESSAGING") return "MESSAGING";
   if (type === "CONTACT_FORM") return "FORM";
   const text = context.toLowerCase();
+  // Explicit mailbox purpose precedes incidental page terms.
+  if (type === "EMAIL" && /^(?:bookings?|reservations?)@/.test(text)) return "BOOKINGS";
   if (/\b(?:corporate|business) support\b/.test(text)) return "CORPORATE_SUPPORT";
   if (/\b(?:special requests|larger groups|drop us a note|contact form)\b/.test(text)) return "ENQUIRIES";
   if (/\b(?:venue[- ]hire|private[- ](?:hire|events?|dining)|hire|functions?|sales|conference|corporate|weddings?|meetings?|events? (?:team|sales|office|enquir))\b|^(?:events|hire|sales|functions|weddings|conference)@/.test(text)) return "SALES_HIRE";
@@ -553,7 +555,7 @@ const practical: Array<[string, RegExp]> = [
   ["lighting", /\b(?:stage lighting|lighting rig|production lighting)\b[^.\n]{0,100}/i],
   ["staging", /\b(?:built[- ]in stage|raised stage|stage facilities|staging available|modular staging|stage equipment)\b[^.\n]{0,100}/i],
   ["loadingAccess", /\b(?:loading bay|loading access|load[- ]?in)\b[^.\n]{0,100}/i],
-  ["wifi", /\b(?:wi[- ]?fi|wireless internet)\b[^.\n]{0,100}/i],
+  ["wifi", /\b(?:(?:free|complimentary) )?(?:wi[- ]?fi|wireless internet)\b[^.\n]{0,100}/i],
   ["power", /\b(?:three[- ]phase power|power outlets?|power supply)\b[^.\n]{0,100}/i],
   ["outdoorSpace", /\b((?:(?:sunny|heated|covered|enclosed)\s+)?(?:beer\s+)?(?:garden|terrace|courtyard|outdoor space))\b/i],
   ["accommodation", /\b(?:on[- ]site accommodation|hotel rooms?|(?:\d{1,4} (?:(?:spacious|comfortable|modern|luxury|and) ){0,4})?bedrooms?)\b[^.\n]{0,100}/i],
@@ -715,11 +717,29 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
         addFact(out,doc,field,context,.8,true);continue;
       }
     }
+    // Keep access details within the same compact facility block. A ramp
+    // to one named area does not establish step-free access throughout.
+    if (field === "accessibility" && match && statement && /^wheelchair accessible parking spaces?:\s*\d+$/i.test(statement)) {
+      const block = body.slice((match.index ?? 0) + match[0].length).split("\n").slice(1, 6);
+      const details: string[] = [];
+      for (const line of block) {
+        if (/^(?:designated accessible parking spaces with posted signs|disabled or accessible parking)$/i.test(line)) continue;
+        if (!/^ramp access to (?:the )?(?:hotel )?(?:bar(?: lounge)?|restaurant|entrance|reception|meeting rooms?|lobby)$/i.test(line)) break;
+        details.push(line);
+      }
+      if (details.length) statement = [statement, ...new Set(details)].join(". ");
+    }
     // Prefer an explicit beneficiary over an unqualified parking mention.
     // Do not convert a resident concession into free parking for all visitors.
     if (field === "parking" && match) {
       const concession = body.match(/^(?:complimentary|free) parking for (?:registered |hotel )?(?:residents|guests)(?: only)?[.]?$/im);
-      if (concession) statement = concession[0];
+      if (concession) {
+        statement = concession[0];
+        // Eligibility and price are separate claims. Preserve restrictions
+        // and visitor terms for reconciliation without generalising the fee.
+        const terms = body.match(/^(?:parking for (?:registered |hotel )?(?:guests|residents) only|parking available for all (?:hotel )?customers(?:, (?:guests|visitors)){0,2})[.]?$/gim);
+        for (const term of new Set(terms)) addFact(out,doc,field,term,.8,true);
+      }
     }
     if(field==='outdoorSpace'&&match){
       const context=body.slice(Math.max(0,(match.index??0)-30),(match.index??0)+match[0].length+90);
@@ -1191,7 +1211,16 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
           // A generic navigation label can be a genuine room name in a
           // list. Retain it for review, without creating a product space.
           for (const name of offeredRooms(text, venueName)) {
-            const ambiguous = !headingSpace(name.replace(/^the /i, ""), doc.url);
+            const bare = name.replace(/^the /i, "");
+            // A generic label requires both an attributed, counted list
+            // and a property-specific room heading on this same page.
+            const title = heading?.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() ?? "";
+            const subject = venueName.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            const section = subject && title.startsWith(subject + " ") ? title.slice(subject.length + 1) : "";
+            const corroborated = section.split(" ").includes(bare.toLowerCase()) &&
+              /\b(?:meeting|conference|function) rooms?\b/.test(section) &&
+              !/\b(?:photo|image|pictures?|news|closed|former)\b/.test(section);
+            const ambiguous = !headingSpace(bare, doc.url) && !corroborated;
             addFact(out, doc, "spaces", name, 0.85, ambiguous);
           }
         }
