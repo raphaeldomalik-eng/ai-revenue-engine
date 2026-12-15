@@ -2,7 +2,7 @@
 import { roleNames,splitAction } from "../../../src/incoming-leads/workforce";
 import { qualification, type QualificationLead } from '../../../src/incoming-leads/qualification';
 import { CommercialReview } from './commercial-review';
-import type { Change, Signals } from '../../../src/incoming-leads/commercial-review';
+import { commercialReview, type Change, type Signals } from '../../../src/incoming-leads/commercial-review';
 import type { AttentionLead } from '../../../src/incoming-leads/attention';
 import { useState } from 'react';
 
@@ -31,12 +31,29 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
   const [selected,setSelected]=useState(''); const [busy,setBusy]=useState(false); const [message,setMessage]=useState('');
   const [contactAt,setContactAt]=useState(''); const [channel,setChannel]=useState('PHONE');
   const [contactReference,setContactReference]=useState(''); const [contactSummary,setContactSummary]=useState('');
+  const [facts,setFacts]=useState({need:"",buyer:"",offer:"",agreedStep:""});
+  const [twoWay,setTwoWay]=useState(false);
+  const [occurred,setOccurred]=useState("");
+  const [receipt,setReceipt]=useState("");
+  const [confirmation,setConfirmation]=useState("");
+  const [customerRef,setCustomerRef]=useState("");
+  const [submission,setSubmission]=useState("");
+  const review=commercialReview(lead as AttentionLead,data.changes??[]);
+  const owned=!!data.userId && data.userId===lead.owner_id && !lead.hold_reason;
+  const canRecord=owned && review.status==="Accepted" && !!review.planId;
+  const conversation=data.changes?.find(x=>x.action==="RECORD_CONVERSATION");
+  const won=data.changes?.find(x=>x.action==="RECORD_WIN" && x.new_values?.product_opportunity_id===opportunity?.id);
+  const evidenceFields=<><label>When it happened<input type="datetime-local" step="1" value={occurred} onChange={e=>setOccurred(e.target.value)}/></label>
+    <label>Evidence reference<input value={receipt} maxLength={400} onChange={e=>setReceipt(e.target.value)}/></label></>;
+  const milestone=()=>({version:lead.updated_at,plan:review.planId,receipt,occurredAt:new Date(occurred).toISOString()});
   const save=async(name:string,value:Record<string,unknown>)=>{
     setBusy(true);setMessage('');
     try {
       const response=await fetch('/api/incoming-leads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({leadId:lead.id,action:name,value})});
       const result=await response.json(); if(!response.ok) throw Error(result.message??'Could not save');
       if(name==="SET_WORK_PLAN") setHandoff(false);
+      if(name.startsWith("RECORD_")){setReceipt("");setOccurred("");setTwoWay(false);}
+      if(name==="PROGRESS_OPPORTUNITY"){setStage(nextStages[String(value.stage)]?.[0]??"");setReason("");}
       setMessage('Saved. Decision and previous values retained in audit history.');
       window.dispatchEvent(new Event('incoming-lead-updated')); await onUpdated();
     }catch(error){setMessage(error instanceof Error?explain(error.message):'Could not save');}finally{setBusy(false);}
@@ -93,23 +110,54 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
           onClick={()=>void save("QUALIFY",{source,fit,plan:readiness.plan,version:lead.updated_at})}>Qualify prospect</button>
       </>}
     </section>
+    {!opportunity && !customer && lead.lead_classification==="GENUINE_PROSPECT" && <section aria-label="Qualified conversation">
+      <h3>Qualified conversation</h3>
+      {conversation?<p>Conversation recorded. Check its evidence below before deciding on an opportunity.</p>:
+      !canRecord?<p>The assigned owner must save and accept a current plan before recording a two-way exchange.</p>:<>
+        <label>Enquiry supporting the conversation<select value={submission} onChange={e=>setSubmission(e.target.value)}>
+          <option value="">Select enquiry</option>{data.submissions?.map(x=><option key={x.id} value={x.id}>{x.source_category} · {new Date(x.occurred_at).toLocaleString()}</option>)}</select></label>
+        {evidenceFields}
+        {(["need","buyer","offer","agreedStep"] as const).map((field,index)=><label key={field}>{["Confirmed need and fit","Credible buyer path","Relevant offer","Agreed next step"][index]}
+          <input maxLength={400} value={facts[field]} onChange={e=>setFacts({...facts,[field]:e.target.value})}/></label>)}
+        <label><input type="checkbox" checked={twoWay} onChange={e=>setTwoWay(e.target.checked)}/> I verified the two-way exchange and agreement</label>
+        <button type="button" className="operator-button" disabled={!submission||!twoWay||!occurred||!receipt.trim()||Object.values(facts).some(v=>!v.trim())}
+          onClick={()=>void save("RECORD_CONVERSATION",{...milestone(),...facts,twoWay,source:submission})}>Record qualified conversation</button>
+      </>}
+    </section>}
+    {opportunity && <section aria-label="Commercial value">
+      <p>Forecast · {opportunity.estimated_value==null?"Unknown":String(opportunity.estimated_value)+" "+(opportunity.currency||"currency unknown")} · Realised net revenue unknown without reconciled payments and reversals.</p>
+      {opportunity.stage==="proposal" && !won && <>
+        <h3>Record buyer agreement</h3>
+        {!canRecord?<p>Save and accept a current proposal plan to record a win.</p>:<>
+          {evidenceFields}
+          <button type="button" className="operator-button" disabled={!occurred||!receipt.trim()} onClick={()=>void save("RECORD_WIN",milestone())}>Record evidenced win</button>
+        </>}
+      </>}
+      {won && <p>Buyer agreement recorded. Customer confirmation is a separate decision.</p>}
+      {stage==="converted" && opportunity.stage==="proposal" && won && <>
+        <label>Customer confirmation date<input type="datetime-local" step="1" value={confirmation} onChange={e=>setConfirmation(e.target.value)}/></label>
+        <label>Customer confirmation reference<input maxLength={400} value={customerRef} onChange={e=>setCustomerRef(e.target.value)}/></label>
+      </>}
+    </section>}
     <h3>Product opportunity</h3><p>{opportunity?`Linked opportunity: ${opportunity.stage}`:customer?'Customer service work — no new-sales opportunity assumed.':'No opportunity linked. Review identity, classification and work plan first.'}</p>
     <label>Decision evidence<textarea value={reason} maxLength={1000} onChange={e=>setReason(e.target.value)} placeholder="Source evidence supporting this link, progression or hold release"/></label>
     {!opportunity&&data.opportunityCandidates?.length?<label>Existing matching opportunity<select value={selected} onChange={e=>setSelected(e.target.value)}><option value="">Select explicitly after review</option>{data.opportunityCandidates.map(o=><option key={o.id} value={o.id}>{o.id.slice(0,8)} · {o.stage}</option>)}</select></label>:null}
-    {!opportunity?<button className="operator-button" disabled={customer||!!(data.opportunityCandidates?.length&&!selected)||lead.lead_classification!=='GENUINE_PROSPECT'||Boolean(lead.hold_reason)||!lead.owner_id||!lead.next_action||!lead.follow_up_at||!reason.trim()} onClick={()=>void save('LINK_OPPORTUNITY',{reason,opportunityId:selected||undefined})}>Link justified opportunity</button>:<><label>Next opportunity stage<select value={stage} onChange={e=>setStage(e.target.value)}>{(nextStages[opportunity.stage]??[]).map(s=><option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
+    {!opportunity?<button className="operator-button" disabled={!conversation||!owned||customer||!!(data.opportunityCandidates?.length&&!selected)||lead.lead_classification!=='GENUINE_PROSPECT'||Boolean(lead.hold_reason)||!lead.owner_id||!lead.next_action||!lead.follow_up_at||!reason.trim()} onClick={()=>void save('LINK_OPPORTUNITY',{reason,conversationId:conversation?.id,version:lead.updated_at,opportunityId:selected||undefined})}>Link justified opportunity</button>:<><label>Next opportunity stage<select value={stage} onChange={e=>setStage(e.target.value)}>{(nextStages[opportunity.stage]??[]).map(s=><option key={s} value={s}>{s.replaceAll('_',' ')}</option>)}</select></label>
       {progressing && (linkedReview.reason?<p>{linkedReview.reason}</p>:sourcePicker)}
       {progressing && reason.length>700 && <p>Keep qualification evidence within 700 characters.</p>}
-      <button className="operator-button" disabled={!!(progressing && (linkedReview.reason || !source || reason.length>700))||!reason.trim()||Boolean(lead.hold_reason)||!(nextStages[opportunity.stage]??[]).includes(stage)} onClick={()=>void save('PROGRESS_OPPORTUNITY',progressing?{stage,source,fit:reason,plan:linkedReview.plan,version:lead.updated_at}:{stage,reason})}>Record opportunity progression</button></>}
+      <button className="operator-button" disabled={!owned||(stage==="converted"&&(!won||!customerRef.trim()||!confirmation))||!!(progressing && (linkedReview.reason || !source || reason.length>700))||!reason.trim()||Boolean(lead.hold_reason)||!(nextStages[opportunity.stage]??[]).includes(stage)} onClick={()=>void save('PROGRESS_OPPORTUNITY',progressing?{stage,source,fit:reason,plan:linkedReview.plan,version:lead.updated_at}:{stage,reason,version:lead.updated_at,...(stage==="converted"?{customerReference:customerRef,confirmedAt:new Date(confirmation).toISOString()}:{})})}>Record opportunity progression</button></>}
     <section aria-label="Commercial decisions">
       <h3>Commercial decisions</h3>
-      {(data.changes??[]).filter(x=>["QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(x.action)).map(x=>{
-        const entry=x.new_values as {evidence?:string;qualification_reason?:string;opportunity?:{stage?:string}};
+      {(data.changes??[]).filter(x=>["RECORD_CONVERSATION","RECORD_WIN","QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(x.action)).map(x=>{
+        const entry=x.new_values as {milestone?:Record<string,string>;evidence?:string;qualification_reason?:string;opportunity?:{stage?:string}};
         const who=members.find(m=>m.user_id===x.actor_id)?.display_name??x.actor_id?.slice(0,8);
-        return <p key={x.id} style={{overflowWrap:"anywhere"}}><strong>{x.action==="QUALIFY"?"Prospect qualified":x.action==="LINK_OPPORTUNITY"?"Opportunity linked":"Opportunity progressed"}</strong>
+        return <p key={x.id} style={{overflowWrap:"anywhere"}}><strong>{x.action==="RECORD_CONVERSATION"?"Qualified conversation":x.action==="RECORD_WIN"?"Buyer agreement":x.action==="QUALIFY"?"Prospect qualified":x.action==="LINK_OPPORTUNITY"?"Opportunity linked":"Opportunity progressed"}</strong>
           {" · "}{entry?.opportunity?.stage?.replaceAll("_"," ")} · {who} · {new Date(x.created_at).toLocaleString()}<br/>
-          {entry?.evidence||entry?.qualification_reason||"Evidence unavailable"}</p>;
+          {entry?.milestone?.receipt && <>Occurred {new Date(entry.milestone.occurredAt).toLocaleString()} · {entry.milestone.receipt}<br/>
+          {[entry.milestone.need,entry.milestone.buyer,entry.milestone.offer,entry.milestone.agreedStep,entry.milestone.source].filter(Boolean).join(" · ")}</>}
+          {entry?.evidence || (!entry?.milestone?.receipt && (entry?.qualification_reason||"Evidence unavailable"))}</p>;
       })}
-      {!(data.changes??[]).some(x=>["QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(x.action)) && <p>No qualification or opportunity decisions recorded.</p>}
+      {!(data.changes??[]).some(x=>["RECORD_CONVERSATION","RECORD_WIN","QUALIFY","LINK_OPPORTUNITY","PROGRESS_OPPORTUNITY"].includes(x.action)) && <p>No qualification or opportunity decisions recorded.</p>}
     </section>
     </fieldset>{message?<p role="status">{message}</p>:null}<p className="muted">Recording a stage never sends a message or marks someone contacted.</p>
   </section>;

@@ -85,7 +85,7 @@ export async function GET(request: Request) {
     const [account, contact, opportunity, evidence] = await Promise.all([
       lead.account_id ? client.from("accounts").select("id,name,website,organisation_type").eq("id", lead.account_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
       lead.contact_id ? client.from("contacts").select("id,full_name,email,phone,role_title,verification_status").eq("id", lead.contact_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
-      lead.product_opportunity_id ? client.from("product_opportunities").select("id,stage,conversion_route,next_action,metadata").eq("id", lead.product_opportunity_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
+      lead.product_opportunity_id ? client.from("product_opportunities").select("id,stage,conversion_route,next_action,metadata,estimated_value,currency,created_at").eq("id", lead.product_opportunity_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
       lead.account_id ? client.from("research_evidence").select("id,evidence_type,claim,source_url,source_title,observed_at,confidence,created_at").eq("account_id", lead.account_id).order("created_at", { ascending: false }).limit(25) : Promise.resolve({ data: [], error: null }),
     ]);
     if (account.error || contact.error || opportunity.error || evidence.error) return NextResponse.json({ message: "Incoming lead enrichment evidence is unavailable." }, { status: 503 });
@@ -210,6 +210,7 @@ export async function POST(request: Request) {
     const message = error instanceof Error ? error.message : "Incoming lead action failed.";
     const known = message.match(/INCOMING_[A-Z_]+/)?.[0];
     if(known?.startsWith("INCOMING_LEAD_QUALIFICATION_")) return NextResponse.json({message:"The record or responsibility has changed. Refresh and confirm the current plan before qualifying."},{status:409});
+    if(known==="INCOMING_LEAD_COMMERCIAL_VERSION_INVALID")return NextResponse.json({message:"Refresh the case and verify the current owner, classification and dated plan."},{status:409});
     const isInput = known?.includes("NOT_FOUND") || known?.includes("REQUIRED") || known?.includes("INVALID") || known?.includes("TOO_LARGE") || known?.includes("EXCLUDED") || known?.includes("RESTORE");
     return NextResponse.json({ code: known ?? "INCOMING_LEAD_ACTION_FAILED", message: known ? message : "Incoming lead action failed." }, { status: isInput ? 400 : 502 });
   }
