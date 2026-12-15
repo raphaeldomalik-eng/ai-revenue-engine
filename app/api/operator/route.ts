@@ -225,6 +225,26 @@ export async function GET(request: Request) {
   const runId = url.searchParams.get("runId");
   const candidateId = url.searchParams.get("candidateId");
 
+  if (view === "review-history" && candidateId) {
+    const key=url.searchParams.get("key");
+    const headers={"Cache-Control":"private, no-store"};
+    if(key){
+      if(access.access==="VIEWER") return NextResponse.json({message:"Operator access required."},{status:403,headers});
+      const receipt=await client.from("ai_prospect_review_operations").select("response")
+        .eq("candidate_id",candidateId).eq("idempotency_key",key).maybeSingle();
+      if(receipt.error) return NextResponse.json({message:"Receipt unavailable."},{status:503,headers});
+      const saved=receipt.data?.response;
+      return NextResponse.json({saved:saved?.decision?.reviewer_id===access.userId && saved?.actionKey===key},{headers});
+    }
+    const [history,identity]=await Promise.all([
+      client.from("ai_prospect_review_decisions").select("id,decision,reason_code,note,previous_status,reviewer_id,created_at",{count:"exact"})
+        .eq("candidate_id",candidateId).order("created_at",{ascending:false}).limit(50),
+      client.from("ai_prospect_identity_resolutions").select("id,resolution_status,relationship_type,actor_id,created_at,evidence_refs,idempotency_key",{count:"exact"})
+        .eq("event_prospect_id",candidateId).order("created_at",{ascending:false}).limit(50)
+    ]);
+    if(history.error || identity.error) return NextResponse.json({message:"Review history unavailable."},{status:503,headers});
+    return NextResponse.json({history:history.data,identity:identity.data,partial:(history.count??0)>50||(identity.count??0)>50},{headers});
+  }
   if (view === "meta") return NextResponse.json({ access: access.access, ok: true });
   if (view === "prospects") return prospectList(client, access, url);
   if (view === "inventory") return prospectInventory(client, access, url);
@@ -320,7 +340,12 @@ export async function POST(request: Request) {
       if (error) throw new Error(error.message || "PROSPECT_APPROVAL_SAVE_FAILED");
       return NextResponse.json({ approval: data, message: "Prospect approved for drafting." });
     }
-    if (body.action === "SAVE_REVIEW") {
+    if (body.action === "SAVE_REVIEW" || (body.action==="BLOCK" && body.idempotencyKey)) {
+      if(body.action==="BLOCK"){
+        body.resolutionStatus="KEEP";
+        body.relationshipType="NOT_APPLICABLE";
+        body.outcome="BLOCK";
+      }
       const resolutionStatus = typeof body.resolutionStatus === "string" ? body.resolutionStatus.trim().toUpperCase() : "";
       const relationshipType = typeof body.relationshipType === "string" ? body.relationshipType.trim().toUpperCase() : "";
       const evidenceRefs = Array.isArray(body.evidenceRefs) ? body.evidenceRefs.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 50) : [];
@@ -370,7 +395,7 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Prospect review decision could not be saved.";
     const code = message.includes("PROSPECT_") ? message.match(/PROSPECT_[A-Z_]+/)?.[0] ?? "PROSPECT_REVIEW_SAVE_FAILED" : "PROSPECT_REVIEW_SAVE_FAILED";
-    const status = code.includes("REQUIRED") || code.includes("INVALID") || code.includes("TOO_LONG") || code.includes("EXPLANATION") || code.includes("ARCHIVE_ONLY") || code.includes("INPUT") || code.includes("STATUS") || code.includes("RELATIONSHIP") || code.includes("EVIDENCE") ? 400 : code.includes("NOT_FOUND") ? 404 : code.includes("ALREADY") || code.includes("NOT_BLOCKED") || code.includes("BLOCKED") || code.includes("GATE_FAILED") ? 409 : 502;
+    const status = code==="PROSPECT_REVIEW_OPERATOR_REQUIRED"?403:code==="PROSPECT_REVIEW_STALE"||code==="PROSPECT_REVIEW_KEY_CONFLICT"?409:code.includes("REQUIRED") || code.includes("INVALID") || code.includes("TOO_LONG") || code.includes("EXPLANATION") || code.includes("ARCHIVE_ONLY") || code.includes("INPUT") || code.includes("STATUS") || code.includes("RELATIONSHIP") || code.includes("EVIDENCE") ? 400 : code.includes("NOT_FOUND") ? 404 : code.includes("ALREADY") || code.includes("NOT_BLOCKED") || code.includes("BLOCKED") || code.includes("GATE_FAILED") ? 409 : 502;
     return NextResponse.json({ code, message: code === "PROSPECT_REVIEW_SAVE_FAILED" ? "The review decision could not be saved." : message }, { status });
   }
 }

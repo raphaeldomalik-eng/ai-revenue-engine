@@ -45,6 +45,7 @@ export type OperatorRunHistoryRow = {
   introductions: number;
   durationSeconds?: number | null;
   cost?: string | null;
+  decisionsDuringRun?: Record<string,number> | null;
   currentDispositions: { review: number; qualified: number; rejected: number; blocked: number; duplicates: number; contactable: number };
   errorMessage?: string | null;
 };
