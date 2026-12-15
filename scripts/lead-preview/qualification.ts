@@ -68,7 +68,7 @@ try {
     await expect(panel).toContainText("Demo request verified in fixture");
 
     if(process.env.GITHUB_HEAD_REF==="codex/aire-123-outcome-handoff"){
-      await panel.getByLabel("Outcome",{exact:true}).selectOption("Decision needed");
+      await panel.getByRole("combobox",{name:"Outcome"}).selectOption("Decision needed");
       await panel.locator("textarea").fill("Buyer requested a decision on demo scope");
       await panel.getByText("Record outcome",{exact:true}).click();
       await panel.getByText("Prepare handoff",{exact:true}).click();
@@ -76,7 +76,7 @@ try {
       const save=form.getByText("Save work plan",{exact:true});
       await expect(save).toBeDisabled();
       await expect(form.getByLabel("Recorded next action")).toHaveValue(/Don/);
-      await form.getByLabel("Work owner",{exact:true}).selectOption(adminId);
+      await form.getByRole("combobox",{name:"Work owner"}).selectOption(adminId);
       await expect(save).toBeDisabled();
       await form.getByLabel("Follow-up due",{exact:true}).fill("2030-01-10T10:00");
       await save.click();
