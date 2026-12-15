@@ -579,7 +579,7 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   if (derived) ctx.obs.hydrationPages += 1;
   const hydrationAdequate = visibleText(derived).length >= 400;
   const wantsEvents = ctx.input.requestedExtractors.includes("EVENTS");
-  const needsTourWidgetRender = wantsEvents && assessment.signals.includes("EMBEDDED_TOUR_WIDGET");
+  const needsTourWidgetRender = ctx.input.renderTourWidgets === true && wantsEvents && assessment.signals.includes("EMBEDDED_TOUR_WIDGET");
   if ((!assessment.shell || hydrationAdequate) && !needsTourWidgetRender) return enriched;
   const adapter = ctx.input.renderAdapter;
   const policy = ctx.input.renderPolicy ?? DEFAULT_RENDER_POLICY;
