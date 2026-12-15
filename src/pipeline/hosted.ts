@@ -26,7 +26,7 @@ export async function runHostedBatch(
   workerId: string,
   batchSize: number,
   acceptanceRun?: string | null,
-  options?: { renderAdapter?: RenderAdapter },
+  options?: { renderAdapter?: RenderAdapter; renderTourWidgets?: boolean },
 ) {
   const rpc = supabaseRpc(client);
   const report = await runPipelineWorker({
@@ -35,7 +35,7 @@ export async function runHostedBatch(
     discovery: new DiscoveryStore(rpc),
     industry: new IndustryStore(rpc),
     structuredProviders: structuredProvidersFromEnv(process.env),
-    executorOptions: options?.renderAdapter ? { renderAdapter: options.renderAdapter } : undefined,
+    executorOptions: options?.renderAdapter ? { renderAdapter: options.renderAdapter, renderTourWidgets: options.renderTourWidgets === true } : undefined,
     workerId,
     batchSize: Number.isFinite(batchSize) ? Math.max(1, Math.min(5, batchSize)) : 3,
     leaseSeconds: 240,

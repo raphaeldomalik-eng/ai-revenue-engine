@@ -578,7 +578,9 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   const enriched: FetchedDocument = derived ? { ...document, derivedMarkup: derived, shellSignals: assessment.signals } : assessment.shell ? { ...document, shellSignals: assessment.signals } : document;
   if (derived) ctx.obs.hydrationPages += 1;
   const hydrationAdequate = visibleText(derived).length >= 400;
-  if (!assessment.shell || hydrationAdequate) return enriched;
+  const wantsEvents = ctx.input.requestedExtractors.includes("EVENTS");
+  const needsTourWidgetRender = ctx.input.renderTourWidgets === true && wantsEvents && assessment.signals.includes("EMBEDDED_TOUR_WIDGET");
+  if ((!assessment.shell || hydrationAdequate) && !needsTourWidgetRender) return enriched;
   const adapter = ctx.input.renderAdapter;
   const policy = ctx.input.renderPolicy ?? DEFAULT_RENDER_POLICY;
   if (!adapter || renderedSoFar.count >= policy.maxRenderedPages || ctx.stats.requestCount >= ctx.budget.maxRequests) {

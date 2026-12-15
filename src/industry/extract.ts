@@ -95,6 +95,8 @@ function party(name: string, kind: IndustryKind, roles: IndustryRole[], extra: P
   return { name: name.slice(0, 200), kind, roles, officialUrl: null, locality: null, ...extra };
 }
 
+const ORG_ONLY_ROLES = new Set<IndustryRole>(["RECORD_LABEL", "PUBLISHER", "DISTRIBUTOR"]);
+
 // "Jane Hale @ North Star Management", "Jane Hale (North Star)", "North Star Management", "Jane Hale".
 function partiesFromValue(raw: string, orgRole: IndustryRole, personRole: IndustryRole, context: string): Party[] {
   const officialUrl = siteIn(raw);
@@ -107,7 +109,7 @@ function partiesFromValue(raw: string, orgRole: IndustryRole, personRole: Indust
       return [party(second, "ORGANISATION", [orgRole], { officialUrl }), party(first, "PERSON", [personRole], { worksFor: second })];
     }
   }
-  if (looksLikeOrganisation(value) || !PERSON_NAME.test(value)) return [party(value, "ORGANISATION", [orgRole], { officialUrl })];
+  if (ORG_ONLY_ROLES.has(orgRole) || looksLikeOrganisation(value) || !PERSON_NAME.test(value)) return [party(value, "ORGANISATION", [orgRole], { officialUrl })];
   return [party(value, "PERSON", [personRole], { worksFor: `for ${context}` })];
 }
 
@@ -138,8 +140,32 @@ const PROSE: Array<{ re: RegExp; relation: Relation; orgRole: IndustryRole; pers
   { re: /\b(?:formerly|previously)\s+booked\s+by\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;]|$)/, relation: "BOOKS", orgRole: "BOOKING_AGENCY", personRole: "BOOKING_AGENT", assertion: "ENDED", direction: "PARTY_TO_SOURCE" },
   { re: /\b(?:not|never\s+been)\s+(?:managed|represented)\s+by\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;]|$)/, relation: "MANAGES", orgRole: "MANAGEMENT_COMPANY", personRole: "MANAGER", assertion: "DENIED", direction: "PARTY_TO_SOURCE" },
   { re: /\b(?:is|are)\s+(?:now\s+)?managed\s+by\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;]|$)/, relation: "MANAGES", orgRole: "MANAGEMENT_COMPANY", personRole: "MANAGER", assertion: "CURRENT", direction: "PARTY_TO_SOURCE" },
-  { re: /\b(?:is|are)\s+(?:now\s+)?signed\s+to\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;]|$)/, relation: "SIGNED_TO", orgRole: "RECORD_LABEL", personRole: "RECORD_LABEL", assertion: "CURRENT", direction: "SOURCE_TO_PARTY" },
+  { re: /\b(?:is|are)\s+(?:now\s+)?signed\s+to\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;!]|$)/, relation: "SIGNED_TO", orgRole: "RECORD_LABEL", personRole: "RECORD_LABEL", assertion: "CURRENT", direction: "SOURCE_TO_PARTY" },
+  { re: /\b(?:out\s+now|released|available\s+now)\s+(?:via|on|through)\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;!]|$)/i, relation: "SIGNED_TO", orgRole: "RECORD_LABEL", personRole: "RECORD_LABEL", assertion: "CURRENT", direction: "SOURCE_TO_PARTY" },
+  { re: /\bunder\s+exclusive\s+licen[cs]e\s+to\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;!]|$)/i, relation: "SIGNED_TO", orgRole: "RECORD_LABEL", personRole: "RECORD_LABEL", assertion: "CURRENT", direction: "SOURCE_TO_PARTY" },
+  { re: /\bpublished\s+by\s+([A-Z][\w&'’. -]{2,60}?)(?=[.,;!]|$)/i, relation: "PUBLISHED_BY", orgRole: "PUBLISHER", personRole: "PUBLISHER", assertion: "CURRENT", direction: "SOURCE_TO_PARTY" },
 ];
+
+const HEADING_ROLE_RULES: Array<{ re: RegExp; relation: Relation; orgRole: IndustryRole; personRole: IndustryRole; direction: LabelRule["direction"]; sources: string[] }> = [
+  { re: /^(?:artist\s+)?(?:management|manager|mgmt)$/i, relation: "MANAGES", orgRole: "MANAGEMENT_COMPANY", personRole: "MANAGER", direction: "PARTY_TO_SOURCE", sources: ["CREATIVE_ENTITY"] },
+  { re: /^(?:bookings?(?:\s+agent|\s+agency)?|live\s+agent|booking\s+enquiries)$/i, relation: "BOOKS", orgRole: "BOOKING_AGENCY", personRole: "BOOKING_AGENT", direction: "PARTY_TO_SOURCE", sources: ["CREATIVE_ENTITY"] },
+  { re: /^(?:press|pr|publicity|publicist|press\s+enquiries)$/i, relation: "REPRESENTS_PR", orgRole: "PR_AGENCY", personRole: "PUBLICIST", direction: "PARTY_TO_SOURCE", sources: ["CREATIVE_ENTITY"] },
+  { re: /^(?:record\s+)?label$/i, relation: "SIGNED_TO", orgRole: "RECORD_LABEL", personRole: "RECORD_LABEL", direction: "SOURCE_TO_PARTY", sources: ["CREATIVE_ENTITY"] },
+  { re: /^(?:publishing|publisher)$/i, relation: "PUBLISHED_BY", orgRole: "PUBLISHER", personRole: "PUBLISHER", direction: "SOURCE_TO_PARTY", sources: ["CREATIVE_ENTITY"] },
+];
+
+function metaDescriptionLines(html: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(/<meta\b[^>]*?(?:name|property)\s*=\s*["'](?:description|og:description)["'][^>]*?content\s*=\s*["']([^"']{10,500})["'][^>]*>/gi)) {
+    const cleaned = m[1]!.replace(/&(#?\w+);/g, (match, name: string) => ENTITIES[name.toLowerCase()] ?? match).replace(/\s+/g, " ").trim();
+    if (cleaned) out.push(cleaned);
+  }
+  for (const m of html.matchAll(/<meta\b[^>]*?content\s*=\s*["']([^"']{10,500})["'][^>]*?(?:name|property)\s*=\s*["'](?:description|og:description)["'][^>]*>/gi)) {
+    const cleaned = m[1]!.replace(/&(#?\w+);/g, (match, name: string) => ENTITIES[name.toLowerCase()] ?? match).replace(/\s+/g, " ").trim();
+    if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+  }
+  return out;
+}
 
 const STAFF = /^([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){1,3})\s*[,\-–—|]\s*(?:senior\s+|head\s+of\s+|lead\s+)?(booking\s+agent|agent|artist\s+manager|manager|talent\s+buyer|publicist|promoter|producer)\b/i;
 const STAFF_ROLE: Record<string, IndustryRole> = { "booking agent": "BOOKING_AGENT", agent: "BOOKING_AGENT", "artist manager": "MANAGER", manager: "MANAGER", "talent buyer": "TALENT_BUYER", publicist: "PUBLICIST", promoter: "PROMOTER", producer: "PRODUCER" };
@@ -220,7 +246,9 @@ export function extractIndustryMentions(params: {
   for (const document of params.documents.slice(0, 30)) {
     if (document.kind === "PDF" || !/html|^$/i.test(document.contentType ?? "")) continue;
     const html = document.body ?? "";
-    const lines = htmlToLines(html);
+    const bodyLines = htmlToLines(html);
+    const metaLines = metaDescriptionLines(html);
+    const lines = [...bodyLines, ...metaLines];
     const onSourceSite = hostOf(document.url) === sourceHost;
     // Statements on the subject's own verified site are strong; elsewhere they are weak.
     const labelled: [Strength, number] = onSourceSite ? ["STRONG", 0.85] : ["WEAK", 0.3];
@@ -232,11 +260,14 @@ export function extractIndustryMentions(params: {
     }
     if (sourceKind === "VENUE" && /festival/i.test(sourceLabel) && lines.some((line) => /line-?up/i.test(line))) sourceRoles.add("FESTIVAL");
 
-    for (const line of lines) {
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx]!;
+      let matchedLabel = false;
       for (const rule of LABEL_RULES) {
         if (!rule.sources.includes(sourceKind)) continue;
         const match = rule.re.exec(line);
         if (!match) continue;
+        matchedLabel = true;
         const ended = Boolean(match[1]);
         const territory = match[2] ? ` (${match[2]})` : "";
         for (const value of match[3]!.split(/\s*;\s*|\s+&\s+(?=[A-Z])/).slice(0, 3)) {
@@ -248,6 +279,21 @@ export function extractIndustryMentions(params: {
           }
         }
         break;
+      }
+      if (!matchedLabel && idx + 1 < bodyLines.length) {
+        for (const hRule of HEADING_ROLE_RULES) {
+          if (!hRule.sources.includes(sourceKind) || !hRule.re.test(line)) continue;
+          const nextLine = bodyLines[idx + 1]!;
+          if (nextLine.length >= 2 && nextLine.length <= 100 && !NAV_WORDS.has(nextLine.toLowerCase()) && !HEADING_ROLE_RULES.some((r) => r.re.test(nextLine))) {
+            const parties = partiesFromValue(nextLine, hRule.orgRole, hRule.personRole, sourceLabel);
+            const org = parties.find((p) => p.kind === "ORGANISATION");
+            for (const p of parties) {
+              link(p, hRule.relation, hRule.direction, "CURRENT", labelled[0], labelled[1], document.url, `${line}: ${nextLine}`);
+              if (p.kind === "PERSON" && org) add({ from: p, relation: "EMPLOYED_BY", to: org, assertion: "CURRENT", strength: "MODERATE", confidence: 0.6, sourceUrl: document.url, excerpt: `${line}: ${nextLine}`.slice(0, 280) });
+            }
+          }
+          break;
+        }
       }
       for (const rule of PROSE) {
         if (sourceKind !== "CREATIVE_ENTITY") continue;
@@ -314,7 +360,7 @@ export function extractIndustryMentions(params: {
     }
     return performerCount === 1 && urls.length === 1 ? urls[0]! : null;
   };
-  for (const event of params.result.eventCandidates.slice(0, 20)) {
+  for (const event of params.result.eventCandidates.slice(0, MAX_MENTIONS_PER_RESULT)) {
     const url = event.sourceEventUrl;
     if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
@@ -339,7 +385,7 @@ export function extractIndustryMentions(params: {
         link(party(organiser, "ORGANISATION", ["PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
       }
     } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
-      link(party(cleanName(event.venueText), "VENUE", ["VENUE"]), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
+      link(party(cleanName(event.venueText), "VENUE", ["VENUE"], { locality: event.venueLocality ?? null }), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
     }
   }
 
@@ -375,15 +421,28 @@ export function extractIndustryMentions(params: {
     }
   }
 
-  // A bookings mailbox on another organisation's domain hints at an agency. That is a guess, so it
-  // is weak evidence only, and only the business domain is kept, never the address.
+  // A bookings/management/press mailbox on another organisation's domain hints at representation.
+  // That is weak evidence only, and only the business domain is kept, never the email address.
   if (sourceKind === "CREATIVE_ENTITY") {
     for (const contact of params.result.publicContacts) {
-      if (contact.type !== "EMAIL" || contact.purpose !== "BOOKINGS") continue;
+      if (contact.type !== "EMAIL") continue;
       const domain = contact.value.split("@")[1]?.toLowerCase();
-      if (!domain || domain === sourceHost || /gmail|hotmail|outlook|yahoo|icloud|proton/.test(domain)) continue;
+      if (!domain || domain === sourceHost || /gmail|hotmail|outlook|yahoo|icloud|proton|live\.co|me\.com/.test(domain)) continue;
+      const labelText = `${contact.purpose ?? ""} ${contact.label ?? ""}`.toUpperCase();
+      const mapping: [IndustryRole, Relation, LabelRule["direction"], string] | null =
+        contact.purpose === "BOOKINGS" || /\bBOOKING|AGENT|LIVE\b/.test(labelText)
+          ? ["BOOKING_AGENCY", "BOOKS", "PARTY_TO_SOURCE", "Bookings"]
+          : /\bMANAGEMENT|MGMT|MANAGER\b/.test(labelText)
+            ? ["MANAGEMENT_COMPANY", "MANAGES", "PARTY_TO_SOURCE", "Management"]
+            : /\bPRESS|PR\b|PUBLICITY/.test(labelText)
+              ? ["PR_AGENCY", "REPRESENTS_PR", "PARTY_TO_SOURCE", "Press"]
+              : /\bLABEL|RECORD/.test(labelText)
+                ? ["RECORD_LABEL", "SIGNED_TO", "SOURCE_TO_PARTY", "Label"]
+                : null;
+      if (!mapping) continue;
+      const [orgRole, relation, direction, kindLabel] = mapping;
       const label = domain.split(".")[0]!.replace(/-/g, " ");
-      link(party(label.replace(/\b\w/g, (c) => c.toUpperCase()), "ORGANISATION", ["BOOKING_AGENCY"], { officialUrl: `https://${domain}/` }), "BOOKS", "PARTY_TO_SOURCE", "CURRENT", "WEAK", 0.3, contact.sourceUrl, `Bookings contact uses a ${domain} mailbox`);
+      link(party(label.replace(/\b\w/g, (c) => c.toUpperCase()), "ORGANISATION", [orgRole], { officialUrl: `https://${domain}/` }), relation, direction, "CURRENT", "WEAK", 0.3, contact.sourceUrl, `${kindLabel} contact uses a ${domain} mailbox`);
     }
   }
 

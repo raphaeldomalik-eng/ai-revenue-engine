@@ -70,7 +70,7 @@ export const MAX_FOLLOW_UPS_PER_ROOT = 12;
 export const sha = (value: string, length = 40) => createHash("sha256").update(value).digest("hex").slice(0, length);
 export const slug = (value: string | null | undefined) => (value ? subjectSlug(value) : "");
 
-const ORG_HINT = /\b(management|mgmt|agency|agents?|artists|entertainment|records|recordings|music\s+group|group|ltd|limited|llp|inc|publishing|distribution|productions?|presents|promotions?|events|festival|audio|sound|lighting|staging|pr|media|collective|label)\b/i;
+const ORG_HINT = /\b(management|mgmt|agency|agents?|artists|entertainment|records|recordings|music(?:\s+group)?|songs|tunes|editions|catalog(?:ue)?|sync|studios?|group|ltd|limited|llp|inc|publishing|publisher|distribution|productions?|presents|promotions?|events|festival|audio|sound|lighting|staging|pr|press|media|collective|label)\b/i;
 
 export function looksLikeOrganisation(name: string) { return ORG_HINT.test(name); }
 

@@ -134,7 +134,7 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    enabled,secret,
    store:client?new PipelineStore(supabaseRpc(client)):null,
    readTree:client?researchJobReader(client as unknown as ReadClient):null,
-   run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter}):null,
+   run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter,renderTourWidgets:true}):null,
   });
  });
  const log=options.log??(line=>console.log(line));
