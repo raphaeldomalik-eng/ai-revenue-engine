@@ -60,7 +60,13 @@ export async function GET(request: Request) {
     if(leads.error||history.error||directory.error||!leads.data||!history.data||leads.count!==leads.data.length||history.count!==history.data.length)
       return NextResponse.json({message:"Complete responsibilities unavailable."},{status:503,headers});
     const report=workforce(leads.data,history.data);
-    return NextResponse.json({...report,userId:access.userId,members:directory.data??[]},{headers});
+    const ids=[...new Set<string>(report.cases.flatMap(c=>c.opportunityId?[c.opportunityId]:[]))];
+    const forecasts=[];
+    for(let offset=0;offset<ids.length;offset+=40){
+      const result=await client.from("product_opportunities").select("id,estimated_value,currency,stage").in("id",ids.slice(offset,offset+40));
+      if(!result.error&&result.data) forecasts.push(...result.data);
+    }
+    return NextResponse.json({...report,forecasts,userId:access.userId,members:directory.data??[]},{headers});
   }
   if (url.searchParams.get("view")==="direct-progress") {
     const result=await client.from("incoming_leads")

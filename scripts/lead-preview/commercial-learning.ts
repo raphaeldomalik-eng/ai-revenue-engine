@@ -37,10 +37,12 @@ try {
     await queue.getByText("Review workforce responsibilities").click({timeout:8000});
     await expect(queue).toContainText("Fixture case");
     await queue.locator("summary").click();
-    await expect(queue).toContainText("Conversation to confirmed conversion · Unavailable");
+    await expect(queue).toContainText("Conversation to confirmed assisted conversion · Unavailable");
     await expect(queue).toContainText("1 of 1 recorded by the due time");
     await expect(queue).toContainText("1440 minutes on average");
     await expect(queue).toContainText("Contradictory record");
+    await expect(queue).toContainText("Agreed value unavailable");
+    await expect(queue).toContainText("net revenue unavailable");
     await queue.getByLabel("My work").check();
     await expect(queue).toContainText("0 matching cases");
     await page.goto(base+"/operator/runs/"+id);

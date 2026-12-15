@@ -97,7 +97,7 @@ export function workforce(rows:Case[],changes:(Change & {incoming_lead_id:string
       done?advice.action:work.status==="Awaiting acceptance"?"Accept responsibility or return for review":lead.next_action;
     const result=commercialResults(byLead.get(lead.id)??[],lead.product_opportunity_id);
     const feedback=work.completed.filter(c=>["False positive","Improvement proposed","Offer review requested","Segment unclear","No change observed"].includes(c.decision));
-    return {result,feedback,id:lead.id,name:lead.organisation_name||lead.display_name||"Unnamed enquiry",
+    return {result,feedback,opportunityId:lead.product_opportunity_id,id:lead.id,name:lead.organisation_name||lead.display_name||"Unnamed enquiry",
       role:closed?"RevOps & Learning":advice.role,assigned:!!work.planId && !!splitAction(lead.next_action).role && !done,
       owner:lead.owner_id,state,due:done||closed?null:due,overdue,high,next,hold:lead.hold_reason,
       handoff:!!work.handoff,accepted:work.status==="Accepted"||done,plan:!!work.planId,
