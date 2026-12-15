@@ -15,7 +15,7 @@ const INVENTORY_STATUSES = new Set(["ALL", "REVIEW_REQUIRED", "QUALIFIED", "REJE
 const INVENTORY_QUALITIES = new Set(["ALL", "READY", "NEEDS_EVIDENCE", "MISSING_SOURCE", "UNRESOLVED"]);
 
 function inventoryStatus(candidate: any) {
-  if (candidate.status === "DUPLICATE" || candidate.dedupe_of_candidate_id) return "DUPLICATES";
+  if (candidate.status === "DUPLICATE") return "DUPLICATES";
   if (candidate.status === "BLOCKED") return "BLOCKED";
   if (candidate.status === "REJECTED") return "REJECTED";
   if (candidate.status === "QUALIFIED") return "QUALIFIED";
@@ -286,7 +286,20 @@ export async function GET(request: Request) {
   if (runsError || candidatesError) return NextResponse.json({ message: "Operator data is unavailable until discovery persistence is applied." }, { status: 503 });
 
   const safeRuns = runs ?? [];
-  const safeCandidates = candidates ?? [];
+  let safeCandidates = candidates ?? [];
+  if(runId && view==="run"){
+    const current=await client.rpc("operator_run_current_dispositions",{p_run:runId});
+    if(current.error || !current.data || Object.keys(current.data).length!==safeCandidates.length ||
+      safeCandidates.some((row:{id:string})=>!current.data[row.id]?.id || !current.data[row.id]?.status))
+      return NextResponse.json({message:"Run details are incomplete. Refresh to reconcile current dispositions."},{status:503});
+    safeCandidates=safeCandidates.map((row:typeof safeCandidates[number])=>({...row,currentProspectId:current.data[row.id].id,
+      status:current.data[row.id].status}));
+    if(!safeRuns.some((run:{id:string})=>run.id===runId)){
+      const older=await client.from("ai_prospect_discovery_runs").select("*").eq("id",runId).maybeSingle();
+      if(older.error)return NextResponse.json({message:"Run unavailable."},{status:503});
+      if(older.data)safeRuns.push(older.data);
+    }
+  }
   const accountIds = [...new Set(safeCandidates.map((candidate) => candidate.account_id).filter(Boolean))];
   const [accountsResult, contactsResult, evidenceResult] = accountIds.length ? await Promise.all([
     client.from("accounts").select("id, name, website, metadata").in("id", accountIds),

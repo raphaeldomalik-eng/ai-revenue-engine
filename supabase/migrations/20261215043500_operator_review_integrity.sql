@@ -164,9 +164,9 @@ AS $function$
 with ranked as (
   select c.*, min(c.first_seen_at) over(partition by c.canonical_key) as earliest_seen, row_number() over (partition by c.canonical_key order by c.last_seen_at desc, c.created_at desc, c.id desc) as canonical_rank from public.ai_prospect_candidates c
 ), canonical as (
-  select c.*, coalesce(contact_data.contacts, '[]'::jsonb) as contacts_json, coalesce(contact_data.is_contactable, false) as is_contactable, coalesce(appearance_data.appearance_count, 1) as appearance_count, coalesce(appearance_data.run_appearances, '[]'::jsonb) as run_appearances, account_data.account_json,
-    case when c.status = 'DUPLICATE' or c.dedupe_of_candidate_id is not null then 'DUPLICATES' when c.status = 'BLOCKED' then 'BLOCKED' when c.status = 'REJECTED' then 'REJECTED' when c.status = 'QUALIFIED' then 'QUALIFIED' when c.status = 'REVIEW_REQUIRED' then 'NEEDS_REVIEW' else 'ACTIVE' end as inventory_state,
-    case when jsonb_typeof(c.source_urls) <> 'array' or jsonb_array_length(c.source_urls) = 0 then 'MISSING_SOURCE' when jsonb_typeof(c.facts) <> 'array' or jsonb_array_length(c.facts) = 0 then 'NEEDS_EVIDENCE' when (jsonb_typeof(c.unknowns) = 'array' and jsonb_array_length(c.unknowns) > 0) or upper(coalesce(c.prospect_intelligence #>> '{organisationResolution,status}', '')) = 'UNRESOLVED' then 'UNRESOLVED' else 'READY' end as inventory_quality
+  select c.*, coalesce(contact_data.contacts, '[]'::jsonb) as contacts_json, (coalesce(contact_data.is_contactable, false) or upper(coalesce(c.contact_research->>'status','')) in ('VERIFIED','VALID','CONTACTABLE')) as is_contactable, coalesce(appearance_data.appearance_count, 1) as appearance_count, coalesce(appearance_data.run_appearances, '[]'::jsonb) as run_appearances, account_data.account_json,
+    case when c.status = 'DUPLICATE' then 'DUPLICATES' when c.status = 'BLOCKED' then 'BLOCKED' when c.status = 'REJECTED' then 'REJECTED' when c.status = 'QUALIFIED' then 'QUALIFIED' when c.status = 'REVIEW_REQUIRED' then 'NEEDS_REVIEW' else 'ACTIVE' end as inventory_state,
+    case when jsonb_typeof(c.source_urls) <> 'array' or jsonb_array_length(c.source_urls) = 0 then 'MISSING_SOURCE' when jsonb_typeof(c.facts) <> 'array' or jsonb_array_length(c.facts) = 0 then 'NEEDS_EVIDENCE' when (jsonb_typeof(c.unknowns) = 'array' and jsonb_array_length(c.unknowns) > 0) or upper(coalesce(c.prospect_intelligence #>> '{organisationResolution,status}', '')) in ('UNRESOLVED','CONFLICTING_EVIDENCE') then 'UNRESOLVED' else 'READY' end as inventory_quality
   from ranked c
   left join lateral (select jsonb_build_object('id', a.id, 'name', a.name, 'website', a.website) as account_json from public.accounts a where a.id = c.account_id) account_data on true
   left join lateral (select jsonb_agg(to_jsonb(ct)) as contacts, bool_or(upper(coalesce(ct.verification_status, '')) in ('VERIFIED', 'VALID')) as is_contactable from public.contacts ct where ct.account_id = c.account_id) contact_data on true
@@ -312,6 +312,7 @@ select jsonb_build_object(
       'introductions', rr.introduction_count,
       'durationSeconds', rr.duration_seconds,
       'cost', rr.cost,
+      'found', rr.summary->'discovered',
       'decisionsDuringRun', (select jsonb_object_agg(decision,n) from (
         select d.decision,count(*) n from public.ai_prospect_review_decisions d
         join public.ai_prospect_candidates c on c.id=d.candidate_id
@@ -333,3 +334,18 @@ select jsonb_build_object(
 from summary s cross join bounded b;
 $function$
 ;
+
+-- Resolve every appearance in a run in a single read without rewriting its evidence.
+create or replace function public.operator_run_current_dispositions(p_run uuid)
+returns jsonb language sql stable security invoker set search_path=public,pg_catalog as $$
+  select coalesce(jsonb_object_agg(original.id,jsonb_build_object(
+    'id',latest.id,'status',latest.status)), '{}'::jsonb)
+  from public.ai_prospect_candidates original
+  cross join lateral (
+    select c.id,c.status from public.ai_prospect_candidates c
+    where c.canonical_key=original.canonical_key
+    order by c.last_seen_at desc,c.created_at desc,c.id desc limit 1
+  ) latest where original.discovery_run_id=p_run
+$$;
+revoke all on function public.operator_run_current_dispositions(uuid) from public,anon;
+grant execute on function public.operator_run_current_dispositions(uuid) to authenticated;

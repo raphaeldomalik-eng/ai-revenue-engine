@@ -118,7 +118,34 @@ try {
       for(const run of history.runs){
         assert.equal(run.currentDispositions.qualified,1);
         assert.equal(run.decisionsDuringRun,null);
+        const current=(await owner.query("select operator_run_current_dispositions($1) data",[run.id])).rows[0].data;
+        assert.deepEqual(Object.values(current),[{id,status:"QUALIFIED"}]);
       }
+      const accepted=(await inventory()).candidates[0];
+      const org=accepted.prospect_intelligence.organisationResolution.canonicalOrganisationId;
+      const existing=await owner.query(`select record_ai_prospect_review($1,'RESOLVED',p_canonical_organisation_id=>$2,
+        p_relationship_type=>'ORGANISES',p_evidence_refs=>'["https://example.invalid/"]',p_idempotency_key=>$3) receipt`,
+        [id,org,"s9|"+accepted.updated_at+"|existing"]);
+      assert.equal(existing.rows[0].receipt.canonicalOrganisationId,org);
+      const changeKey="s9|"+(await inventory()).candidates[0].updated_at+"|conflict";
+      await assert.rejects(save(owner,changeKey,"Check","NOT_APPLICABLE","QUALIFY"),/EVENT_IDENTITY_REQUIRED/);
+      await assert.rejects(save(owner,changeKey,"Check","CONFLICTING_EVIDENCE","QUALIFY"),/IDENTITY_GATE_FAILED/);
+      const blockKey=changeKey+"block";
+      const block=()=>owner.query(`select record_ai_prospect_review($1,'KEEP',p_relationship_type=>'NOT_APPLICABLE',
+        p_outcome=>'BLOCK',p_reason_code=>'NOT_RELEVANT',p_review_note=>'Fixture only',p_idempotency_key=>$2) receipt`,[id,blockKey]);
+      assert.deepEqual((await block()).rows,(await block()).rows);
+      assert.deepEqual(await counts(),{decisions:4,identities:3});
+      assert.equal((await inventory()).inventoryCounts.BLOCKED,1);
+      const currentRun=history.runs[0].id;
+      await admin.query(`insert into ai_prospect_candidates(discovery_run_id,canonical_key,candidate_name,territory_code,origin,status,relationship,dedupe_of_candidate_id,source_urls)
+        values ($1,'other','Other festival','GB','ORGANISATION_FIRST','REJECTED','UNKNOWN',$2,'["https://example.invalid/"]')`,[currentRun,id]);
+      const inserted=await inventory();
+      assert.equal(inserted.total,2);
+      assert.equal(inserted.inventoryCounts.REJECTED,1);
+      assert.equal(inserted.inventoryCounts.DUPLICATES,0);
+      const filtered=(await owner.query("select list_ai_prospect_inventory('ALL','synthetic') data")).rows[0].data;
+      assert.equal(filtered.inventoryCounts.ALL,1);
+      assert.equal(filtered.inventoryCounts.REJECTED,0);
       console.log("S9_BROWSER_PASS lost reply, receipt recovery, reload, one transition across two runs");
     }finally{await browser.close();}
   }finally{server.kill();}
