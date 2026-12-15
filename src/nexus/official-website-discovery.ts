@@ -274,6 +274,8 @@ export function assessWebsiteIdentity(input: { venueName: string; country: "GB" 
   // website only under the strict same-page rule in property-scope.ts, and then only as its path prefix. A failed
   // group check adds no acceptance; the ordinary evidence paths below run unchanged.
   const group=assessGroupPropertyPage({venueName:input.venueName,country:input.country,heldAddress:input.heldAddress,pageUrl:input.finalUrl,identityFacts:input.identityFacts,documents:input.documents});
+  if(group.applicable && !group.verified && group.reason==='PROPERTY_PAGE_ADDRESS_CONFLICT')
+    return {verified:false,state:'REJECTED' as const,reason:'ADDRESS_POSTCODE_CONFLICT',path:null,signals:[] as string[],nameSignal:true};
   if(group.applicable&&group.verified&&(typeof acceptedScope!=='string'||withinAcceptedSite(input.finalUrl,acceptedScope)))
     return {verified:true,state:'SELECTED' as const,reason:'VERIFIED_DIRECT',path:'DIRECT',signals:group.signals,nameSignal:true,scopeUrl:group.scopeUrl};
   const acceptedOperator=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true)&&input.context.existingFacts?.some(f=>f.fieldName==='acceptedWebsiteAssociation'&&Boolean((f.value as Record<string,unknown>)?.operatorName));

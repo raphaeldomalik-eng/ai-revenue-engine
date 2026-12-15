@@ -15,6 +15,8 @@ import { GapPlanner, isPdfUrl, planableUrl, planKey, type Candidate, type Dimens
 import { parseRetryAfter, sharedOriginPoliteness, type OriginPoliteness, type ResponseSnapshot } from "./politeness.ts";
 import { DEFAULT_RENDER_POLICY, guardedRender } from "./render.ts";
 import { SiteIdentity } from "./site-identity.ts";
+import { withinPropertyScope } from "./property-scope.ts";
+import { acceptVenueEmail } from "../venue-email.ts";
 import { conventionalSitemapUrls, inflateSitemap, parseSitemap, rankChildSitemaps, robotsSitemapDirectives, SITEMAP_LIMITS } from "./sitemap.ts";
 import { assessStaticRetrieval, hydrationMarkup } from "./spa.ts";
 import { assessWebsiteOpportunity } from "./website-opportunity.ts";
@@ -790,6 +792,18 @@ async function consultSitemaps(ctx: Ctx, planner: GapPlanner, set: ProfileSet, r
   }
 }
 
+// Prefer admitted links on the current property to speculative sitemap
+// work. Use only the final segment and anchor, never a shared parent slug.
+function directoryRoute(url: string, label: string) {
+  const leaf = new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "";
+  const text = (leaf + " " + label).replace(/[-_]+/g," ");
+  if (/\b(?:press|media enquiries|jobs|privacy|policy|accessibility statement|directions from)\b/i.test(text)) return;
+  if (/\b(?:directions|getting (?:here|there)|how to (?:reach|find)|find us|where (?:we are|to find)|location|travel information|access and facilities)\b/i.test(text)) return "location";
+  if (/\b(?:(?:meetings?|conference|function|events?) (?:rooms?|spaces?|facilities)|(?:room|venue|hall|space|private) hire|hire (?:us|our|the)|conference facilities)\b/i.test(text)) return "rooms";
+  if (/\b(?:contact|visit us|our address)\b/i.test(text)) return "contact";
+  if (/\b(?:facilities|amenities)\b/i.test(text)) return "facilities";
+}
+
 async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, set: ProfileSet): Promise<CrawlOutput> {
   // A form gap is closed by reading the contact page; it never takes a round-robin turn ahead of other gaps.
   const planner = new GapPlanner(set.requested, set.requested.filter((dim) => !dim.endsWith(":FORM")), undefined, { tierOf: set.tierOf });
@@ -838,10 +852,19 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
       return;
     }
     const dims = set.linkDimensions(clean, label);
+    if (args.directoryIdentity && set.tierOf?.(clean,label) !== 4) {
+      const route = directoryRoute(clean,label);
+      const dim = route === "location" || route === "contact" ? "IDENTITY:ADDRESS"
+        : route === "rooms" ? "VENUE_FACTS:SPACES" : route === "facilities" ? "VENUE_FACTS:FACILITIES" : null;
+      if (dim && set.requested.includes(dim) && !dims.includes(dim)) dims.push(dim);
+    }
     if (dims.length) planner.add({ url: clean, kind: "PAGE", dims, source: "LINK", discoveredFrom: from.url, label, strength: set.strength(clean, label) });
   };
 
   let sitemapTried = false;
+  let roomEvidence = false;
+  let inspectedRooms = false;
+  let scopedEmail = false;
   // Adaptive extension: past the base budget, only pages that serve an open relevance gap are read,
   // inside hard page, request, time and byte ceilings (see CrawlBudget.adaptiveExtension).
   const extension = args.budget.adaptiveExtension;
@@ -870,7 +893,19 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
     }
     if (pages >= args.budget.maxPages && !extending) { stop = "PAGE_BUDGET"; break; }
     if (ctx.stats.requestCount >= ctx.budget.maxRequests) { stop = "REQUEST_BUDGET"; break; }
-    if (documents.length && !sitemapTried && !extending) {
+    let preferred: Candidate | null = null;
+    if (args.directoryIdentity && documents.length && !extending) {
+      const located = planner.satisfied.has("IDENTITY:ADDRESS");
+      const routes = [...(!located ? ["location","contact"] : []), ...(!inspectedRooms ? ["rooms","facilities"] : [])];
+      for (const route of routes) {
+        preferred = planner.next(false, item => item.kind === "PAGE" && item.source === "LINK" &&
+          new URL(item.url).origin === new URL(documents[0]!.url).origin &&
+          (!ctx.site.scopeUrl || withinPropertyScope(item.url, ctx.site.scopeUrl)) &&
+          directoryRoute(item.url,item.label) === route);
+        if (preferred) break;
+      }
+    }
+    if (!preferred && documents.length && !sitemapTried && !extending) {
       const uncovered = planner.uncoveredGaps(set.priority);
       const spare = (args.budget.maxRequests - ctx.stats.requestCount) - Math.min(args.budget.maxPages - pages, planner.gapServingCount());
       if (uncovered.length && spare >= 1) {
@@ -879,7 +914,7 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
         continue;
       }
     }
-    const candidate = planner.next(pdfs < maxPdfs, extending ? relevant : undefined);
+    const candidate = preferred ?? planner.next(pdfs < maxPdfs, extending ? relevant : undefined);
     if (!candidate) {
       if (extending) { stop = "GAPS_EXHAUSTED"; break; }
       if (documents.length && !sitemapTried && planner.open().some((dim) => set.priority.includes(dim)) && ctx.stats.requestCount < args.budget.maxRequests - 1) {
@@ -917,6 +952,22 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
       if (candidate.kind === "PAGE" && document.kind === "CALENDAR") continue;
       const observation = createObservation(document, args.requestedExtractors, args.venueName);
       planner.setSatisfied(set.observe(document, observation, candidate.dims));
+      if (args.directoryIdentity && document.kind === "HTML" &&
+          (!ctx.site.scopeUrl || withinPropertyScope(document.url,ctx.site.scopeUrl))) {
+        inspectedRooms ||= directoryRoute(document.url,candidate.label) === "rooms";
+        roomEvidence ||= observation.resources().venueFacts.some(f => f.fieldName === "hireSuitability" && !f.reviewRequired);
+        // A chain can use an opaque property code rather than repeating
+        // the brand as separate words. Only an in-scope, reviewed route
+        // can satisfy this goal, and identity must still pass below.
+        scopedEmail ||= Boolean(ctx.site.scopeUrl && observation.resources().publicContacts.some(c =>
+          c.type === "EMAIL" && !c.reviewRequired && c.sourceUrl === document.url &&
+          acceptVenueEmail(c.value,c.sourceUrl,args.venueName ?? "",c.label ?? "").accepted));
+        if (roomEvidence && planner.satisfied.has("IDENTITY:ADDRESS") &&
+            (scopedEmail || planner.satisfied.has("PUBLIC_CONTACT:EMAIL")) && args.directoryIdentity(documents)) {
+          stop = "VERIFICATION_EVIDENCE_COMPLETE";
+          break;
+        }
+      }
       if (document.kind !== "HTML") continue;
       for (const link of anchorLinks(document)) admit(link.href, link.label, link.type, document);
       for (const followUp of set.followUps(document, observation, new Set(planner.unsatisfied()))) {

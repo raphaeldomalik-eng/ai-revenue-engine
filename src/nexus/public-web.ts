@@ -20,6 +20,7 @@ export type PublicWebProviderOptions = {
   budget?: Partial<CrawlBudget>;
   emailGoal?: boolean;
   venueContent?: boolean;
+  directoryIdentity?: CrawlInput['directoryIdentity'];
   terminalUrlHistory?: CrawlInput['terminalUrlHistory'];
   renderAdapter?: CrawlInput['renderAdapter'];
   renderPolicy?: CrawlInput['renderPolicy'];
@@ -291,7 +292,17 @@ export function verifyFirstPartyIdentity(name: string | null, context: Pick<Rese
    if(context.targetWebsite&&!withinAcceptedSite(pageUrl,new URL(context.targetWebsite).origin))continue;
    const scope=context.existingFacts?.find(f=>f.fieldName==='acceptedWebsiteScope')?.value;if(typeof scope==='string'&&!withinAcceptedSite(pageUrl,scope))continue;
    const page=identityFacts.filter(f=>f.sourceUrl===pageUrl),named=page.some(f=>['siteName','pageTitle','placeName'].includes(f.fieldName)&&typeof f.value==='string'&&nameMatches(name,f.value,locTerms));
-   const located=page.some(f=>['siteName','pageTitle','explicitVenueName','siteDescription'].includes(f.fieldName)&&typeof f.value==='string'&&locTerms.filter(term=>!COUNTRY_AND_PROVINCE_STOP_WORDS.has(term)).some(term=>(' '+normalise(String(f.value))+' ').includes(' '+term+' ')));
+   const located=page.some(f=>{
+     if(!['siteName','pageTitle','explicitVenueName','siteDescription'].includes(f.fieldName)||typeof f.value!=='string')return false;
+     // Address fragments in prose can be ordinary words (e.g. "Bank Holidays").
+     // Only a locative reference to the independently held locality can count.
+     const value=' '+normalise(f.value).replace(/\bbank holidays?\b/g,'')+' ';
+     return locTerms.some(term=>!COUNTRY_AND_PROVINCE_STOP_WORDS.has(term) &&
+       (f.fieldName==='siteDescription'
+         ? [locality,...(existingAddress ?? '').split(/[,/]/)].some(part=>part && normalise(part)===term)
+           && ['in','at'].some(prep=>value.includes(' '+prep+' '+term+' '))
+         : value.includes(' '+term+' ')));
+   });
    if(named&&located)return {verified:true,path:'DIRECT' as const,signals:['direct venue name','same-page first-party name and locality',`property proof: ${pageUrl}`],nameSignal:true,locationSignal:true};
   }
   if (nameSignal && (locationSignal || ((existingPlaceEvidence || existingVerifiedOrigin) && hasTitle) || (!locationRequired && hasTitle && hasHeading))) {
@@ -440,6 +451,7 @@ export function createPublicWebProvider(options: PublicWebProviderOptions = {}) 
         fetchImpl: options.fetchImpl,
         resolveHost: options.resolveHost,
         emailGoal: options.emailGoal === true,
+        directoryIdentity: options.directoryIdentity,
         renderAdapter: options.renderAdapter,
         renderPolicy: options.renderPolicy,
         venueName: targetName(request, context) ?? '',

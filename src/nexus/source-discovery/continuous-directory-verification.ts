@@ -137,29 +137,42 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const auditConfig=activeDirectoryAuditConfig(options.auditCapture,input.requestId,options.now?.()??Date.now());
     const audit=auditConfig?await prepareDirectoryAudit({config:auditConfig,binding:{requestId:input.requestId,requestSha256:fingerprint,identityKey:identity,queueId:context.queueId,policySha256:options.approvedPolicyHash,runId:context.runId??null,attempt:context.attempts+1,reservationKey:reservation.reservationKey},store:options.store.privateAuditStore,now:options.now??Date.now}):null;
    let directoryAudit=cached?.directoryAudit;
-    const provider=createPublicWebProvider({auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,renderAdapter:options.renderAdapter,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
+   const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
+   const assessPage=(venueName:string,documents:CrawlOutput['documents'],finalUrl:string,
+     extraction=extractFromFetchedDocuments(documents,['IDENTITY','SOURCE_CLASSIFICATION','PUBLIC_CONTACT'],venueName))=>{
+    return assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,
+      context:withVerifiedNexusOrigin(input,research),finalUrl,identityFacts:extraction.identityFacts,contactObservations:extraction.publicContacts,
+      requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??'')),documents});
+   };
+   const provider=createPublicWebProvider({
+     directoryIdentity:docs=>assessPage(research.targetName!,docs,docs[0]!.url).verified,
+     auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,renderAdapter:options.renderAdapter,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
    const adapted=async(args:Parameters<typeof provider>[0]):Promise<ProviderResult>=>{
     const value=await provider(args),crawl=observation.crawl;
     if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
-    const facts=extractFromFetchedDocuments(crawl.documents,['IDENTITY','SOURCE_CLASSIFICATION']).identityFacts;
-    const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
-    const observed=extractFromFetchedDocuments(crawl.documents,['PUBLIC_CONTACT']).publicContacts;
+    const allExtracted=extractFromFetchedDocuments(crawl.documents,['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],research.targetName!);
+    const observed=allExtracted.publicContacts;
     // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
     // only when the held name fails; location, operator and conflict checks are unchanged.
-    const assess=(venueName:string)=>assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??'')),documents:crawl.documents});
+    const assess=(venueName:string)=>assessPage(venueName,crawl.documents,crawl.finalUrl,
+      venueName===research.targetName ? allExtracted : undefined);
     const tradingName=cleanVenueName(research.targetName!);let assessment=assess(research.targetName!);
     if(!assessment.verified&&!assessment.reason.includes('CONFLICT')&&tradingName!==research.targetName)assessment=assess(tradingName);
     const siteEvidence=value.evidence.find(e=>(e.payload as {kind?:string})?.kind==='FIRST_PARTY_WEBSITE');
+    // Keep the literal retrieved URL for Nexus's exact first-pass binding.
+    // The path grant stays in the signals and is recomputed for acquisition.
+    const verifiedUrl = assessment.scopeUrl && assessment.scopeUrl !== crawl.finalUrl + "/"
+      ? assessment.scopeUrl : crawl.finalUrl;
     const verificationHistory=reconcileVerification(previous,{
       state:assessment.verified?'VERIFIED':'UNVERIFIED',reason:assessment.reason,
-      url:assessment.verified?(assessment.scopeUrl??crawl.finalUrl):null,evidenceRef:siteEvidence?.evidenceRef??null
+      url:assessment.verified?verifiedUrl:null,evidenceRef:siteEvidence?.evidenceRef??null
     },seed);
     if(assessment.verified&&verificationHistory.disposition==='RECONCILIATION_REQUIRED'){
       assessment={verified:false,state:'UNVERIFIED',path:null,nameSignal:true,reason:'VERIFICATION_HISTORY_CONFLICT',signals:[]};
     }
     const state=crawl.stats.status==='BLOCKED'?'BLOCKED':assessment.verified?'VERIFIED':'UNVERIFIED';
     // A group-operator property page is verified as its path prefix (the signals carry "verified scope: PATH_PREFIX").
-    verification={state,url:assessment.verified?(assessment.scopeUrl??crawl.finalUrl):null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
+    verification={state,url:assessment.verified?verifiedUrl:null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
     // Review telemetry from this exact existing crawl, never another fetch or
     // additional contact acceptance policy. Rejected observations stay evidence.
     const accepted=(siteEvidence?.payload as {contacts?:Array<{type:string;value:string;sourceUrl:string}>})?.contacts??[];
@@ -170,12 +183,11 @@ export async function handleDirectoryVerificationRequest(request:Request,options
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
       contactObservationsOmitted:Math.max(0,observed.length-100)};
     const retryable=!assessment.verified&&disposition.retryable;
-    const observedFacts=assessment.verified?value.facts.map(f=>f.fieldName==='officialWebsite'?{...f,...(assessment.scopeUrl?{value:assessment.scopeUrl}:{}),confidence:0.95}:f):[];
+    const observedFacts=assessment.verified?value.facts.map(f=>f.fieldName==='officialWebsite'?{...f,value:verifiedUrl,confidence:0.95}:f):[];
     if(assessment.verified&&siteEvidence)observedFacts.push({subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,fieldName:'sourceTextExcerpt',value:crawl.documents.map(d=>visibleText(d.body)).join('\n').slice(0,6000),evidenceRef:siteEvidence.evidenceRef,confidence:1,observedAt:now});
     // Preserve structured observations from THIS crawl for Nexus's existing
     // classified acquisition consumer. Verification does not grant publication
     // or canonical authority, and an unverified site exports no such handoff.
-    const allExtracted=extractFromFetchedDocuments(crawl.documents,['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],research.targetName!);
     crawlReceipt.contentCoverage=contentCoverage(allExtracted,{requestedExtractors:['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],stopReason:crawl.observability?.stopReason,retrievalStatus:crawl.stats.status,documentCount:crawl.documents.length});
     const extracted=assessment.verified?allExtracted:null;
     if(extracted)for(const image of extracted.imageCandidates)extracted.evidenceRefs.push('image:'+createHash('sha256').update(image.sourceImageUrl).digest('hex').slice(0,24));

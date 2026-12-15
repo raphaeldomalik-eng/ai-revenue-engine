@@ -86,7 +86,7 @@ export type CrawlStats = {
   disposition?: CrawlDisposition;
 };
 export type CrawlStopReason =
-  | "DIMENSIONS_SATISFIED" | "GAPS_EXHAUSTED" | "NO_GAP_CANDIDATES" | "QUEUE_EXHAUSTED" | "PAGE_BUDGET" | "REQUEST_BUDGET"
+  | "VERIFICATION_EVIDENCE_COMPLETE" | "DIMENSIONS_SATISFIED" | "GAPS_EXHAUSTED" | "NO_GAP_CANDIDATES" | "QUEUE_EXHAUSTED" | "PAGE_BUDGET" | "REQUEST_BUDGET"
   | "ROBOTS_BLOCKED" | "ROBOTS_UNAVAILABLE" | "ENTRY_FAILED";
 export type CrawlObservability = {
   verifiedUrl: string;
@@ -190,6 +190,8 @@ export type CrawlInput = {
   renderPolicy?: RenderPolicy;
   /** When set, PUBLIC_CONTACT:EMAIL stays open until an accepted venue email is evidenced. */
   emailGoal?: boolean;
+  /** Directory verification only. No classification, publication or authority grant. */
+  directoryIdentity?: (documents: FetchedDocument[]) => boolean;
   /** Hard host allowlist for an owner-authorized batch; checked for every network request, including redirects and robots. */
   allowedHosts?: string[];
   venueName?: string;
