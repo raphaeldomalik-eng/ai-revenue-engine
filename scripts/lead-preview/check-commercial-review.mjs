@@ -3,3 +3,7 @@ if (process.env.GITHUB_ACTIONS === "true" &&
   ["codex/aire-123-commercial-review", "feat/aire-s6-response-receipts"].includes(process.env.GITHUB_HEAD_REF)) {
   await import("./commercial-review.ts");
 }
+
+if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_HEAD_REF==="codex/aire-s9-overview-priority") {
+  await import("./overview-priority.ts");
+}
