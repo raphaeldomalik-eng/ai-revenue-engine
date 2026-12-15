@@ -13,7 +13,12 @@ test('reviewed high-intent lead retains plan, opportunity progression, replay an
     await mutate('SET_WORK_PLAN', { ownerId: operatorId, nextAction: 'Prepare offline demo brief', followUpAt: '2026-11-18T09:00:00Z' });
     await mutate('LINK_OPPORTUNITY', { reason: 'Reviewed synthetic Event Suite product fit.' });
     await mutate('LINK_OPPORTUNITY', { reason: 'Retry the same explicit link.' });
-    await mutate('PROGRESS_OPPORTUNITY', { stage: 'qualified', reason: 'Confirmed synthetic requirements against retained demo submission.' });
+    await assert.rejects(mutate('PROGRESS_OPPORTUNITY',{stage:'qualified',reason:'No ownership receipt'}),/VERSION_INVALID/);
+    await mutate('SET_WORK_PLAN',{ownerId:operatorId,nextAction:'Review linked opportunity',followUpAt:'2026-11-19T09:00:00Z'});
+    const {plan,version}=(await db.query<{plan:string;version:string}>(
+      "select id as plan,new_values->>'updated_at' as version from incoming_lead_changes where incoming_lead_id=$1 and action='SET_WORK_PLAN' order by created_at desc limit 1",[first.lead_id])).rows[0];
+    await mutate('ADD_NOTE',{note:'Work review · '+plan+' · Accepted · Confirmed linked fit'});
+    await mutate('PROGRESS_OPPORTUNITY', { stage: 'qualified', plan,version,source:first.submission_id,fit: 'Confirmed synthetic requirements against retained demo submission.' });
     const lead = (await db.query<any>('select * from incoming_leads where id=$1', [first.lead_id])).rows[0];
     assert.equal(lead.stage, 'QUALIFIED'); assert.equal(lead.owner_id, operatorId); assert.equal(lead.last_contacted_at, null);
     assert(lead.product_opportunity_id); assert.equal((await db.query('select * from product_opportunities')).rows.length, 1);
