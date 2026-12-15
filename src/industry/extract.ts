@@ -9,7 +9,7 @@
 // contributes its business domain only, and only as weak evidence.
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
-import { inferPerformersFromEventTitle } from "../discovery/first-party.ts";
+import { inferPerformersFromEventTitle, namedPerformers } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
 import {
   looksLikeOrganisation, MAX_MENTIONS_PER_RESULT, MAX_ROSTER_ENTRIES, sha,
@@ -364,8 +364,9 @@ export function extractIndustryMentions(params: {
     const url = event.sourceEventUrl;
     if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
-      const candidatePerformers = event.performers.length
-        ? event.performers
+      const listedPerformers = namedPerformers(event.performers);
+      const candidatePerformers = listedPerformers.length
+        ? listedPerformers
         : inferPerformersFromEventTitle(event.title, sourceLabel);
       const outboundUrls = event.outboundArtistUrls ?? [];
       for (const performer of candidatePerformers.slice(0, 6)) {
