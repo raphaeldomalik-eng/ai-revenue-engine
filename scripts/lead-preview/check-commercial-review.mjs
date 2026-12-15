@@ -13,3 +13,7 @@ if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/a
   execFileSync("pg_virtualenv",[process.execPath,"scripts/lead-preview/qualification-contention.ts"],{stdio:"inherit"});
   await import("./qualification.ts");
 }
+
+if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-outcome-handoff"){
+  await import("./qualification.ts");
+}

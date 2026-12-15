@@ -35,10 +35,18 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
   let accepted:Change|undefined;
   let outcome:Change|undefined;
   const completed:{decision:string;evidence:string;at:string;owner:string;action:string;planId:string}[]=[];
+  let handoff:typeof completed[number]|undefined;
   for(const row of history) {
     if(row.action!=="ADD_NOTE") {
       if(row.action==="SET_WORK_PLAN" || (plan && (!row.new_values || !plan.new_values ||
         !samePlan(row.new_values,plan.new_values)))) {
+        // Only connect consecutive plans through a real, completed responsibility.
+        // An editable action label alone cannot establish a prior decision.
+        const last=completed.at(-1);
+        handoff=row.action==="SET_WORK_PLAN" && outcome && plan && last?.planId===plan.id &&
+          plan.new_values && samePlan(row.previous_values,plan.new_values) &&
+          row.actor_id===last.owner && row.new_values?.owner_id && row.new_values.owner_id!==last.owner
+          ?last:undefined;
         plan=row.action==="SET_WORK_PLAN"?row:undefined;
         accepted=outcome=undefined;
       }
@@ -62,7 +70,7 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
     plan && samePlan(plan.new_values,lead) ? plan:undefined;
   const status=blocked?"Restricted":!lead.owner_id?"Unassigned":!current?"Confirm work plan":
     outcome?"Outcome recorded":accepted?"Accepted":"Awaiting acceptance";
-  return {acceptance:current && accepted ? accepted.new_values?.note?.split(' · ').slice(3).join(' · ') : undefined,role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
+  return {handoff:current?handoff:undefined,acceptance:current && accepted ? accepted.new_values?.note?.split(' · ').slice(3).join(' · ') : undefined,role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
     why:attention?.why || (lead.product_opportunity_id?"Linked opportunity on record.":"Review the recorded lead history."),
     next:blocked?goal:outcome && current?"Review the result and update the plan or stage.":attention?.nextStep || lead.next_action || "Set a dated work plan."};
 }

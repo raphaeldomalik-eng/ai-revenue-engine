@@ -3,8 +3,8 @@ import { useState } from "react";
 import { commercialReview, routeWork, type Signals, results, reviewNote, type Change } from "../../../src/incoming-leads/commercial-review";
 import type { AttentionLead } from "../../../src/incoming-leads/attention";
 
-export function CommercialReview({signals,prepare,lead,changes,userId,members,disabled,save}:{
-  signals:Signals;prepare:(value:string)=>void;lead:AttentionLead;changes:Change[];userId?:string;members:{user_id:string;display_name?:string}[];
+export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,userId,members,disabled,save}:{
+  signals:Signals;prepareHandoff:(draft:string)=>void;prepare:(value:string)=>void;lead:AttentionLead;changes:Change[];userId?:string;members:{user_id:string;display_name?:string}[];
   disabled:boolean;save:(action:string,value:Record<string,unknown>)=>Promise<void>;
 }) {
   const work=commercialReview(lead,changes);
@@ -27,7 +27,14 @@ export function CommercialReview({signals,prepare,lead,changes,userId,members,di
     {!disabled && work.status!=="Restricted" && !work.planId &&
       <button type="button" className="operator-button secondary" onClick={()=>prepare(route.role+" — "+route.action+" ["+route.proof.slice(0,160)+"]")}>
         Use in work plan</button>}
-    {work.status==="Outcome recorded" && <p>Review the result below and save a new work plan to hand responsibility on.</p>}
+    {work.handoff && <p style={{overflowWrap:"anywhere"}}>Handoff from {label(work.handoff.owner)} · {work.handoff.decision} · {work.handoff.evidence} · {new Date(work.handoff.at).toLocaleString()}</p>}
+    {work.status==="Outcome recorded" && work.planId && <>
+      <p>Review the result, choose the next owner and set a new date. The recipient must accept the new plan.</p>
+      {!disabled && own && !["No further action","Loss reason recorded"].includes(work.completed.at(-1)?.decision??"") &&
+        <button type="button" className="operator-button secondary"
+          onClick={()=>prepareHandoff(route.role+" — "+route.action)}>
+          Prepare handoff</button>}
+    </>}
     <p>{work.assignedBy && <>Assigned by {label(work.assignedBy)} · </>}Responsible owner — {label(lead.owner_id)}
       {lead.follow_up_at && <> · Due {new Date(lead.follow_up_at).toLocaleString()}</>}</p>
     {work.status==="Confirm work plan" && <p>Save the current plan below before accepting responsibility.</p>}

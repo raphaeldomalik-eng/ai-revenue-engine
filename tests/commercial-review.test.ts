@@ -83,3 +83,20 @@ test("only accountable same-account review activities can supply referral eviden
     {...row,metadata:{}},{...row,activity_type:"NOTE"},{...row,summary:"DISMISSED"}],"a","o");
   assert.deepEqual(actual,[{id:"receipt",opportunity_id:"o",observed_at:"2026-01-01",decision:"REFERRED"}]);
 });
+
+test("handoff links a completed plan to a fresh responsibility without inheriting acceptance",()=>{
+  const next={...lead,owner_id:"second",next_action:"Review evidence",follow_up_at:"2030-01-04"};
+  const transfer={...plan,id:"next",actor_id:"owner",created_at:"2026-01-04",previous_values:lead,new_values:next};
+  const log=[plan,accept,result,transfer];
+  const work=commercialReview(next,log);
+  assert.equal(work.status,"Awaiting acceptance");
+  assert.equal(work.handoff?.owner,"owner");
+  assert.equal(work.handoff?.evidence,"Source 5");
+  assert.equal(commercialReview(next,[plan,accept,transfer]).handoff,undefined);
+  assert.equal(commercialReview(next,[...log,{...transfer,id:"replacement",created_at:"2026-01-05"}]).handoff,undefined);
+  assert.equal(commercialReview(next,[plan,accept,result,{...transfer,previous_values:next}]).handoff,undefined);
+  assert.equal(commercialReview(next,[plan,accept,result,{...transfer,actor_id:"other"}]).handoff,undefined);
+  const received={...accept,actor_id:"second",created_at:"2026-01-05",previous_values:next,
+    new_values:{id:lead.id,note:reviewNote("next","Accepted","Follow-up reviewed")}};
+  assert.equal(commercialReview(next,[...log,received]).status,"Accepted");
+});
