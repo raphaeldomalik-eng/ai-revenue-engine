@@ -713,7 +713,8 @@ export async function queryCataloguePage(
     fetchCatalogueBudgets(p),
   ]);
 
-  const total = Number(countRes.rows[0]?.total ?? 21468);
+  const total = Number(countRes.rows[0]?.total ?? NaN);
+  if(!Number.isSafeInteger(total)||total<0)throw new Error("CATALOGUE_COUNT_UNAVAILABLE");
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
   return {
@@ -1104,5 +1105,44 @@ export async function promoteCatalogueEntity(
     if (releaseClient && client && typeof client.release === 'function') {
       client.release();
     }
+  }
+}
+
+
+// Dedicated projection only. No shared writer pool, provider budgets or mutation path.
+let catalogueReader: InstanceType<typeof pg.Pool> | undefined;
+export function catalogueReadConfig(value:string,role:string){
+  const u=new URL(value);
+  const direct=u.hostname==="db."+PRODUCTION_PROJECT_REF+".supabase.co";
+  const pool=/^[a-z0-9-]+\.pooler\.supabase\.com$/.test(u.hostname);
+  if(!/^aire_[a-z0-9_]*read[a-z0-9_]*$/.test(role)||!["postgresql:","postgres:"].includes(u.protocol)||
+    (!direct&&!pool)||u.username!==(direct?role:role+"."+PRODUCTION_PROJECT_REF)||
+    u.pathname!=="/postgres"||u.search||u.hash||!u.password)throw new Error("CATALOGUE_SCOPE_INVALID");
+  return {host:u.hostname,port:Number(u.port||5432),database:"postgres",user:u.username,
+    password:decodeURIComponent(u.password),ssl:{rejectUnauthorized:true},max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:10000};
+}
+
+export async function readCatalogueProjection(filters:CatalogueFilterParams,reference?:string){
+  const role=process.env.AIRE_CATALOGUE_READ_ROLE??"";
+  const config=catalogueReadConfig(process.env.AIRE_CATALOGUE_READ_URL??"",role);
+  catalogueReader??=new pg.Pool(config);
+  const client=await catalogueReader.connect();
+  try{
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await client.query("SET LOCAL statement_timeout='6s'");
+    const scope=await client.query(`select current_user as reader,
+      has_table_privilege(current_user,'integration.v_aire_catalogue','SELECT') as readable,
+      has_table_privilege(current_user,'integration.v_aire_catalogue','INSERT,UPDATE,DELETE') as writable`);
+    const row=scope.rows[0];
+    if(row?.reader!==role||row.readable!==true||row.writable!==false)throw new Error("CATALOGUE_SCOPE_INVALID");
+    if(reference)return {entity:await fetchCatalogueItem(reference,client)};
+    const list=buildCatalogueQuery(filters),count=buildCatalogueCountQuery(filters);
+    const total=(await client.query(count.text,count.values)).rows[0]?.total;
+    if(!Number.isSafeInteger(total)||total<0)throw new Error("CATALOGUE_COUNT_UNAVAILABLE");
+    const items=(await client.query(list.text,list.values)).rows;
+    const pageSize=Math.max(1,Math.min(100,filters.limit??50));
+    return {items,total,pageSize,page:1+Math.floor((filters.offset??0)/pageSize),pageCount:Math.max(1,Math.ceil(total/pageSize))};
+  }finally{
+    try{await client.query("ROLLBACK");}finally{client.release(true);}
   }
 }

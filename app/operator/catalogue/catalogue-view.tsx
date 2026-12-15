@@ -23,7 +23,8 @@ interface CatalogueApiResponse {
   page: number;
   pageSize: number;
   pageCount: number;
-  budgets: CatalogueBudgetSummary;
+  budgets: CatalogueBudgetSummary|null;
+  readOnly?:boolean;
   saved: string;
   error?: string;
   message?: string;
@@ -97,8 +98,10 @@ export function CatalogueView() {
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const originatingRowRef = useRef<HTMLTableRowElement | null>(null);
 
+  const requestVersion=useRef(0);
   // Fetch catalogue collection
   const loadCatalogue = useCallback(async () => {
+    const version=++requestVersion.current;
     setLoading(true);
     setError(null);
     // Read AIRE's own governed balances independently of the Nexus catalogue connection.
@@ -120,17 +123,20 @@ export function CatalogueView() {
         throw new Error(errJson.message || `Failed to fetch catalogue: ${res.statusText}`);
       }
       const json: CatalogueApiResponse = await res.json();
+      if(version!==requestVersion.current)return;
       setData(json);
 
       // If URL has selectedParam, set selected item
       if (selectedParam && json.items) {
         const match = json.items.find((item) => item.external_reference_id === selectedParam);
-        if (match) setSelectedItem(match);
+        setSelectedItem(match??null);
       }
     } catch (err) {
+      if(version!==requestVersion.current)return;
+      setData(null);setSelectedItem(null);
       setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if(version===requestVersion.current)setLoading(false);
     }
   }, [pageParam, searchParam, savedParam, selectedProfile, selectedCapability, selectedIdentity, selectedDisposition, selectedParam]);
 
@@ -298,7 +304,7 @@ export function CatalogueView() {
     }
   };
 
-  const totalCount = data?.total ?? 21468;
+  const totalCount = loading?undefined:data?.total;
   const budgets = data?.budgets;
   const resourcesProviderBudgets = independentProviderBudgets??budgets?.resourcesProviders;
 
@@ -310,24 +316,24 @@ export function CatalogueView() {
           <span className="operator-kicker">CROSS-PRODUCT DISCOVERY ESTATE</span>
           <h1>Entity Catalogue</h1>
           <p>
-            {totalCount.toLocaleString()} entities · Nexus-backed discovery estate & cross-product routing
+            {totalCount?.toLocaleString()??"Unavailable"} entities · Nexus-backed discovery estate & cross-product routing
           </p>
           <p><a className="catalogue-industry-link" href="/operator/catalogue/industry">Music industry: artists, agents, promoters, venues and suppliers →</a></p>
         </div>
         <div className="catalogue-header-badges">
           <div className="catalogue-stat-badge" title="Total accounted entities in production catalogue">
             <span className="catalogue-dot live" />
-            <strong>{totalCount.toLocaleString()}</strong>
+            <strong>{totalCount?.toLocaleString()??"Unavailable"}</strong>
             <small>total</small>
           </div>
           <div className="catalogue-stat-badge pro" title="Google Places Pro monthly budget allowance">
             <span>PRO</span>
-            <strong>{budgets?.pro?.remaining ?? 0}</strong>
+            <strong>{budgets?.pro?.remaining ?? "Unavailable"}</strong>
             <small>remaining</small>
           </div>
           <div className="catalogue-stat-badge enterprise" title="Google Places Enterprise monthly budget allowance">
             <span>ENTERPRISE</span>
-            <strong>{budgets?.enterprise?.remaining ?? 0}</strong>
+            <strong>{budgets?.enterprise?.remaining ?? "Unavailable"}</strong>
             <small>remaining</small>
           </div>
           <div className="catalogue-stat-badge disabled-tier" title="Enterprise Atmosphere is permanently disabled in V1">
@@ -1014,16 +1020,16 @@ export function CatalogueView() {
                     <dl className="workbench-dl">
                       <dt>Google Pro</dt>
                       <dd>
-                        Limit: <strong>{budgets?.pro?.monthlyCallLimit ?? 0}</strong> · Consumed:{" "}
-                        {budgets?.pro?.callsConsumed ?? 0} · Remaining:{" "}
-                        <strong>{budgets?.pro?.remaining ?? 0}</strong>
+                        Limit: <strong>{budgets?.pro?.monthlyCallLimit ?? "Unavailable"}</strong> · Consumed:{" "}
+                        {budgets?.pro?.callsConsumed ?? "Unavailable"} · Remaining:{" "}
+                        <strong>{budgets?.pro?.remaining ?? "Unavailable"}</strong>
                       </dd>
 
                       <dt>Enterprise</dt>
                       <dd>
-                        Limit: <strong>{budgets?.enterprise?.monthlyCallLimit ?? 0}</strong> · Consumed:{" "}
-                        {budgets?.enterprise?.callsConsumed ?? 0} · Remaining:{" "}
-                        <strong>{budgets?.enterprise?.remaining ?? 0}</strong>
+                        Limit: <strong>{budgets?.enterprise?.monthlyCallLimit ?? "Unavailable"}</strong> · Consumed:{" "}
+                        {budgets?.enterprise?.callsConsumed ?? "Unavailable"} · Remaining:{" "}
+                        <strong>{budgets?.enterprise?.remaining ?? "Unavailable"}</strong>
                       </dd>
 
                       <dt>Atmosphere</dt>
@@ -1045,7 +1051,7 @@ export function CatalogueView() {
                     </div>
                   )}
 
-                  {/* Manual Promotion to Pro Box */}
+                  {data && !data.readOnly && ["ADMIN","OPERATOR"].includes(data.access) && !loading ? <>
                   <div className="promotion-box">
                     <h4>Promote to Pro (Governed Intent)</h4>
                     <p>
@@ -1212,7 +1218,7 @@ export function CatalogueView() {
                         )}
                       </>
                     )}
-                  </div>
+                  </div></> : <p>Read-only catalogue. Promotion is unavailable.</p>}
                 </>
               )}
 

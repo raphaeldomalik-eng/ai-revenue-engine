@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  catalogueReadConfig,
   getDbPool,
   setDbPool,
   resetDbPool,
@@ -63,10 +64,10 @@ test("Entity Catalogue Workspace & Governance Suite", async (t) => {
 
       // Verify route source checks fail-closed 503 before any query
       const routeSource = readFileSync("app/api/operator/catalogue/route.ts", "utf8");
-      assert.ok(routeSource.includes('if (!isDbConfigured())'));
+      assert.ok(routeSource.includes('if (!scoped && !isDbConfigured())'));
       assert.ok(routeSource.includes('code: "DATABASE_UNCONFIGURED"'));
       assert.ok(routeSource.includes('{ status: 503 }'));
-      assert.ok(routeSource.indexOf('if (!isDbConfigured())') < routeSource.indexOf('queryCataloguePage('));
+      assert.ok(routeSource.indexOf('if (!scoped && !isDbConfigured())') < routeSource.indexOf('queryCataloguePage('));
     } finally {
       env.NODE_ENV = oldNodeEnv;
       if (oldResUrl) env.RESOURCES_V2_PRODUCTION_DATABASE_URL = oldResUrl;
@@ -669,4 +670,22 @@ test("Entity Catalogue Workspace & Governance Suite", async (t) => {
       assert.equal(total, expectedCount, `Saved view '${name}' count must be exactly ${expectedCount}, got ${total}`);
     }
   });
+});
+
+test("projection connection pins project, read role and verified TLS",()=>{
+  const role="aire_catalogue_reader";
+  const url="postgresql://"+role+":fixture@db."+PRODUCTION_PROJECT_REF+".supabase.co/postgres";
+  assert.equal(catalogueReadConfig(url,role).ssl.rejectUnauthorized,true);
+  assert.throws(()=>catalogueReadConfig(url.replace(PRODUCTION_PROJECT_REF,"other"),role));
+  assert.throws(()=>catalogueReadConfig(url.replace(role,"postgres"),"postgres"));
+  assert.throws(()=>catalogueReadConfig(url+"?sslmode=disable",role));
+  assert.throws(()=>catalogueReadConfig(url,""));
+  assert.match(buildCatalogueQuery({sortBy:"unsupported" as never}).text,/ORDER BY entity_name ASC/);
+});
+
+test("missing collection counts cannot masquerade as the historic census",async()=>{
+  const mock:any=createMockPool();
+  const original=mock.query.bind(mock);
+  mock.query=async (sql:string,args?:any[])=>sql.includes("COUNT(*)::int AS total")?{rows:[]}:original(sql,args);
+  await assert.rejects(queryCataloguePage({},mock),/CATALOGUE_COUNT_UNAVAILABLE/);
 });

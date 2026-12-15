@@ -302,7 +302,7 @@ export function buildCatalogueQuery(filters: CatalogueFilterParams = {}): { text
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sortBy = filters.sortBy || 'entity_name';
+  const sortBy = ['entity_name','locality','country','normalized_profile','event_capability','canonical_identity_state','external_reference_id','provider','region','discovery_campaign','research_disposition'].includes(filters.sortBy??"") ? filters.sortBy : 'entity_name';
   const sortOrder = filters.sortOrder === 'desc' ? 'DESC' : 'ASC';
   const limit = Math.min(Math.max(1, filters.limit || 50), 1000);
   const offset = Math.max(0, filters.offset || 0);
@@ -311,7 +311,7 @@ export function buildCatalogueQuery(filters: CatalogueFilterParams = {}): { text
     SELECT *
     FROM integration.v_aire_catalogue
     ${whereClause}
-    ORDER BY ${String(sortBy)} ${sortOrder} NULLS LAST
+    ORDER BY ${String(sortBy)} ${sortOrder} NULLS LAST, external_reference_id ASC
     LIMIT ${limit} OFFSET ${offset};
   `.trim();
 
