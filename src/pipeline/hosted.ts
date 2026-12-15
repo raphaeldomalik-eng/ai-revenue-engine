@@ -20,7 +20,7 @@ export function hostedWorkerGate(env: NodeJS.ProcessEnv = process.env): HostedGa
   return { ok: true, client: createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }) };
 }
 
-export async function runHostedBatch(client: SupabaseClient, workerId: string, batchSize: number) {
+export async function runHostedBatch(client: SupabaseClient, workerId: string, batchSize: number, acceptanceRun?: string | null) {
   const rpc = supabaseRpc(client);
   const report = await runPipelineWorker({
     store: new PipelineStore(rpc),
@@ -32,6 +32,7 @@ export async function runHostedBatch(client: SupabaseClient, workerId: string, b
     batchSize: Number.isFinite(batchSize) ? Math.max(1, Math.min(5, batchSize)) : 3,
     leaseSeconds: 240,
     maxBatches: 1,
+    acceptanceRun: acceptanceRun ?? null,
   });
   return {
     claimed: report.claimed,

@@ -22,6 +22,7 @@ export const previewMigrations = [
   '20261209090000_aire_intake_aggregate_read.sql',
   '20261210090000_aire_intake_aggregate_controlled_labels.sql',
   '20261211090000_aire_intake_registration_type.sql',
+  '20261215030000_aire_pipeline_run_scoped_claim.sql',
 ];
 
 export async function createPreviewDatabase(dataDir?: string) {

@@ -12,6 +12,7 @@ export type ExpansionContext = {
   parentWorkId: string;
   depth: number;
   expansionMaxDepth: number;
+  acceptanceRun?: string | null;
 };
 
 export type IntakeResult = {
@@ -49,7 +50,7 @@ export function operatorObservation(body: Record<string, unknown>, userId: strin
 
 // A root submission may narrow its expansion budget below the default (a signed Nexus research job
 // carries its own bounds). It never widens it: the database budget and hard limits still apply.
-export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext, rootPolicy?: ExpansionPolicy): Promise<IntakeResult> {
+export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext, rootPolicy?: ExpansionPolicy, acceptanceRun?: string | null): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
   const identity = resolveIdentity(observation, lookup);
@@ -83,6 +84,7 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
   let work: SubmitResult | null = null;
   if (recorded.outcome === "CREATED" && effectiveAction === decision.nextAction && decision.work) {
     const root = !expansion && rootPolicy && decision.work.expansion ? { ...decision.work, expansion: { ...rootPolicy } } : decision.work;
+    const effectiveRun = expansion?.acceptanceRun ?? acceptanceRun ?? null;
     const submission: WorkSubmission = {
       ...root,
       observationId: recorded.observationId,
@@ -96,6 +98,7 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
       payload: {
         ...root.payload,
         expansionMaxDepth: expansion ? expansion.expansionMaxDepth : root.expansion?.maxDepth ?? 0,
+        ...(effectiveRun ? { acceptanceRun: effectiveRun } : {}),
       },
     };
     work = await store.submitWork(submission);

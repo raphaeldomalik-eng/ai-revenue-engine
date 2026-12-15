@@ -1,5 +1,5 @@
 import { handleResearchJobRequest } from "../../../../src/nexus/research-job.ts";
-import { foreignClaimableCounter, researchJobReader, type ReadClient } from "../../../../src/nexus/research-job-store.ts";
+import { researchJobReader, type ReadClient } from "../../../../src/nexus/research-job-store.ts";
 import { hostedWorkerGate, runHostedBatch } from "../../../../src/pipeline/hosted.ts";
 import { PipelineStore, supabaseRpc } from "../../../../src/pipeline/store.ts";
 
@@ -20,7 +20,6 @@ export async function POST(request: Request) {
     secret,
     store: client ? new PipelineStore(supabaseRpc(client)) : null,
     readTree: client ? researchJobReader(client as unknown as ReadClient) : null,
-    foreignClaimable: client ? foreignClaimableCounter(client as unknown as ReadClient) : null,
-    run: client ? (workerId, batchSize) => runHostedBatch(client, workerId, batchSize) : null,
+    run: client ? (workerId, batchSize, acceptanceRun) => runHostedBatch(client, workerId, batchSize, acceptanceRun) : null,
   });
 }
