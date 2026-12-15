@@ -25,3 +25,7 @@ if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/a
 if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-workforce-queue"){
   await import("./qualification.ts");
 }
+
+if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-opportunity-evidence"){
+  await import("./qualification.ts");
+}
