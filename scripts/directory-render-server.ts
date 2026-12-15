@@ -13,6 +13,10 @@ import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {handleDirectoryExecute,type DirectoryExecuteEnv} from '../src/nexus/source-discovery/directory-execute-handler.ts';
 import {handleDirectoryVerify} from '../src/nexus/source-discovery/directory-verify-handler.ts';
+import {handleResearchJobRequest} from '../src/nexus/research-job.ts';
+import {researchJobReader,type ReadClient} from '../src/nexus/research-job-store.ts';
+import {hostedWorkerGate,runHostedBatch} from '../src/pipeline/hosted.ts';
+import {PipelineStore,supabaseRpc} from '../src/pipeline/store.ts';
 import {directoryBudgetAccountingRequired} from '../src/nexus/http.ts';
 import {NEXUS_MAX_BODY_BYTES} from '../src/nexus/transport.ts';
 import type {SourceDiscoveryExecutorOptions} from '../src/nexus/executor.ts';
@@ -21,12 +25,13 @@ import type {RenderAdapter} from '../src/nexus/source-discovery/render.ts';
 export type EnvLike=Readonly<Record<string,string|undefined>>;
 export const DIRECTORY_EXECUTE_PATH='/api/integrations/nexus/directory-execute';
 export const DIRECTORY_VERIFY_PATH='/api/integrations/nexus/directory-verify';
+export const RESEARCH_JOB_PATH='/api/nexus/research-job';
 export const HEALTH_PATH='/healthz';
 export const DEFAULT_REQUEST_TIMEOUT_MS=280_000;
 const BUSY_RETRY_AFTER_SECONDS=30;
 const DEFAULT_DISK_PATH='/var/lib/aire-render';
 const LATENCY_WINDOW=50;
-const ROUTES={[DIRECTORY_EXECUTE_PATH]:'directory-execute',[DIRECTORY_VERIFY_PATH]:'directory-verify'} as const;
+const ROUTES={[DIRECTORY_EXECUTE_PATH]:'directory-execute',[DIRECTORY_VERIFY_PATH]:'directory-verify',[RESEARCH_JOB_PATH]:'research-job'} as const;
 type RouteName=(typeof ROUTES)[keyof typeof ROUTES];
 
 /** Names (never values) of required configuration that is absent or wrong. Empty means the service may start. */
@@ -62,6 +67,7 @@ export type RenderServerOptions={
  /** Test seams; default to the shared route handlers and host probes. */
  handle?:(request:Request,env:DirectoryExecuteEnv,sourceDiscoveryOptions:SourceDiscoveryExecutorOptions)=>Promise<Response>;
  handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter)=>Promise<Response>;
+ handleResearchJob?:(request:Request,env:EnvLike,renderAdapter:RenderAdapter)=>Promise<Response>;
  diskFreeMb?:()=>number|null;
  log?:(line:string)=>void;
 };
@@ -119,6 +125,18 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
  const timeoutMs=options.requestTimeoutMs??DEFAULT_REQUEST_TIMEOUT_MS;
  const handleExecute=options.handle??((request,env,sourceDiscoveryOptions)=>handleDirectoryExecute(request,env,{sourceDiscoveryOptions}));
  const handleVerify=options.handleVerify??((request,env,renderAdapter)=>handleDirectoryVerify(request,env,{renderAdapter}));
+ const handleResearchJob=options.handleResearchJob??((request,env,renderAdapter)=>{
+  const enabled=env.AIRE_NEXUS_RESEARCH_JOB_ENABLED?.trim()==='true';
+  const secret=env.NEXUS_HMAC_SECRET?.trim()??'';
+  const gate=enabled?hostedWorkerGate(env as NodeJS.ProcessEnv):null;
+  const client=gate?.ok?gate.client:null;
+  return handleResearchJobRequest(request,{
+   enabled,secret,
+   store:client?new PipelineStore(supabaseRpc(client)):null,
+   readTree:client?researchJobReader(client as unknown as ReadClient):null,
+   run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter}):null,
+  });
+ });
  const log=options.log??(line=>console.log(line));
  const diskFreeMb=options.diskFreeMb??defaultDiskFreeMb;
  const sourceDiscoveryOptions:SourceDiscoveryExecutorOptions={renderAdapter:options.renderAdapter};
@@ -153,7 +171,11 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    const headers=new Headers();
    for(const name of ['content-type','x-nexus-timestamp','x-nexus-signature','x-nexus-cache-only']){const value=req.headers[name];if(typeof value==='string')headers.set(name,value);}
    const request=new Request(`http://127.0.0.1${path}`,{method:'POST',headers,body:new Uint8Array(body)});
-   const work=route==='directory-execute'?handleExecute(request,options.env,sourceDiscoveryOptions):handleVerify(request,options.env,options.renderAdapter);
+   const work=route==='directory-execute'
+    ?handleExecute(request,options.env,sourceDiscoveryOptions)
+    :route==='directory-verify'
+     ?handleVerify(request,options.env,options.renderAdapter)
+     :handleResearchJob(request,options.env,options.renderAdapter);
    work.catch(()=>{});// an abandoned (timed-out) request must not raise an unhandled rejection
    const timeout=new Promise<typeof TIMED_OUT>(resolve=>{timer=setTimeout(()=>resolve(TIMED_OUT),timeoutMs);});
    const response=await Promise.race([work,timeout]);
