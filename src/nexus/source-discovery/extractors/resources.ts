@@ -355,6 +355,25 @@ function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: S
         addFact(out, doc, "capacity", { space: null, layout: "unspecified", count, statement: `maximumAttendeeCapacity ${count}` }, 0.9);
       }
     }
+    // A directory-wide phone is not a property contact. Require the exact
+    // primary hotel schema above and agreement of the labelled line and link.
+    const target = normalizedName(venueName);
+    const locality = normalizedName(object(node.address).addressLocality);
+    if (lodging && root && extractors.includes("PUBLIC_CONTACT") && !listingPage && target &&
+        (normalizedName(node.name) === target || (locality && normalizedName(node.name) === target+" "+locality)) &&
+        !/\b(?:suppliers?|partners?|sponsors?|directory|search|privacy|terms)\b/i.test(new URL(doc.url).pathname)) {
+      const numbers = new Set<string>();
+      for (const p of byTag(root, "p")) {
+        if (closestAncestor(p, a => ["nav","aside","footer","form","template","header"].includes(a.tag))) continue;
+        const number = /^front desk\s*:\s*(\+\s*\d[\d ().-]{7,20}\d)$/i.exec(textContent(p).trim())?.[1];
+        const links = byTag(p, "a");
+        if (!number || links.length !== 1) continue;
+        const href = links[0]!.attrs.href ?? "";
+        if (/^tel:\+?[\d ().-]+$/i.test(href) && href.replace(/\D/g,"") === number.replace(/\D/g,""))
+          numbers.add(number.replace(/[^\d+]/g,""));
+      }
+      if (numbers.size === 1) addContact(out,doc,"PHONE",[...numbers][0]!,0.85,false,"Front desk");
+    }
     // Newly supported lodging nodes cannot promote a review-only mailbox.
     // Keep the existing visible contact and relationship checks.
     if (!lodging && extractors.includes("PUBLIC_CONTACT")) {
@@ -430,7 +449,20 @@ function publishedEmailReview(email: string, pageUrl: string, context: string, v
 }
 function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
   // Commented-out markup is not published on the page (2026-12-13: a retired number kept in <!-- --> beside the live one).
-  const doc = { ...source, body: source.body.replace(/<!--[\s\S]*?-->/g, " ") };
+  // A labelled mailto can point to a different mailbox. Neither side of
+  // that link proves routing. Keep independent occurrences on this or other
+  // pages, and leave the original document and evidence hash untouched.
+  const doc = { ...source, body: source.body.replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<a\b([^>]*\bmailto:[^>]*)>([\s\S]*?)<\/a>/gi, (anchor, attrs: string, inner: string) => {
+      const href = attributes(attrs).href?.trim();
+      const label = visibleText(inner).trim().toLowerCase();
+      if (!href || !/^mailto:/i.test(href) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(label)) return anchor;
+      let recipient = href.slice(7).split("?")[0]!;
+      try { recipient = decodeURIComponent(recipient); } catch { /* compare the raw destination */ }
+      if (recipient.trim().toLowerCase() === label) return anchor;
+      out.warnings.push("MAILTO_LABEL_CONFLICT: conflicting email link excluded from contact selection.");
+      return " ";
+    }) };
   const path = new URL(doc.url).pathname;
   // These paths stay out of phone, form, and messaging extraction. Email candidates are still read and classified one by one.
   const excludedNonContactPath = /\b(?:suppliers?|partners?|sponsors?|directory|search|privacy|terms)\b/i.test(path);
@@ -489,6 +521,19 @@ function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: s
     addPublishedEmail(match[1]!, 0.85, aroundEmail(emailText, match[1]!));
   }
   if (skipNonEmail) return;
+  // Some public institutions label a phone with a Material icon. Only
+  // accept a single number in a contact row on the venue's own titled page.
+  const heading = clean(visibleText(tags(body, "h1")[0]?.inner ?? ""));
+  if (venueName.trim() && heading?.toLowerCase() === venueName.trim().toLowerCase() && /phone_enabled/.test(body)) {
+    const rows = elements(parseHtml(body), e => /(?:^|\s)contact-row(?:\s|$)/.test(e.attrs.class ?? ""));
+    const numbers = new Set<string>();
+    for (const row of rows) {
+      if (closestAncestor(row, a => ["nav","aside","footer","header","form","template"].includes(a.tag))) continue;
+      const phone = /^phone_enabled\s*(\+?\d[\d ().-]{7,19}\d)$/.exec(textContent(row).trim())?.[1];
+      if (phone) numbers.add(phone);
+    }
+    if (numbers.size === 1) addContact(out,doc,"PHONE",[...numbers][0]!,0.85,false,"Phone");
+  }
   const labelledPhone = /\b(?:call(?: us)?|calling|ring us(?: on)?|phone|telephone|tel|box office|reservations|reception|switchboard|bookings?|enquiries)\s*(?:on\s*)?[:\-.]?\s*(\+?\d[\d\s().-]{7,}\d)/gi;
   for (const match of primary.matchAll(labelledPhone)) addContact(out, doc, "PHONE", clean(match[1]), 0.85, false, `${precedingText(primary, match[0], 60)} ${match[0]}`);
   // A labelled number in the venue's own footer ("Box Office: 01305 …") is published contact evidence too.
@@ -499,7 +544,7 @@ function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: s
 const practical: Array<[string, RegExp]> = [
   ["accessibility", /\b(?:step[- ]free access|wheelchair access(?:ible)?|accessible toilets?|disabled access|hearing loop|induction loop|accessible entrance|lift access)\b[^.\n]{0,100}/i],
   ["parking", /\b(?:on[- ]site parking|car park|parking spaces?|park and ride)\b[^.\n]{0,100}/i],
-  ["publicTransport", /\b(?:public transport|train station|bus stop|underground station|tube station|tram stop)\b[^.\n]{0,100}/i],
+  ["publicTransport", /\b(?:public transport(?:ation)?\s*\n[A-Z][\w '().-]{1,55} (?:station|bus stop|tram stop)\b|public transport\b|train station|bus stop|underground station|tube station|tram stop)\b[^.\n]{0,100}/i],
   ["catering", /\b(?:in[- ]house catering|external catering|catering available|choice of caterers)\b[^.\n]{0,100}/i],
   ["bar", /\b(?:licensed bar|private bar|bar service)\b[^.\n]{0,100}/i],
   ["kitchen", /\b(?:commercial kitchen|catering kitchen|kitchen facilities)\b[^.\n]{0,100}/i],
@@ -511,7 +556,7 @@ const practical: Array<[string, RegExp]> = [
   ["wifi", /\b(?:wi[- ]?fi|wireless internet)\b[^.\n]{0,100}/i],
   ["power", /\b(?:three[- ]phase power|power outlets?|power supply)\b[^.\n]{0,100}/i],
   ["outdoorSpace", /\b((?:(?:sunny|heated|covered|enclosed)\s+)?(?:beer\s+)?(?:garden|terrace|courtyard|outdoor space))\b/i],
-  ["accommodation", /\b(?:on[- ]site accommodation|hotel rooms?|bedrooms?)\b[^.\n]{0,100}/i],
+  ["accommodation", /\b(?:on[- ]site accommodation|hotel rooms?|(?:\d{1,4} (?:(?:spacious|comfortable|modern|luxury|and) ){0,4})?bedrooms?)\b[^.\n]{0,100}/i],
   ["cloakroom", /\b(?:cloakroom|coat check)\b[^.\n]{0,100}/i],
   ["hireSuitability", /\b(?:(?:available|suitable)\s+for\s+(?:weddings?|receptions?|corporate events?|conferences?|private events?|meetings?|exhibitions?)|(?:hosts?|offers?)\s+(?:(?:corporate|private|outside)\s+events?\b|full\s+venue\s+hire\b))[^.\n]{0,180}/i],
 ];
@@ -650,7 +695,16 @@ export function capacityMatrixLines(lines: string[]): Array<{ space: string; lay
   return found;
 }
 
-function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElement | null) {
+function offeredRooms(statement: string, venueName: string) {
+  const offer = /^Our (?:meeting |function |conference )?rooms at (.{2,80}?) are available for (?:public use|(?:private )?hire)\.\s+We have (\d{1,2}) rooms[;:]\s+([^.?!]{3,300})(?:\.|$)/i.exec(statement);
+  if (!offer || offer[1]!.trim().toLowerCase() !== venueName.trim().toLowerCase()) return [];
+  const names = offer[3]!.split(/,\s*(?:and\s+)?|\s+and\s+/i).map(s => s.trim().replace(/^the /,""));
+  if (names.length !== Number(offer[2]) || new Set(names.map(n => n.toLowerCase())).size !== names.length ||
+      !names.every(n => spaceName(n) && /^(?:[A-Z][\p{L}'-]* ){0,5}(?:Room|Suite|Gallery|Studio|Hall|Theatre|Auditorium|Ballroom)$/u.test(n))) return [];
+  return names;
+}
+
+function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElement | null, venueName = "") {
   const body = root ? textContent(root, "\n") : visibleText(doc.body);
   for (const [field, pattern] of practical) {
     const match=body.match(pattern);let statement=clean(field==='outdoorSpace'?match?.[1]:match?.[0]);
@@ -660,6 +714,12 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
       if(/\b(?:no|not|without|don['’]t|doesn['’]t|isn['’]t|aren['’]t|can['’]t|cannot|won['’]t)\s+(?:[a-z-]+\s+){0,4}$/i.test(preceding)||/\b(?:not (?:available|permitted|provided|allowed|accessible)|unavailable|closed)\b/i.test(match[0])){
         addFact(out,doc,field,context,.8,true);continue;
       }
+    }
+    // Prefer an explicit beneficiary over an unqualified parking mention.
+    // Do not convert a resident concession into free parking for all visitors.
+    if (field === "parking" && match) {
+      const concession = body.match(/^(?:complimentary|free) parking for (?:registered |hotel )?(?:residents|guests)(?: only)?[.]?$/im);
+      if (concession) statement = concession[0];
     }
     if(field==='outdoorSpace'&&match){
       const context=body.slice(Math.max(0,(match.index??0)-30),(match.index??0)+match[0].length+90);
@@ -710,7 +770,16 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
     const space = candidateName && (strongName || nearbyCapacity || candidateName === pageSpace)
       ? candidateName
       : (!candidateName && nearbyCapacity ? pageSpace : null);
-    if (space) addFact(out, doc, "spaces", space, 0.85);
+    if (space && slugOf(space) !== slugOf(venueName)) addFact(out, doc, "spaces", space, 0.85);
+    // A stated event guest range is a capacity observation. Preserve the
+    // wording and leave both layout and room unset for venue-wide copy.
+    for (const sentence of section.body.split(/[.!?]/)) {
+      const range = /\bcatering from (\d{1,5}) to (\d{1,5}) (?:guests|delegates)\b/i.exec(sentence);
+      if (!range || Number(range[1]) < 1 || Number(range[2]) <= Number(range[1]) ||
+          !/\bour (?:meetings?|events?|function|conference) (?:rooms?|spaces?|facilities|venue)\b/i.test(sentence) ||
+          /\b(?:not|never|no|cannot|can['\u2019]t|unable|unavailable|except|off[- ]site|outside|external|sister|other|bedrooms?|overnight|nearby)\b/i.test(sentence)) continue;
+      addFact(out, doc, "capacity", { space: null, layout: "unspecified", count: Number(range[2]), statement: sentence.trim() }, 0.9);
+    }
     const patterns = [
       /\b(banquet|reception|theatre|theater|standing|seated|seating|classroom|cabaret|dinner|conference|boardroom)\s*(?:style\s*)?(?:capacity\s*)?(?:is\s+|of\s+)?[:\-]?\s*(?:up\s+to\s+)?(\d{1,3}(?:,\d{3})+|\d{1,5})\b/gi,
       /\bcapacity\s*(?:of|is|:|-)?\s*(\d{1,3}(?:,\d{3})+|\d{1,5})\s*(banquet|reception|theatre|theater|standing|seated|classroom|cabaret|dinner|conference|boardroom)?\b/gi,
@@ -1117,8 +1186,15 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
         // locator. Room counts are never people capacities or booking approval.
         if (extractors.includes("VENUE_FACTS") && text.length <= 600 &&
             !/\b(?:not|no longer|unavailable|closed|cannot|members only|except)\b/i.test(text) &&
-            /\b(?:our (?:meeting |function |conference )?rooms?(?: at [^.!?]{2,80})? (?:are|is) available for (?:public use|(?:private )?hire)|our \d+ (?:flexible )?(?:meeting|function|conference) rooms? (?:cater|accommodate|offer))\b/i.test(text))
+            /\b(?:our (?:meeting |function |conference )?rooms?(?: at [^.!?]{2,80})? (?:are|is) available for (?:public use|(?:private )?hire)|our \d+ (?:flexible )?(?:meeting|function|conference) rooms? (?:cater|accommodate|offer))\b/i.test(text)) {
           addFact(out, doc, "hireSuitability", text);
+          // A generic navigation label can be a genuine room name in a
+          // list. Retain it for review, without creating a product space.
+          for (const name of offeredRooms(text, venueName)) {
+            const ambiguous = !headingSpace(name.replace(/^the /i, ""), doc.url);
+            addFact(out, doc, "spaces", name, 0.85, ambiguous);
+          }
+        }
       }
     }
     addIdentity(out, doc, "siteDescription", firstMeta(doc.body, "description") ?? firstMeta(doc.body, "og:description"));
@@ -1127,7 +1203,7 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     if (landingPage && canonicalUrl) addIdentity(out, doc, "canonicalUrl", canonicalUrl);
   }
   if (extractors.includes("PUBLIC_CONTACT")) { const first = out.publicContacts.length; contacts(doc, out, venueName); flagSiblingPropertyMailboxes(doc, out, first, venueName); flagOtherPropertyMailboxes(out, first, venueName); }
-  if (extractors.includes("VENUE_FACTS")) venueFacts(doc, out, root);
+  if (extractors.includes("VENUE_FACTS")) venueFacts(doc, out, root, venueName);
   if (extractors.includes("SOURCE_CLASSIFICATION")) classificationEvidence(doc, out);
   if (extractors.includes("IMAGE_CANDIDATES")) images(doc, out, root, venueName);
   return out;
