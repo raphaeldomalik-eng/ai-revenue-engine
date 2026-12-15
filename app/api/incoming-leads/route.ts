@@ -1,3 +1,4 @@
+import { directProgress, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
 import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
@@ -47,6 +48,14 @@ export async function GET(request: Request) {
   if (access.error) return access.error;
   const url = new URL(request.url);
   if (url.searchParams.get("view") === "meta") return NextResponse.json({ access: access.access });
+  if (url.searchParams.get("view")==="direct-progress") {
+    const result=await client.from("incoming_leads")
+      .select("id,display_name,organisation_name,owner_id,stage,lead_classification,current_intent,next_action,follow_up_at,hold_reason,product_opportunity_id,conversion_reference,highest_intent_source_category,latest_source_category,communication_policy",{count:"exact"})
+      .eq("is_test",false).in("highest_intent_source_category",["DEMO_REQUEST","TALK_TO_SALES"]).limit(1000);
+    if (result.error || !result.data || result.count!==result.data.length)
+      return NextResponse.json({message:"Complete direct enquiry totals unavailable."},{status:503});
+    return NextResponse.json(directProgress(result.data),{headers:{"Cache-Control":"private, no-store"}});
+  }
   const leadId = url.searchParams.get("leadId");
   if (leadId) {
     const [{ data: lead, error: leadError }, { data: changes, error: changesError }, { data: notes, error: notesError }, { data: submissions, error: submissionsError }, { data: activities, error: activitiesError }, { data: members, error: membersError }] = await Promise.all([
@@ -66,9 +75,22 @@ export async function GET(request: Request) {
       lead.account_id ? client.from("research_evidence").select("id,evidence_type,claim,source_url,source_title,observed_at,confidence,created_at").eq("account_id", lead.account_id).order("created_at", { ascending: false }).limit(25) : Promise.resolve({ data: [], error: null }),
     ]);
     if (account.error || contact.error || opportunity.error || evidence.error) return NextResponse.json({ message: "Incoming lead enrichment evidence is unavailable." }, { status: 503 });
+    // Only explicitly reviewed same-opportunity referrals. Never join on organisation alone.
+    let responses=null;
+    let responseState="disabled";
+    if(process.env.AIRE_RESPONSE_REVIEW_ENABLED==="true" && ["ADMIN","OPERATOR"].includes(access.access)
+      && lead.account_id && opportunity.data?.id && opportunity.data.id===lead.product_opportunity_id) {
+      try {
+        const linked=await client.from("activities").select("activity_type,summary,account_id,opportunity_id,occurred_at,metadata")
+          .eq("account_id",lead.account_id).eq("opportunity_id",opportunity.data.id).eq("summary","REFERRED")
+          .order("occurred_at",{ascending:false}).limit(100);
+        if(linked.error || !Array.isArray(linked.data)) responseState="unavailable";
+        else {responseState="checked";responses=reviewedReferrals(linked.data,lead.account_id,opportunity.data.id);}
+      } catch {responseState="unavailable";}
+    }
     const candidates = lead.account_id ? await client.from('product_opportunities').select('id,stage').eq('account_id',lead.account_id).eq('product_id',lead.product_id).not('stage','in','(converted,disqualified,lost)') : {data:[],error:null};
     if (candidates.error) return NextResponse.json({message:'Opportunity candidates are unavailable.'},{status:503});
-    return NextResponse.json({ access: access.access, lead, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
+    return NextResponse.json({ access: access.access, userId: access.userId, lead, responses, responseState, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
   }
 
   if (url.searchParams.get("view") === "today") {
