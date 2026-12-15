@@ -1,0 +1,133 @@
+{
+  "producerCommit": "196b68107ae243e9f23239f0e7223531f6d07df6",
+  "input": {
+    "scope": {
+      "tenantId": "test-tenant",
+      "beneficiaryId": "test-beneficiary",
+      "eventId": "test-event",
+      "orderId": "test-order",
+      "currencyCode": "GBP"
+    },
+    "statement": {
+      "statementId": "test-statement",
+      "version": 3,
+      "sourceRevision": "test-revision"
+    },
+    "attachments": [
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "eventId": "test-event",
+        "orderId": "test-order",
+        "currencyCode": "GBP",
+        "opportunityId": "test-opportunity",
+        "route": "assisted",
+        "version": 1,
+        "bindingReference": "test-explicit-order-binding",
+        "state": "GRANTED",
+        "consentReference": "test-commerce-consent"
+      }
+    ],
+    "items": [
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "eventId": "test-event",
+        "orderId": "test-order",
+        "currencyCode": "GBP",
+        "orderItemId": "test-item",
+        "sourceId": "test-settlement-row",
+        "grossPaidAmount": 100,
+        "processedRefundAmount": 25,
+        "chargebackAmount": 5
+      }
+    ],
+    "reversals": [
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "eventId": "test-event",
+        "orderId": "test-order",
+        "currencyCode": "GBP",
+        "orderItemId": "test-item",
+        "reference": "test-root-refund",
+        "kind": "REFUND",
+        "state": "PROCESSED",
+        "amountMinor": 2500
+      },
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "eventId": "test-event",
+        "orderId": "test-order",
+        "currencyCode": "GBP",
+        "orderItemId": "test-item",
+        "reference": "test-root-chargeback",
+        "kind": "CHARGEBACK",
+        "state": "PROCESSED",
+        "amountMinor": 500
+      }
+    ]
+  },
+  "receipt": {
+    "contractVersion": "eventsuite.aire-settlement-receipt.v1",
+    "disposition": "matched",
+    "scope": {
+      "tenantId": "test-tenant",
+      "beneficiaryId": "test-beneficiary",
+      "eventId": "test-event",
+      "orderId": "test-order",
+      "currencyCode": "GBP"
+    },
+    "statement": {
+      "statementId": "test-statement",
+      "version": 3,
+      "sourceRevision": "test-revision"
+    },
+    "orders": [
+      {
+        "version": 1,
+        "tenantId": "test-tenant",
+        "orderId": "test-order",
+        "opportunityId": "test-opportunity",
+        "route": "assisted",
+        "state": "GRANTED",
+        "bindingReference": "test-explicit-order-binding",
+        "consentReference": "test-commerce-consent"
+      }
+    ],
+    "reversals": [
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "orderId": "test-order",
+        "orderItemId": "test-item",
+        "currencyCode": "GBP",
+        "reference": "test-root-chargeback",
+        "kind": "CHARGEBACK",
+        "state": "PROCESSED",
+        "amountMinor": 500
+      },
+      {
+        "tenantId": "test-tenant",
+        "beneficiaryId": "test-beneficiary",
+        "orderId": "test-order",
+        "orderItemId": "test-item",
+        "currencyCode": "GBP",
+        "reference": "test-root-refund",
+        "kind": "REFUND",
+        "state": "PROCESSED",
+        "amountMinor": 2500
+      }
+    ],
+    "items": [
+      {
+        "sourceId": "test-settlement-row",
+        "orderItemId": "test-item",
+        "grossPaidAmount": 100,
+        "processedRefundAmount": 25,
+        "chargebackAmount": 5
+      }
+    ]
+  }
+}

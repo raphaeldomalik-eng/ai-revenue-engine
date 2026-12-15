@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {commercialReturn,reconcilePaidSales} from "../src/incoming-leads/settlement.ts";
+import {commercialReturn,reconcileConsentedSettlement,reconcilePaidSales} from "../src/incoming-leads/settlement.ts";
 
 const scope={tenantId:"T",beneficiaryId:"B",currencyCode:"GBP",statementId:"S",sourceRevision:"r1",version:1};
 const line={...scope,sourceId:"s",eventId:"E",orderId:"O",orderItemId:"1",grossPaidAmount:100,
@@ -37,4 +37,38 @@ test("recognised net and billed costs require separate same-period evidence",()=
   assert.deepEqual(commercialReturn(key,[{...sale,minor:0}],[{...cost,minor:0}]),{netMinor:0,costMinor:0,roi:null});
   assert.equal(commercialReturn(key,[sale],[{...cost,currencyCode:"ZAR"}]).roi,null);
   assert.equal(commercialReturn(key,[sale,{...sale,minor:1}],[cost]).netMinor,null);
+});
+
+test("scoped Root consent and processed reversals qualify Finance recognition only for the matching opportunity", () => {
+  const order = { ...link, version: 1 as const, bindingReference: "bound-order", state: "GRANTED" as const };
+  const refund = { ...scope, orderId: "O", orderItemId: "1", reference: "root-refund", kind: "REFUND" as const, state: "PROCESSED" as const, amountMinor: 2500 };
+  const chargeback = { ...refund, reference: "root-chargeback", kind: "CHARGEBACK" as const, amountMinor: 500 };
+  const financeScope = { tenantId: "T", opportunityId: "P", currencyCode: "GBP", period: "2026-12" };
+  const evidence = {
+    orders: [order],
+    reversals: [refund, refund, chargeback],
+    recognised: [{ ...financeScope, reference: "finance-net", minor: 6000 }],
+    billedCosts: [{ ...financeScope, reference: "finance-cost", minor: 2000 }],
+  };
+  const opportunity = { id: "P", period: "2026-12" };
+  const result = reconcileConsentedSettlement(paid, scope, opportunity, evidence);
+  assert.equal(result?.sales.matched[0]?.eligibleMinor, 7000);
+  assert.deepEqual(result?.finance, { netMinor: 6000, costMinor: 2000, roi: 2 });
+
+  for (const rejected of [
+    { orders: null },
+    { orders: [{ ...order, tenantId: "foreign" }] },
+    { orders: [order, { ...order, state: "WITHDRAWN" as const }] },
+    { reversals: [refund, { ...chargeback, state: "PENDING" as const }] },
+    { reversals: [refund, { ...refund, amountMinor: 2501 }, chargeback] },
+    { reversals: [refund, { ...chargeback, currencyCode: "ZAR" }] },
+    { reversals: [refund, { ...chargeback, orderItemId: "foreign-item" }] },
+  ]) {
+    const held = reconcileConsentedSettlement(paid, scope, opportunity, { ...evidence, ...rejected });
+    assert.equal(held?.sales.unmatchedMinor, 7000);
+    assert.deepEqual(held?.finance, { netMinor: null, costMinor: null, roi: null });
+  }
+  const missingFinance = reconcileConsentedSettlement(paid, scope, opportunity, { ...evidence, recognised: null, billedCosts: null });
+  assert.equal(missingFinance?.sales.matched.length, 1);
+  assert.deepEqual(missingFinance?.finance, { netMinor: null, costMinor: null, roi: null });
 });
