@@ -1,4 +1,5 @@
 // Local acceptance adapter only. Never import live credentials or provider clients.
+import { qualificationEvidence } from "../../src/incoming-leads/qualification.ts";
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import path from 'node:path';
@@ -168,6 +169,14 @@ export async function previewApi(request: Request) {
           const result=await tx.query<any>('select bulk_update_incoming_leads($1::uuid[],$2,$3::jsonb) as count',[body.leadIds,body.bulkAction,JSON.stringify(body.value??{})]);
           return NextResponse.json({count:result.rows[0].count});
         }
+        if(body.action==="QUALIFY"){
+          const record=(await tx.query<any>("select * from incoming_leads where id=$1",[body.leadId])).rows[0];
+          const history=(await tx.query<any>("select * from incoming_lead_changes where incoming_lead_id=$1",[body.leadId])).rows;
+          const source=(await tx.query<any>("select * from incoming_submissions where id=$1",[body.value?.source])).rows[0];
+          const evidence=record && qualificationEvidence(JSON.parse(JSON.stringify(record)),history,actor.id,body.value,source);
+          if(!evidence) return NextResponse.json({message:"Check ownership and evidence."},{status:409});
+          body.value=evidence;
+        }
         const result=await tx.query('select * from update_incoming_lead($1,$2,$3::jsonb)',[body.leadId,body.action,JSON.stringify(body.value??{})]);
         return NextResponse.json({lead:result.rows[0],message:'Incoming lead updated.'});
       });
@@ -180,7 +189,7 @@ export async function previewApi(request: Request) {
       if (leadId) {
         const lead=(await rows('select * from incoming_leads where id=$1',[leadId]))[0];
         if(!lead) return NextResponse.json({message:'Lead not found'},{status:404});
-        return NextResponse.json({access:actor.access,preview:true,lead,members,
+        return NextResponse.json({access:actor.access,preview:true,userId:actor.id,lead,members,
           changes:await rows('select * from incoming_lead_changes where incoming_lead_id=$1 order by created_at desc',[leadId]),
           notes:await rows('select * from incoming_lead_notes where incoming_lead_id=$1 order by created_at desc',[leadId]),
           submissions:await rows('select * from incoming_submissions where incoming_lead_id=$1 order by occurred_at desc',[leadId]),

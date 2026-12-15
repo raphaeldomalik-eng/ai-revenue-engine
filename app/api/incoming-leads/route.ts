@@ -1,3 +1,4 @@
+import { qualificationEvidence } from "../../../src/incoming-leads/qualification";
 import { directProgress, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
@@ -174,6 +175,20 @@ export async function POST(request: Request) {
       return NextResponse.json({ count: data, message: `${data} incoming lead${data === 1 ? "" : "s"} updated.` });
     }
     if (!body.leadId || !body.action) throw new Error("INCOMING_LEAD_INPUT_INVALID");
+    if(body.action==="QUALIFY"){
+      const input=body.value??{};
+      if(typeof input.source!=="string") return NextResponse.json({message:"Select the original enquiry."},{status:400});
+      const [record,history,source]=await Promise.all([
+        client.from("incoming_leads").select("*").eq("id",body.leadId).maybeSingle(),
+        client.from("incoming_lead_changes").select("*").eq("incoming_lead_id",body.leadId).order("created_at",{ascending:false}),
+        client.from("incoming_submissions").select("id,incoming_lead_id,is_test").eq("id",input.source).eq("incoming_lead_id",body.leadId).maybeSingle()
+      ]);
+      if(record.error || history.error || source.error || !record.data || !history.data)
+        return NextResponse.json({message:"Cannot verify the saved plan or source."},{status:503});
+      const evidence=qualificationEvidence(record.data,history.data,access.userId,input,source.data);
+      if(!evidence) return NextResponse.json({message:"Refresh and check the responsible owner, accepted plan and original enquiry."},{status:409});
+      body.value=evidence;
+    }
     const { data, error } = await client.rpc("update_incoming_lead", { p_lead_id: body.leadId, p_action: body.action, p_value: body.value ?? {} });
     if (error) throw new Error(error.message);
     return NextResponse.json({ lead: data, message: "Incoming lead updated." });

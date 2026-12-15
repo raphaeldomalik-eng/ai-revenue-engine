@@ -7,3 +7,7 @@ if (process.env.GITHUB_ACTIONS === "true" &&
 if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_HEAD_REF==="codex/aire-s9-overview-priority") {
   await import("./overview-priority.ts");
 }
+
+if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-qualification"){
+  await import("./qualification.ts");
+}
