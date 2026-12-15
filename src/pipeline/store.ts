@@ -72,8 +72,10 @@ export class PipelineStore {
     return await this.rpc("aire_pipeline_submit_work", { p: submission as unknown as Record<string, unknown> }) as SubmitResult;
   }
 
-  async claim(workerId: string, batch: number, leaseSeconds: number): Promise<WorkItem[]> {
-    return await this.rpc("aire_pipeline_claim_work", { p_worker: workerId, p_batch: batch, p_lease_seconds: leaseSeconds }, { set: true }) as WorkItem[];
+  async claim(workerId: string, batch: number, leaseSeconds: number, acceptanceRun?: string | null): Promise<WorkItem[]> {
+    const args: Record<string, unknown> = { p_worker: workerId, p_batch: batch, p_lease_seconds: leaseSeconds };
+    if (acceptanceRun != null) args.p_acceptance_run = acceptanceRun;
+    return await this.rpc("aire_pipeline_claim_work", args, { set: true }) as WorkItem[];
   }
 
   async checkpoint(workId: string, workerId: string, checkpoint: Record<string, unknown>, leaseSeconds: number): Promise<string> {

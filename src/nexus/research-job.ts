@@ -7,10 +7,11 @@
 //    registration and the Slice 5 industry catalogue, with stored results replayed instead of re-crawled.
 //
 // Three actions, all signed, all off unless AIRE_NEXUS_RESEARCH_JOB_ENABLED=true:
-//  SUBMIT (default) queues one job; RESULT reads its tree back; RUN executes one bounded hosted batch for a
-//  named Nexus run, and refuses while any other product's work is claimable, so it can never drain another
-//  programme's queue. Public web only: paid providers stay disabled by the database, nothing is scheduled,
-//  nothing is published and no canonical identity is asserted (Nexus decides identity).
+//  SUBMIT (default) queues one job; RESULT reads its tree back; RUN executes one bounded hosted batch
+//  atomically scoped at claim time (aire_pipeline_claim_work) to the named Nexus acceptanceRun and its
+//  permitted follow-up jobs, so unrelated queued or concurrently arriving work can never be claimed.
+//  Public web only: paid providers stay disabled by the database, nothing is scheduled, nothing is
+//  published and no canonical identity is asserted (Nexus decides identity).
 import type { PipelineStore } from "../pipeline/store.ts";
 import type { ExpansionPolicy } from "../pipeline/contracts.ts";
 import { intakeObservation } from "../pipeline/intake.ts";
@@ -42,9 +43,7 @@ export type ResearchJobDeps = {
   secret: string;
   store: PipelineStore | null;
   readTree: ((observationKey: string) => Promise<JobTree | null>) | null;
-  // Claimable work that does not belong to Prestige Nexus; RUN refuses while there is any.
-  foreignClaimable: (() => Promise<number>) | null;
-  run: ((workerId: string, batchSize: number) => Promise<{ claimed: number; items: unknown[] }>) | null;
+  run: ((workerId: string, batchSize: number, acceptanceRun: string) => Promise<{ claimed: number; items: unknown[] }>) | null;
   now?: () => number;
 };
 
@@ -71,6 +70,11 @@ export function researchJobIntake(p: Record<string, unknown>) {
     throw new PipelineInputError("RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS");
   }
   if (!int(discovery.depth, 0, 2)) throw new PipelineInputError("RESEARCH_JOB_DEPTH_INVALID");
+  let acceptanceRun: string | null = null;
+  if (p.acceptanceRun !== undefined && p.acceptanceRun !== null) {
+    if (typeof p.acceptanceRun !== "string" || !RUN.test(p.acceptanceRun)) throw new PipelineInputError("RESEARCH_JOB_RUN_INVALID");
+    acceptanceRun = p.acceptanceRun;
+  }
   const category = String(subject.category ?? "").toUpperCase();
   const venue = category === "VENUE";
   const refs = Array.isArray(subject.refs) ? subject.refs.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
@@ -85,6 +89,7 @@ export function researchJobIntake(p: Record<string, unknown>) {
     costCeilingMicroUsd: 0,
   };
   return {
+    acceptanceRun,
     policy,
     observation: {
       idempotencyKey: p.idempotencyKey,
@@ -178,11 +183,9 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
 
   if (action === "RUN") {
     if (typeof p.acceptanceRun !== "string" || !RUN.test(p.acceptanceRun)) return json(422, { code: "AIRE_RESEARCH_JOB_RUN_INVALID" });
-    if (!deps.run || !deps.foreignClaimable) return json(409, { code: "AIRE_PIPELINE_WORKER_DISABLED" });
-    const foreign = await deps.foreignClaimable();
-    if (foreign > 0) return json(409, { code: "AIRE_RESEARCH_JOB_OTHER_WORK_QUEUED", foreign });
+    if (!deps.run) return json(409, { code: "AIRE_PIPELINE_WORKER_DISABLED" });
     const batch = int(p.batchSize, 1, 5) ? (p.batchSize as number) : 3;
-    const report = await deps.run(`nexus-research:${p.acceptanceRun}:${crypto.randomUUID()}`, batch);
+    const report = await deps.run(`nexus-research:${p.acceptanceRun}:${crypto.randomUUID()}`, batch, p.acceptanceRun);
     return json(200, { code: "AIRE_RESEARCH_JOB_BATCH_RAN", acceptanceRun: p.acceptanceRun, ...report });
   }
   if (typeof p.idempotencyKey !== "string" || !KEY.test(p.idempotencyKey) || typeof p.jobKey !== "string") return refused(p.jobKey, "RESEARCH_JOB_KEY_INVALID");
@@ -196,7 +199,7 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun);
     const duplicate = result.observationOutcome !== "CREATED";
     return json(duplicate ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,

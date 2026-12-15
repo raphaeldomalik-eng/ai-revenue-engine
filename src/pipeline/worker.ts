@@ -107,6 +107,7 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
   };
   const { events } = normaliseFirstPartyEvents(result, context, MARKET_TIMEZONES[market] ?? null);
   const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
+  const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
   return await registerEvents({
     store: deps.store,
     discovery: deps.discovery,
@@ -115,7 +116,7 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
     // Performer sites the crawl expansion already routed are linked, not routed a second time.
     knownPerformerSubjects: new Map((expansion.performerSubjects ?? []).map((entry) => [entry.performer, entry.subjectKey])),
     expansion: item.expansion_budget_id && item.depth < maxDepth
-      ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth }
+      ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth, acceptanceRun }
       : null,
   });
 }
@@ -139,6 +140,7 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
     }
     if (!extraction.mentions.length && !extraction.source.roles.length) return undefined;
     const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
+    const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
     const terminal = deps.resultStore.terminalUrlHistory ?? resultStoreTerminalUrlHistory(deps.resultStore);
     return await processIndustryExtraction({
       store: deps.store,
@@ -151,7 +153,7 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
         rootKey: item.expansion_budget_id ? `budget:${item.expansion_budget_id}` : `subject:${item.subject_key}`,
         source,
         expansion: item.expansion_budget_id && item.depth < maxDepth
-          ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth }
+          ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth, acceptanceRun }
           : null,
         isTerminalUrl: async (url) => { try { return Boolean(await terminal.get(url)); } catch { return false; } },
       },
@@ -248,13 +250,13 @@ export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId
   }
 }
 
-export async function runPipelineWorker(params: WorkerDeps & { workerId: string; batchSize?: number; leaseSeconds?: number; maxBatches?: number }): Promise<WorkerReport> {
+export async function runPipelineWorker(params: WorkerDeps & { workerId: string; batchSize?: number; leaseSeconds?: number; maxBatches?: number; acceptanceRun?: string | null }): Promise<WorkerReport> {
   const batchSize = Math.max(1, Math.min(25, params.batchSize ?? 3));
   const leaseSeconds = Math.max(10, Math.min(600, params.leaseSeconds ?? 180));
   const maxBatches = Math.max(1, Math.min(10, params.maxBatches ?? 1));
   const report: WorkerReport = { workerId: params.workerId, claimed: 0, items: [] };
   for (let batch = 0; batch < maxBatches; batch += 1) {
-    const items = await params.store.claim(params.workerId, batchSize, leaseSeconds);
+    const items = await params.store.claim(params.workerId, batchSize, leaseSeconds, params.acceptanceRun);
     if (!items.length) break;
     report.claimed += items.length;
     for (const item of items) report.items.push(await processWorkItem(item, params, params.workerId, leaseSeconds));

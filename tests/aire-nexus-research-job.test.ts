@@ -6,7 +6,7 @@ import { createPreviewDatabase } from "../scripts/lead-preview/database.ts";
 import { CONTRACTS, type SourceDiscoveryRequest } from "../src/nexus/contracts.ts";
 import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
 import { handleResearchJobRequest, RESEARCH_JOB_CONTRACT, researchJobResult, type JobTree } from "../src/nexus/research-job.ts";
-import { foreignClaimableCounter, researchJobReader, type ReadClient } from "../src/nexus/research-job-store.ts";
+import { researchJobReader, type ReadClient } from "../src/nexus/research-job-store.ts";
 import { buildNexusEnvelope } from "../src/nexus/transport.ts";
 import { intakeObservation } from "../src/pipeline/intake.ts";
 import { PipelineStore, sqlRpc } from "../src/pipeline/store.ts";
@@ -92,9 +92,8 @@ async function setup() {
   const deps = {
     enabled: true, secret, store, now: () => now,
     readTree: researchJobReader(client),
-    // Queue availability is stamped by PostgreSQL at insertion. Only envelope signing uses the frozen clock.
-    foreignClaimable: foreignClaimableCounter(client),
-    run: (workerId: string, batchSize: number) => runPipelineWorker({ store, resultStore, executeSourceDiscovery: executeSourceDiscovery as any, workerId, batchSize, maxBatches: 1 }),
+    run: (workerId: string, batchSize: number, acceptanceRun: string) =>
+      runPipelineWorker({ store, resultStore, executeSourceDiscovery: executeSourceDiscovery as any, workerId, batchSize, maxBatches: 1, acceptanceRun }),
   };
   const call = async (request: Request, opts: Partial<typeof deps> = {}) => {
     const response = await handleResearchJobRequest(request, { ...deps, ...opts });
@@ -118,6 +117,7 @@ test("research job lane fails closed: off by default, signed only, contract and 
     [job({}, { paidProviders: true }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
     [job({}, { scheduledCrawl: true }), "RESEARCH_JOB_EXPANSION_OUT_OF_BOUNDS"],
     [job({ programme: "RESOURCES" }), "RESEARCH_JOB_PROGRAMME_NOT_ACCEPTED"],
+    [job({ acceptanceRun: "BAD RUN!" }), "RESEARCH_JOB_RUN_INVALID"],
     [job({ subject: { ...job().subject, siteIdentityStatus: "UNSUPPORTED" } }), "RESEARCH_JOB_SITE_NOT_RESEARCHABLE"],
     [job({ source: { ...job().source, url: "http://harbour-rooms.example/" } }), "PIPELINE_SOURCE_URL_INVALID"],
   ] as const) {
@@ -141,12 +141,6 @@ test("submit → named batch → result: bounded crawl, one follow-up researched
 
   const pending = await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RESULT", idempotencyKey: `nexus-research:${JOB_KEY}:1`, jobKey: JOB_KEY }));
   assert.equal(pending.body.state, "ACCEPTED");
-
-  // RUN refuses while another product's work is claimable, so it never drains another programme's queue.
-  const otherDb = await setup();
-  await intakeObservation({ idempotencyKey: "obs-other-0001", originatingProduct: "ai_revenue_engine", observationKind: "SOURCE_URL", subjectEntityType: "VENUE",
-    subjectLabel: "Other Hall", sourceUrl: "https://other-hall.example/", sourceClass: "OPERATOR_SUPPLIED", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"] }, otherDb.store);
-  assert.equal((await otherDb.call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1" }))).body.code, "AIRE_RESEARCH_JOB_OTHER_WORK_QUEUED");
 
   const run = (batchSize = 5) => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize }));
   const first = await run();
@@ -175,6 +169,91 @@ test("submit → named batch → result: bounded crawl, one follow-up researched
   assert.equal(attempt2.body.state, "COMPLETED", JSON.stringify(attempt2.body));
   assert.match(attempt2.body.reason, /earlier observation carries the work|reused instead of re-crawling/);
   assert.equal(executed.length, 2, "no new request");
+});
+
+test("atomic run-scoped claim isolates unrelated queued and concurrently arriving work, including follow-ups", async () => {
+  const { call, db, store, executed } = await setup();
+  const OTHER_JOB_KEY = "b".repeat(32);
+
+  // Queue high-priority unrelated work across other products, another Nexus run, and a non-run Nexus job.
+  await intakeObservation({
+    idempotencyKey: "obs-aire-unrelated-1", originatingProduct: "ai_revenue_engine", observationKind: "SOURCE_URL",
+    subjectEntityType: "VENUE", subjectLabel: "Other Hall", sourceUrl: "https://other-hall.example/",
+    sourceClass: "OPERATOR_SUPPLIED", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"],
+  }, store);
+  await intakeObservation({
+    idempotencyKey: "obs-resources-unrelated-1", originatingProduct: "event_suite_resources", observationKind: "SOURCE_URL",
+    subjectEntityType: "VENUE", subjectLabel: "Resources Venue", sourceUrl: "https://resources-venue.example/",
+    sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"],
+  }, store);
+  await intakeObservation({
+    idempotencyKey: "obs-nexus-norun-1", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL",
+    subjectEntityType: "VENUE", subjectLabel: "Nexus No Run", sourceUrl: "https://nexus-norun.example/",
+    sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"],
+  }, store);
+  const otherRunAccepted = await call(signed(job({
+    idempotencyKey: `nexus-research:${OTHER_JOB_KEY}:1`, jobKey: OTHER_JOB_KEY, acceptanceRun: "music-acceptance-2",
+    subject: { refs: ["98e0844c-5908-4ac7-af6b-c63005269b9b"], name: "Other Run Club", category: "VENUE", siteIdentityStatus: "VERIFIED", promotionEligible: true },
+    source: { url: "https://other-run-club.example/", identity: "other-run-club.example", type: "VENUE_WEBSITE", objective: "VENUE_PROGRAMME" },
+  })));
+  assert.equal(otherRunAccepted.status, 202);
+
+  // Give all unrelated items higher priority than our acceptance run so any unscoped claim would grab them first.
+  await db.exec("update aire_pipeline_work_item set priority = 100");
+
+  // Submit the target acceptance run job.
+  const targetAccepted = await call(signed(job()));
+  assert.equal(targetAccepted.status, 202);
+
+  const runTarget = (batchSize = 5) => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize }));
+
+  // Concurrently enqueue brand-new high-priority unrelated work right as RUN executes batch 1 (seed).
+  const [first, concurrentIntake] = await Promise.all([
+    runTarget(5),
+    intakeObservation({
+      idempotencyKey: "obs-aire-concurrent-1", originatingProduct: "ai_revenue_engine", observationKind: "SOURCE_URL",
+      subjectEntityType: "VENUE", subjectLabel: "Concurrent Hall", sourceUrl: "https://concurrent-hall.example/",
+      sourceClass: "OPERATOR_SUPPLIED", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"],
+    }, store),
+  ]);
+  assert.equal(concurrentIntake.work?.state, "QUEUED");
+  assert.equal(first.status, 200);
+  assert.equal(first.body.claimed, 1, "only music-acceptance-1 seed claimed");
+
+  // Concurrently enqueue another high-priority unrelated job as RUN executes batch 2 (depth-1 follow-up).
+  const [second, concurrentIntake2] = await Promise.all([
+    runTarget(5),
+    intakeObservation({
+      idempotencyKey: "obs-aire-concurrent-2", originatingProduct: "ai_revenue_engine", observationKind: "SOURCE_URL",
+      subjectEntityType: "VENUE", subjectLabel: "Concurrent Hall 2", sourceUrl: "https://concurrent-hall-2.example/",
+      sourceClass: "OPERATOR_SUPPLIED", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"],
+    }, store),
+  ]);
+  assert.equal(concurrentIntake2.work?.state, "QUEUED");
+  assert.equal(second.status, 200);
+  assert.equal(second.body.claimed, 1, "only music-acceptance-1 follow-up claimed");
+
+  // A third RUN claims nothing even though 6 unrelated items sit QUEUED.
+  const third = await runTarget(5);
+  assert.equal(third.body.claimed, 0);
+  assert.deepEqual(executed, ["https://harbour-rooms.example/", "https://cairnecho.example/"]);
+
+  // Verify every unrelated item remained QUEUED with 0 attempts and was never leased.
+  const unrelatedStates = await rows(db, `
+    select originating_product, payload->>'acceptanceRun' as run, state, attempt_count
+      from aire_pipeline_work_item
+     where coalesce(payload->>'acceptanceRun', '') <> 'music-acceptance-1'
+     order by created_at
+  `);
+  assert.equal(unrelatedStates.length, 6, JSON.stringify(unrelatedStates));
+  for (const row of unrelatedStates) {
+    assert.equal(row.state, "QUEUED", JSON.stringify(row));
+    assert.equal(row.attempt_count, 0, JSON.stringify(row));
+  }
+
+  // Existing unscoped 3-arg callers (p_acceptance_run omitted/null) still claim queued work normally.
+  const unscoped = await store.claim("default-worker-1", 5, 120);
+  assert.equal(unscoped.length, 5);
 });
 
 test("result mapping: relationships become discovered references without identity; restricted and failed visits classified", () => {
