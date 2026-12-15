@@ -61,6 +61,8 @@ export type EventEvidence = {
   sourceEventUrl: string;
   sourcePageUrl: string;
   venueText: string | null;
+  venueLocality?: string | null;
+  venueCountryCode?: string | null;
   startAt: string;
   endAt: string | null;
   timezone: string | null;
@@ -90,6 +92,30 @@ export type EventEvidence = {
 
 type NormalizedEvent = { event: EventEvidence; identity: string };
 
+const COUNTRY_NAME_TO_ISO: Record<string, string> = {
+  "united kingdom": "GB", uk: "GB", gb: "GB", "great britain": "GB", england: "GB", scotland: "GB", wales: "GB", "northern ireland": "GB",
+  ireland: "IE", "united states": "US", usa: "US", us: "US", canada: "CA", australia: "AU", "new zealand": "NZ",
+  france: "FR", germany: "DE", netherlands: "NL", belgium: "BE", spain: "ES", italy: "IT", switzerland: "CH",
+  austria: "AT", sweden: "SE", norway: "NO", denmark: "DK", poland: "PL", japan: "JP", "south africa": "ZA",
+  mexico: "MX", brazil: "BR", argentina: "AR", chile: "CL", portugal: "PT", "czech republic": "CZ", czechia: "CZ",
+};
+
+function normaliseCountryCode(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase() === "UK" ? "GB" : trimmed.toUpperCase();
+  return COUNTRY_NAME_TO_ISO[trimmed.toLowerCase()] ?? null;
+}
+
+function cleanLocality(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 120) return null;
+  // Never treat a country name or 2-letter country code as a city/locality.
+  if (COUNTRY_NAME_TO_ISO[trimmed.toLowerCase()]) return null;
+  return trimmed;
+}
+
 function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument): NormalizedEvent | null {
   const title = text(node.name);
   const startAt = text(node.startDate);
@@ -97,6 +123,12 @@ function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument
   const rawEndAt = text(node.endDate);
   const endAt = validInstant(rawEndAt) ? rawEndAt : null;
   const location = record(node.location);
+  const address = typeof location.address === "string" ? null : record(location.address);
+  const venueLocality = cleanLocality(text(address?.addressLocality));
+  const rawCountry = address
+    ? (typeof address.addressCountry === "string" ? text(address.addressCountry) : text(record(address.addressCountry).name))
+    : null;
+  const venueCountryCode = normaliseCountryCode(rawCountry);
   const offers = Array.isArray(node.offers) ? record(node.offers[0]) : record(node.offers);
   const explicitEventUrl = jsonUrl(node.url ?? node["@id"], document.url);
   const sourceEventUrl = explicitEventUrl ?? document.url;
@@ -117,6 +149,8 @@ function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument
     sourceEventUrl,
     sourcePageUrl: document.url,
     venueText: stable.venueText,
+    ...(venueLocality ? { venueLocality } : {}),
+    ...(venueCountryCode ? { venueCountryCode } : {}),
     startAt,
     endAt: stable.endAt,
     timezone: text(node.timezone),
