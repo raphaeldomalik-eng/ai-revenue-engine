@@ -166,6 +166,27 @@ export function headingNamesVenue(value: string, venueName: string, pageHeadings
 }
 
 const FULL_UK_POSTCODE = /\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b/gi;
+// A chain name plus a town is not sufficient. Require the same page to
+// publish the held street, town and full postcode, on a property path
+// below the named brand. A region, neighbourhood or marketing suffix fails.
+function localityQualifiedName(page: PageFacts, name: string, held: string | null, addresses: string[]) {
+  const [street, town] = (held ?? "").split(",").map(normalise);
+  const codes = fullPostcodes(held ?? "");
+  if (!street || street.length < 4 || !town || town.length < 3 || codes.length !== 1 ||
+      normalise(name).split(" ").includes(town)) return false;
+  const segments = new URL(page.url).pathname.split("/").filter(Boolean);
+  const brand = venueNamedSegmentIndex(segments, name);
+  const city = segments.findIndex((part,i) => i > brand && fold(part) === fold(town));
+  if (brand < 0 || city < 0 || city >= segments.length-1) return false;
+  const expected = normalise(name) + " " + town;
+  if (!page.titles.some(t => normalise(t) === expected)) return false;
+  return addresses.some(address => {
+    const parts = address.split(",").map(normalise);
+    return parts[0] === street && parts[1] === town && fullPostcodes(address).some(code =>
+      code.outward === codes[0]!.outward && code.inward === codes[0]!.inward);
+  });
+}
+
 function fullPostcodes(text: string) {
   return [...text.matchAll(FULL_UK_POSTCODE)].map((m) => ({ outward: m[1]!.toUpperCase(), inward: m[2]!.toUpperCase() }));
 }
@@ -221,10 +242,18 @@ export function assessGroupPropertyPage(input: { venueName: string; country: "GB
   if (!scopeUrl || input.country !== "GB") return { applicable: false };
   const page = pageFacts(input.pageUrl, input.documents, input.identityFacts);
   if (!page) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NOT_FETCHED", scopeUrl };
-  if (!page.titles.some((value) => headingNamesVenue(value, input.venueName, page.titles))) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING", scopeUrl };
+  const directName = page.titles.some(value => headingNamesVenue(value, input.venueName, page.titles));
+  const addresses = input.identityFacts.filter(f => f.fieldName === "address" && f.sourceUrl &&
+    sameDocument(f.sourceUrl, page.url) && typeof f.value === "string").map(f => f.value as string);
+  const localName = !directName && localityQualifiedName(page, input.venueName, input.heldAddress, addresses);
+  if (!directName && !localName) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_NAME_NOT_IN_TITLE_OR_HEADING", scopeUrl };
   const held = heldPostcodes(input.heldAddress ?? "");
   if (!held.length) return { applicable: true, verified: false, reason: "HELD_POSTCODE_UNAVAILABLE", scopeUrl };
   const onPage = fullPostcodes(page.text);
+  const published = addresses.flatMap(fullPostcodes);
+  if ((published.length && !published.some(p => held.some(h => explains(p,h)))) ||
+      (localName && [...onPage,...published].some(p => !held.some(h => explains(p,h)))))
+    return { applicable: true, verified: false, reason: "PROPERTY_PAGE_ADDRESS_CONFLICT", scopeUrl };
   const matched = held.filter((h) => onPage.some((p) => explains(p, h)));
   if (!matched.length) return { applicable: true, verified: false, reason: "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED", scopeUrl };
   // A record joining two addresses (premises plus a registered office) where the page shows only one of them and
@@ -238,6 +267,7 @@ export function assessGroupPropertyPage(input: { venueName: string; country: "GB
     signals: [
       "group operator property page",
       "venue named in property page title or heading",
+      ...(localName ? ["locality suffix independently matched to property path, street and postcode"] : []),
       exact ? "held postcode published on property page" : "truncated held postcode completed on property page",
       "venue-named property path",
       `${PATH_PREFIX_SCOPE_SIGNAL} ${scopeUrl}`.slice(0, 256),

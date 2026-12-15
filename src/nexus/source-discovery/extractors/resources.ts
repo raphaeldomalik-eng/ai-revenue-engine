@@ -178,19 +178,24 @@ function jsonLdRoots(doc: FetchedDocument): unknown[] {
   }
   return roots;
 }
-function structuredNodes(doc: FetchedDocument): { nodes: Record<string, unknown>[]; contained: Set<Record<string, unknown>> } {
+function structuredNodes(doc: FetchedDocument) {
   const nodes: Record<string, unknown>[] = [];
   const contained = new Set<Record<string, unknown>>();
-  const visit = (value: unknown, depth: number, key: string) => {
+  const related = new Set<Record<string, unknown>>();
+  const visit = (value: unknown, depth: number, key: string, ancillary = false) => {
     if (depth > 8 || nodes.length >= 200) return;
-    if (Array.isArray(value)) { value.forEach((item) => visit(item, depth + 1, key)); return; }
+    if (Array.isArray(value)) { value.forEach((item) => visit(item, depth + 1, key, ancillary)); return; }
     if (!value || typeof value !== "object") return;
     const node = value as Record<string, unknown>;
+    // Facilities and parent operators retain their own evidence, but their
+    // types cannot classify the subject (e.g. a lobby bar inside a hotel).
+    ancillary ||= key === "containsPlace" || key === "parentOrganization";
+    if (ancillary) related.add(node);
     if (node["@type"]) { nodes.push(node); if (key === "containsPlace") contained.add(node); }
-    for (const [childKey, item] of Object.entries(node)) if (childKey !== "@context" && item && typeof item === "object") visit(item, depth + 1, childKey);
+    for (const [childKey, item] of Object.entries(node)) if (childKey !== "@context" && item && typeof item === "object") visit(item, depth + 1, childKey, ancillary);
   };
   for (const root of jsonLdRoots(doc)) visit(root, 0, "");
-  return { nodes, contained };
+  return { nodes, contained, related };
 }
 function structuredAddress(value: unknown): string | null {
   if (typeof value === "string") return explicitPublishedAddress(value);
@@ -239,7 +244,24 @@ const validCount = (value: unknown) => {
   return /^\d{1,6}$/.test(text) && Number(text) >= 1 && Number(text) <= 100000 ? Number(text) : null;
 };
 const thirdPartyVenueListing = (url: string) => /^\/venues\/venue-[^/]+-\d+\/?$/i.test(new URL(url).pathname);
-function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: SourceExtractor[], venueName = "") {
+// Short visible postal blocks only. Do not take a map query, a council
+// footer, or neighbouring cards as the street address of a property.
+function visiblePostalBlock(root: DomElement): string | null {
+  const addresses = new Set<string>();
+  for (const el of elements(root, e => e.tag === "p" || e.tag === "address" ||
+    (e.attrs.class ?? "").split(/\s+/).includes("address"))) {
+    if (closestAncestor(el, a => ["nav","aside","footer","form","template"].includes(a.tag))) continue;
+    const spans = (el.attrs.class ?? "").split(/\s+/).includes("address")
+      ? byTag(el, "span").map(s => clean(textContent(s))).filter(Boolean) : [];
+    const text = clean(spans.length >= 3 ? spans.join(", ") : textContent(el));
+    if (!text || text.length > 150 || /\b(?:registered office|copyright|directions|visit|email|tel|parking)\b/i.test(text)) continue;
+    if (/^[\p{L}\d][\p{L}\d'’&., -]{3,110},\s*[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}(?:,?\s+(?:United Kingdom|UK|England|Scotland|Wales|Northern Ireland))?$/iu.test(text)
+      && text.split(",")[0]!.trim().split(/\s+/).length <= 7) addresses.add(text);
+  }
+  return addresses.size === 1 ? [...addresses][0]! : null;
+}
+
+function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: SourceExtractor[], root: DomElement | null, venueName = "") {
   const { nodes, contained } = structuredNodes(doc);
   const listingPage = thirdPartyVenueListing(doc.url);
   const normalizedName = (value: unknown) => clean(value)?.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() ?? "";
@@ -273,7 +295,16 @@ function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: S
       continue;
     }
     const organisation = ["Organization", "LocalBusiness"].some((name) => typed(node, name));
-    const place = ["Place", "EventVenue", "CivicStructure", "PerformingArtsTheater", "MusicVenue"].some((name) => typed(node, name));
+    // Hotel schemas can include other hotels in recommendations. A lodging
+    // node must describe this exact document and its own primary heading.
+    const lodging = ["Hotel","LodgingBusiness","Resort","Motel","BedAndBreakfast","Hostel"].some(t => typed(node,t));
+    if (lodging) {
+      const url = clean(node.url);
+      const heading = normalizedName(visibleText(tags(doc.body,"h1")[0]?.inner ?? ""));
+      if (!heading || heading !== normalizedName(node.name) || contained.has(node) ||
+          !url || sameOrigin(url,doc.url) !== doc.url) continue;
+    }
+    const place = lodging || ["Place", "EventVenue", "CivicStructure", "PerformingArtsTheater", "MusicVenue"].some((name) => typed(node, name));
     const business = organisation || place;
     if (!business || (clean(node.url) && !sameOrigin(clean(node.url)!, doc.url))) continue;
     if (contained.has(node)) {
@@ -287,6 +318,10 @@ function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: S
       continue;
     }
     if (business && extractors.includes("IDENTITY")) {
+      if (lodging) {
+        const country = object(node.address).addressCountry;
+        addIdentity(out, doc, "addressCountry", clean(country) ?? clean(object(country).name));
+      }
       if(organisation){addIdentity(out,doc,"legalName",clean(node.legalName));for(const name of list(node.alternateName))addIdentity(out,doc,"tradingName",clean(name));}
       addIdentity(out, doc, typed(node, "Organization") && !typed(node, "LocalBusiness") && hasLocalBusiness ? "operatorName" : organisation ? "siteName" : "placeName", clean(node.name));
       const fullAddress=structuredAddress(node.address);addIdentity(out, doc, "address",fullAddress);
@@ -297,6 +332,20 @@ function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: S
       const website = clean(node.url); if (website) addIdentity(out, doc, "website", sameOrigin(website, doc.url));
       for (const link of list(node.sameAs)) if (clean(link)) addIdentity(out, doc, "sameAs", clean(link));
     }
+    if (lodging && root && extractors.includes("VENUE_FACTS")) {
+      const town = normalizedName(object(node.address).addressLocality);
+      // A property-specific introduction may be headed by the town instead of
+      // the brand. Preserve only explicit first-person meeting-room offers.
+      for (const p of byTag(root, "p")) {
+        const text = clean(textContent(p));
+        if (!text || text.length > 600 || !/\bour \d+ (?:flexible )?(?:meeting|function|conference) rooms? (?:cater|accommodate|offer)\b/i.test(text) ||
+            /\b(?:not|other|sister|nearby|unavailable|closed|except)\b/i.test(text) ||
+            closestAncestor(p, a => ["nav","aside","footer","form","template"].includes(a.tag))) continue;
+        const section = precedingHeading(root,p);
+        if (town && section && (" "+normalizedName(textContent(section))+" ").includes(" "+town+" ") &&
+            (" "+normalizedName(node.name)+" ").includes(" "+town+" ")) addFact(out,doc,"hireSuitability",text);
+      }
+    }
     if (business && extractors.includes("VENUE_FACTS")) {
       const geo = object(node.geo); const latitude = Number(geo.latitude); const longitude = Number(geo.longitude);
       if (geo.latitude != null && geo.longitude != null && Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) addFact(out, doc, "geo", { latitude, longitude }, 0.9);
@@ -306,7 +355,9 @@ function structured(doc: FetchedDocument, out: ResourceExtraction, extractors: S
         addFact(out, doc, "capacity", { space: null, layout: "unspecified", count, statement: `maximumAttendeeCapacity ${count}` }, 0.9);
       }
     }
-    if (extractors.includes("PUBLIC_CONTACT")) {
+    // Newly supported lodging nodes cannot promote a review-only mailbox.
+    // Keep the existing visible contact and relationship checks.
+    if (!lodging && extractors.includes("PUBLIC_CONTACT")) {
       addContact(out, doc, "PHONE", clean(node.telephone), 0.9); addContact(out, doc, "EMAIL", clean(node.email), 0.9);
       for (const point of list(node.contactPoint)) {
         const contact = object(point);
@@ -949,8 +1000,8 @@ function images(doc: FetchedDocument, out: ResourceExtraction, root: DomElement 
   }
 }
 function classificationEvidence(doc: FetchedDocument, out: ResourceExtraction) {
-  const { nodes } = structuredNodes(doc);
-  const types = [...new Set(nodes.flatMap((node) => list(node["@type"]).map((type) => (String(type).split(/[\/#]/).pop() ?? "").trim())).filter(Boolean))].slice(0, 24);
+  const { nodes, related } = structuredNodes(doc);
+  const types = [...new Set(nodes.filter(node => !related.has(node)).flatMap((node) => list(node["@type"]).map((type) => (String(type).split(/[\/#]/).pop() ?? "").trim())).filter(Boolean))].slice(0, 24);
   if (types.length) addIdentity(out, doc, "schemaOrgTypes", types);
   const title = clean(visibleText(tags(doc.body, "title")[0]?.inner ?? "")) ?? firstMeta(doc.body, "og:title");
   const description = firstMeta(doc.body, "description") ?? firstMeta(doc.body, "og:description");
@@ -1023,7 +1074,7 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
   }
   const doc = source.derivedMarkup ? { ...source, body: `${source.body}\n${source.derivedMarkup}` } : source;
   const root = extractors.some(e=>["IDENTITY","VENUE_FACTS","IMAGE_CANDIDATES"].includes(e)) ? parseHtml(doc.body) : null;
-  structured(doc, out, extractors, venueName);
+  structured(doc, out, extractors, root, venueName);
   if (extractors.includes("IDENTITY")) {
     const parsedDocUrl = new URL(doc.url);
     const isWixSiteRoot = parsedDocUrl.hostname.toLowerCase().endsWith(".wixsite.com") && /^\/[^/]+\/?$/i.test(parsedDocUrl.pathname);
@@ -1032,7 +1083,8 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const heading = clean(visibleText(tags(doc.body, "h1")[0]?.inner ?? ""));
     const footerText=visibleText(tags(doc.body, "footer").map((tag) => tag.inner).join(" "));
     const pageText = visibleText(doc.body);
-    const address = explicitPublishedAddress(visibleText(tags(doc.body, "address")[0]?.inner ?? ""))
+    const address = (root && visiblePostalBlock(root))
+      ?? explicitPublishedAddress(visibleText(tags(doc.body, "address")[0]?.inner ?? ""))
       ?? explicitPublishedAddress([...doc.body.matchAll(/<(?:div|p|span)[^>]*class=["'][^"']*\baddress\b[^"']*["'][^>]*>([\s\S]{0,800}?)<\/(?:div|p|span)>/gi)].map((m) => visibleText(m[1]!)).join(" "))
       ?? explicitPublishedAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|$)/i)?.[1] ?? "")
       ?? completePublishedUkAddress(pageText)
@@ -1043,7 +1095,8 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
       if (title && !/^(?:home|homepage)$/i.test(title)) addIdentity(out, doc, "siteName", title);
     }
     // Keep the heading even when structured data already supplied the same site name.
-    if (landingPage && heading && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", heading);
+    const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
+    if ((landingPage || exactSubject) && heading && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", heading);
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash
@@ -1060,6 +1113,12 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
       for(const text of [...new Set(descriptions)].slice(0,20)){
         if(text.length>10000){out.warnings.push('Source description paragraph exceeded the bounded text payload; retained page evidence requires review.');continue;}
         addIdentity(out,doc,'siteDescription',text);
+        // Keep the site's own availability statement with its page and evidence
+        // locator. Room counts are never people capacities or booking approval.
+        if (extractors.includes("VENUE_FACTS") && text.length <= 600 &&
+            !/\b(?:not|no longer|unavailable|closed|cannot|members only|except)\b/i.test(text) &&
+            /\b(?:our (?:meeting |function |conference )?rooms?(?: at [^.!?]{2,80})? (?:are|is) available for (?:public use|(?:private )?hire)|our \d+ (?:flexible )?(?:meeting|function|conference) rooms? (?:cater|accommodate|offer))\b/i.test(text))
+          addFact(out, doc, "hireSuitability", text);
       }
     }
     addIdentity(out, doc, "siteDescription", firstMeta(doc.body, "description") ?? firstMeta(doc.body, "og:description"));
