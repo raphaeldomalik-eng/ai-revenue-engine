@@ -17,7 +17,7 @@ type ReadQuery = Result<any[]> & {
   lte(column: string, value: unknown): ReadQuery;
 };
 
-const WORK_COLUMNS = "id, idempotency_key, depth, parent_work_id, state, subject_label, subject_entity_type, payload, result_ref, result_summary, usage, last_error_code, completed_at, updated_at, expansion_budget_id";
+const WORK_COLUMNS = "id, idempotency_key, depth, parent_work_id, state, subject_label, subject_entity_type, payload, result_ref, result_summary, usage, last_error_code, completed_at, updated_at, expansion_budget_id, stop_reason, hold_reason";
 
 async function rows<T>(query: Result<T[]>): Promise<T[]> {
   const { data, error } = await query;

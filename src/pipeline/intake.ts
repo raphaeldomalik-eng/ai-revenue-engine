@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { validateObservation, type ExpansionPolicy, type ObservationInput, type WorkSubmission } from "./contracts.ts";
 import { candidateSubjectKeys, resolveIdentity } from "./identity.ts";
-import { routeObservation, type RouteDecision } from "./routing.ts";
+import { routeObservation, type RevisitIntent, type RouteDecision } from "./routing.ts";
 import type { PipelineStore, RecordResult, SubmitResult } from "./store.ts";
 
 export type ExpansionContext = {
@@ -57,11 +57,12 @@ export async function intakeObservation(
   rootPolicy?: ExpansionPolicy,
   acceptanceRun?: string | null,
   narrowedExtractors?: readonly string[] | null,
+  revisit?: RevisitIntent | null,
 ): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
   const identity = resolveIdentity(observation, lookup);
-  const decision = routeObservation(observation, identity);
+  const decision = routeObservation(observation, identity, { revisit: revisit ?? null });
 
   const recorded = await store.recordObservation({
     idempotencyKey: observation.idempotencyKey,
@@ -90,7 +91,11 @@ export async function intakeObservation(
   const effectiveAction = recorded.nextAction;
   let work: SubmitResult | null = null;
   if (recorded.outcome === "CREATED" && effectiveAction === decision.nextAction && decision.work) {
-    const root = !expansion && rootPolicy && decision.work.expansion ? { ...decision.work, expansion: { ...rootPolicy } } : decision.work;
+    // A narrowed root reserves no more than its own budget: the claim stops an item whose reservation exceeds the
+    // budget's max_requests (EXPANSION_REQUEST_BUDGET_EXHAUSTED) before it fetches anything.
+    const root = !expansion && rootPolicy && decision.work.expansion
+      ? { ...decision.work, expansion: { ...rootPolicy }, requestBudget: Math.max(1, Math.min(decision.work.requestBudget, rootPolicy.maxRequests)) }
+      : decision.work;
     const effectiveRun = expansion?.acceptanceRun ?? acceptanceRun ?? null;
     const baseExtractors = Array.isArray(root.payload.requestedExtractors) ? (root.payload.requestedExtractors as string[]) : null;
     const effectiveExtractors = baseExtractors && narrowedExtractors?.length

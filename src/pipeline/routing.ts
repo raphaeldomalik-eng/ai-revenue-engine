@@ -24,6 +24,18 @@ const COMMERCIAL_ORGANISER_ROLES = new Set(["EVENT_AGENCY", "EVENT_ORGANISER", "
 const MUSIC_SIGNALS = new Set(["MUSIC_VENUE", "LIVE_MUSIC", "PROMOTER", "ARTIST", "FESTIVAL_ORGANISER", "CONCERT_HALL"]);
 const VERIFIED_SOURCE_CLASSES = new Set(["OFFICIAL_FIRST_PARTY_PAGE", "OFFICIAL_FEED", "OPERATOR_SUPPLIED"]);
 
+// A governed revisit lets a signed Prestige Nexus research job re-crawl a subject AIRE has already observed
+// (Prestige-Nexus#137). Identity, duplicate linkage and evidence history are kept: the work reuses the matched
+// subject key and the observation still records DUPLICATE_OBSERVATION with duplicateOf. The minimum interval is
+// AIRE's, not the caller's, and the database enforces it again at submit (FRESH_RESULT_EXISTS within
+// least(freshness_hours, REVISIT_MIN_INTERVAL_HOURS)).
+export const REVISIT_REASONS = ["DUE_FOR_REVISIT", "EXTRACTION_REVISION", "PREVIOUS_ATTEMPT_NOT_EXECUTED"] as const;
+export type RevisitReason = (typeof REVISIT_REASONS)[number];
+export type RevisitIntent = { reason: RevisitReason; ref: string; attempt: number };
+export const REVISIT_MIN_INTERVAL_HOURS = 12;
+
+export type RouteOptions = { revisit?: RevisitIntent | null; now?: number };
+
 export type RouteDecision = {
   routeVersion: string;
   entityDisposition: EntityDisposition;
@@ -146,8 +158,9 @@ function workFor(
   };
 }
 
-export function routeObservation(observation: ObservationInput, identity: IdentityResolution): RouteDecision {
+export function routeObservation(observation: ObservationInput, identity: IdentityResolution, options: RouteOptions = {}): RouteDecision {
   const s = signals(observation);
+  const revisit = options.revisit && observation.originatingProduct === "prestige_nexus" && options.revisit.attempt > 1 ? options.revisit : null;
   const decision = {
     routeVersion: PIPELINE_ROUTE_VERSION,
     entityDisposition: entityDisposition(observation, identity, s),
@@ -162,14 +175,19 @@ export function routeObservation(observation: ObservationInput, identity: Identi
     return done("IDENTITY_REVIEW", `Conflicting Nexus identities (${identity.conflictingCanonicalIds.join(", ")}) claim this subject; Nexus must resolve it.`,
       workFor(observation, identity, "IDENTITY_REVIEW", [], ["IDENTITY_RESOLUTION"], priority, { conflictingCanonicalIds: identity.conflictingCanonicalIds }));
   }
-  if (identity.identityState === "DUPLICATE_OBSERVATION") {
+  const verifiedSource = observation.sourceUrl && VERIFIED_SOURCE_CLASSES.has(observation.sourceClass) ? observation.sourceUrl : null;
+  if (identity.identityState === "DUPLICATE_OBSERVATION" && !(revisit && verifiedSource && s.classified)) {
     return done("NO_ACTION", `Already observed as ${identity.subjectKey} (matched by ${identity.matchedBy ?? "subject key"}); the earlier observation carries the work.`);
   }
   if (identity.freshResult) {
-    return done("NO_ACTION", `Fresh evidence exists until ${identity.freshResult.freshUntil}; reused instead of re-crawling.`);
+    const completedAt = identity.freshResult.completedAt ? Date.parse(identity.freshResult.completedAt) : Number.NaN;
+    const sinceHours = Number.isFinite(completedAt) ? ((options.now ?? Date.now()) - completedAt) / 3_600_000 : 0;
+    if (!revisit) return done("NO_ACTION", `Fresh evidence exists until ${identity.freshResult.freshUntil}; reused instead of re-crawling.`);
+    if (sinceHours < REVISIT_MIN_INTERVAL_HOURS) {
+      return done("NO_ACTION", `Revisit refused: last research of ${identity.subjectKey} completed ${identity.freshResult.completedAt}, inside the ${REVISIT_MIN_INTERVAL_HOURS}h minimum revisit interval.`);
+    }
   }
 
-  const verifiedSource = observation.sourceUrl && VERIFIED_SOURCE_CLASSES.has(observation.sourceClass) ? observation.sourceUrl : null;
   if (verifiedSource) {
     const extractors = extractorsFor(observation, s);
     const nextAction: NextAction = !s.classified ? "ENTITY_CLASSIFICATION" : extractors.includes("EVENTS") ? "EVENT_DISCOVERY" : "SOURCE_DISCOVERY";
@@ -178,14 +196,20 @@ export function routeObservation(observation: ObservationInput, identity: Identi
       : nextAction === "EVENT_DISCOVERY"
         ? "Verified first-party source for a venue, organiser or performer; crawl for events, facts and public contact routes."
         : "Verified first-party source; crawl for identity and public contact evidence.";
-    return done(nextAction, reason, workFor(observation, identity, "SOURCE_DISCOVERY", ["PUBLIC_WEB"], extractors, priority, {
+    const work = workFor(observation, identity, "SOURCE_DISCOVERY", ["PUBLIC_WEB"], extractors, priority, {
       verifiedSourceUrl: verifiedSource,
       requestedExtractors: extractors,
       venueName: s.venue ? observation.subjectLabel : null,
       subjectLabel: observation.subjectLabel,
       locality: observation.locality,
       marketScope: observation.marketScope,
-    }));
+      ...(revisit ? { revisit: { reason: revisit.reason, ref: revisit.ref, attempt: revisit.attempt, duplicateOf: identity.duplicateOf } } : {}),
+    });
+    if (!revisit || (identity.identityState !== "DUPLICATE_OBSERVATION" && !identity.freshResult)) return done(nextAction, reason, work);
+    // The shorter freshness window makes the database's FRESH_RESULT_EXISTS check enforce the revisit interval and
+    // gives the worker a new request key, so the revisit crawls instead of replaying the stored result.
+    return done(nextAction, `Governed Nexus revisit (${revisit.reason}, attempt ${revisit.attempt}) of ${identity.subjectKey}${identity.duplicateOf ? `; duplicate of observation ${identity.duplicateOf} kept` : ""}. ${reason}`,
+      { ...work, freshnessHours: REVISIT_MIN_INTERVAL_HOURS });
   }
   if (!s.classified) {
     return done("ENTITY_CLASSIFICATION", "Unclassified subject without a verified source; classification needs evidence that is not yet available.",
