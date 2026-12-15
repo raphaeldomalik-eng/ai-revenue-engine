@@ -26,7 +26,7 @@ try {
     await page.route("**/*",route=>{
       const u=new URL(route.request().url());
       if(u.origin!==base||route.request().method()!=="GET")return route.abort();
-      if(u.pathname==="/api/operator")return route.fulfill({json:{access:"VIEWER",runs:[run],selectedRun:run,candidates:[],latestRunId:id}});
+      if(u.pathname==="/api/operator")return route.fulfill({json:{access:"VIEWER",runHistory:{pageCount:1,summary:{totalRuns:1,completedRuns:1,appearances:4,introductions:2},runs:[{...run,createdAt:run.created_at,territoryCode:"GB",appearances:4,introductions:2,currentDispositions:{qualified:1,review:1,rejected:2}}]},runs:[run],selectedRun:run,candidates:[],latestRunId:id}});
       if(u.pathname==="/api/incoming-leads")return route.fulfill({json:u.searchParams.get("view")==="workforce"
         ?{...data,members:[],userId:"viewer"}:{access:"VIEWER",userId:"viewer",board:buildAttentionBoard([]),truncated:false,metrics:{},members:[],leads:[],totalCount:0}});
       return u.pathname.startsWith("/api/")?route.abort():route.continue();
@@ -45,6 +45,20 @@ try {
     await expect(queue).toContainText("net revenue unavailable");
     await queue.getByLabel("My work").check();
     await expect(queue).toContainText("0 matching cases");
+    await page.goto(base+"/operator/runs");
+    const inspect=page.getByRole("link",{name:/Inspect/});
+    for(const [width,height] of [[1366,768],[1440,900],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      await inspect.press("Enter",{timeout:8000});
+      const dialog=page.getByRole("dialog",{name:"Run inspection"});
+      await expect(dialog.getByText(/2 new · 4 appearances/)).toBeVisible();
+      await expect(dialog.getByRole("region",{name:"Research yield"})).toContainText("1 of 4");
+      await expect(dialog.getByRole("button",{name:"Close inspection"})).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(inspect).toBeFocused();
+    }
+    console.log("INSPECTION_PASS keyboard, history, focus return at three widths");
     await page.goto(base+"/operator/runs/"+id);
     const yieldPanel=page.getByRole("region",{name:"Research yield"});
     await expect(yieldPanel).toContainText("1 of 4 (25.0%)");
