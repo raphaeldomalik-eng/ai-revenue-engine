@@ -75,6 +75,8 @@ export async function expandFromDiscoveryResult(params: {
     .sort((a, b) => a.candidateUrl.localeCompare(b.candidateUrl));
   summary.truncated = Math.max(0, eligible.length - MAX_EDGES_PER_RESULT);
 
+  const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
+
   for (const candidate of eligible.slice(0, MAX_EDGES_PER_RESULT)) {
     const label = candidate.relatedPerformers.length === 1 ? candidate.relatedPerformers[0]! : null;
     const result = await intakeObservation({
@@ -88,7 +90,7 @@ export async function expandFromDiscoveryResult(params: {
       evidenceRefs: [`${params.resultRef}#event:${hash(candidate.discoveredFromEventUrl)}`],
       roles: candidate.inferredRole === "ARTIST_CONTROLLED_WEBSITE" ? ["ARTIST"] : candidate.inferredRole === "PROMOTER_OR_SHOWCASE_WEBSITE" ? ["PROMOTER"] : [],
       marketScope: typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB",
-    }, store, { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: candidate.hopDepth, expansionMaxDepth: maxDepth });
+    }, store, { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: candidate.hopDepth, expansionMaxDepth: maxDepth, acceptanceRun });
     summary.routed += 1;
     if (label) (summary.performerSubjects ??= []).push({ performer: label, subjectKey: result.subjectKey, url: candidate.candidateUrl });
     if (result.work?.outcome === "STOPPED") {
