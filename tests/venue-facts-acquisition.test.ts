@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CONTRACTS } from "../src/nexus/contracts.ts";
+import { CONTRACTS, validateSourceDiscoveryResult } from "../src/nexus/contracts.ts";
 import { executeSourceDiscoveryRequest, InMemoryNexusResultStore, sourceDiscoveryExecutionKey, SOURCE_DISCOVERY_EXECUTION_VERSION, venueEmailAcquisitionRequested } from "../src/nexus/executor.ts";
 
 const publicResolver = async () => [{ address: "93.184.216.34", family: 4 }];
@@ -184,3 +184,18 @@ test("executeSourceDiscoveryRequest forwards renderAdapter and excludes generic 
   assert.equal(notesEmail.reviewRequired, false);
 });
 
+
+test("Resources carry page attribution and the title through validated v2 storage and reuse", async () => {
+  const {fetchImpl,requested}=venueSite();
+  const store=new InMemoryNexusResultStore();
+  for(let attempt=0;attempt<2;attempt++){
+    const before=requested.length;
+    const result=validateSourceDiscoveryResult(await executeSourceDiscoveryRequest(request(),{fetchImpl,resolveHost:publicResolver},store));
+    const title=result.identityFacts.find(f=>f.fieldName==="pageTitle");
+    assert.equal(title?.value,"Example Venue");
+    assert.equal(title && "sourceUrl" in title && title.sourceUrl,"https://venue.org/");
+    const pages = result.crawl.evidenceManifest?.pages;
+    assert.ok(Array.isArray(pages) && pages.some(p=>p.url==="https://venue.org/" && p.evidenceRefs.includes(title!.evidenceRef!)));
+    if(attempt)assert.equal(requested.length,before);
+  }
+});
