@@ -1,3 +1,4 @@
+import {workforce,guidance,roleNames,splitAction} from "../src/incoming-leads/workforce.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reviewedReferrals, routeWork, directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
@@ -99,4 +100,29 @@ test("handoff links a completed plan to a fresh responsibility without inheritin
   const received={...accept,actor_id:"second",created_at:"2026-01-05",previous_values:next,
     new_values:{id:lead.id,note:reviewNote("next","Accepted","Follow-up reviewed")}};
   assert.equal(commercialReview(next,[...log,received]).status,"Accepted");
+});
+
+test("V3 work queues preserve accepted ownership and completed history without inventing decisions",()=>{
+  assert.equal(roleNames.length,10);
+  for(const role of roleNames)assert.deepEqual(splitAction(role+" — Check fit"),{role,action:"Check fit"});
+  const rows=[lead,{...lead,id:"held",hold_reason:"Await proof"},{...lead,id:"trial",stage:"TRIAL_ACTIVE"},
+    {...lead,id:"test",is_test:true},{...lead,id:"closed",stage:"LOST"}];
+  const history=[plan,accept].map(c=>({...c,incoming_lead_id:lead.id}));
+  const report=workforce(rows,history,new Date("2031-01-01"));
+  assert.equal(report.cases.length,4);
+  assert.equal(report.cases[0].state,"Overdue");
+  assert.equal(report.cases.find(c=>c.id==="held")?.state,"Blocked");
+  assert.equal(report.cases.find(c=>c.id==="trial")?.role,"Inbound & Response Agent");
+  assert.equal(report.cases.find(c=>c.id==="closed")?.state,"Closed");
+  assert.equal(report.accepted,1);
+  for(const [decision,role] of [["Segment unclear","Market Intelligence"],["Decision needed","Revenue Director"],["Offer review requested","Marketing Planner"],["False positive","RevOps & Learning"]]){
+    const change=note(decision,"2026-01-03");
+    const row=workforce([lead],[...history,{...change,incoming_lead_id:lead.id}]).cases[0];
+    assert.equal(row.role,role);
+    assert.equal(row.state,"Outcome recorded");
+    assert.equal(row.due,null);
+    const advice=guidance(lead,commercialReview(lead,[plan,accept,change]),{});
+    assert.equal(advice.proof,"Source 5");
+    assert.ok(advice.unknowns.length && advice.expected);
+  }
 });

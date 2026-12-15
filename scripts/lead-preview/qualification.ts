@@ -67,13 +67,14 @@ try {
     await page.reload();
     await expect(panel).toContainText("Demo request verified in fixture");
 
-    if(process.env.GITHUB_HEAD_REF==="codex/aire-123-outcome-handoff"){
+    if(["codex/aire-123-outcome-handoff","codex/aire-123-workforce-queue"].includes(process.env.GITHUB_HEAD_REF??"")){
       await panel.getByRole("combobox",{name:"Outcome"}).selectOption("Decision needed");
       await panel.locator("textarea").fill("Buyer requested a decision on demo scope");
       await panel.getByText("Record outcome",{exact:true}).click();
       await panel.getByText("Prepare handoff",{exact:true}).click();
       const form=page.locator(".lead-work-plan");
       const save=form.getByText("Save work plan",{exact:true});
+      await expect(form.getByRole("combobox",{name:"Workforce responsibility"})).toHaveValue("Revenue Director");
       await expect(save).toBeDisabled();
       await expect(form.getByLabel("Recorded next action")).toHaveValue(/Don/);
       await form.getByRole("combobox",{name:"Work owner"}).selectOption(adminId);
@@ -93,6 +94,9 @@ try {
       await expect(panel).toContainText("Scope reviewed by recipient");
       assert.deepEqual((await db.query("select owner_id,last_contacted_at,product_opportunity_id from incoming_leads where id=$1",[id])).rows[0],
         {owner_id:adminId,last_contacted_at:null,product_opportunity_id:null});
+      await expect(panel).toContainText("Expected result");
+      await expect(panel).toContainText("Revenue Director");
+      await expect(panel).toContainText("Unknowns");
       console.log("HANDOFF_PASS source outcome, fresh recipient, dated plan, acceptance after reload, no contact");
     } else {
       const review=page.getByRole("region",{name:"Prospect qualification"});

@@ -21,3 +21,7 @@ if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/a
 if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-s9-review-integrity"){
   execFileSync("pg_virtualenv",[process.execPath,"scripts/lead-preview/workspace-review.ts"],{stdio:"inherit"});
 }
+
+if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-workforce-queue"){
+  await import("./qualification.ts");
+}
