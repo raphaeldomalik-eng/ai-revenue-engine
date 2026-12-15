@@ -13,7 +13,8 @@ import {
   type WEBSITE_STATUSES,
 } from "./contracts.ts";
 import { executeSourceDiscoveryRequest, InMemoryNexusResultStore, type NexusResultStore } from "./executor.ts";
-import { locationCandidateTerms, nameMatches, verifyFirstPartyIdentity, withinAcceptedSite } from "./public-web.ts";
+import { countryConflict } from './venue-geography.ts';
+import { independentLocationTerms, nameMatches, verifyFirstPartyIdentity, withinAcceptedSite } from "./public-web.ts";
 import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import type { ContactPurpose } from "./source-discovery/extractors/resources.ts";
 import { assessGroupPropertyPage, propertyScopeFor, withinPropertyScope } from "./source-discovery/property-scope.ts";
@@ -187,7 +188,7 @@ type IdentityContext = Parameters<typeof verifyFirstPartyIdentity>[1];
 // A site that states the full venue name and the held locality in its own title or heading identifies itself
 // as that venue even without a structured address. Description text is not enough.
 function namedLocalityOnSite(venueName: string, locality: string | null, heldAddress: string | null, identityFacts: Array<{ fieldName: string; value: unknown }>) {
-  const locTerms = locationCandidateTerms(locality, heldAddress);
+  const locTerms = independentLocationTerms(venueName, locality, heldAddress);
   if (!locTerms.length) return false;
   const headings = identityFacts.filter((item) => ["siteName", "explicitVenueName", "placeName"].includes(item.fieldName) && typeof item.value === "string").map((item) => item.value as string);
   const named = headings.some((value) => nameMatches(venueName, value, locTerms));
@@ -212,6 +213,19 @@ function domainIsAcronym(name: string, registrable: string) {
   return initials.length >= 3 && label === initials;
 }
 
+// An abbreviated brand can omit intermediate initials. Require the full
+// name and the brand itself to be declared, retaining the first and last
+// initials. The search hint never supplies the later ownership evidence.
+function declaredAbbreviation(name:string,label:string,brand:string,description:string){
+  const bare=normalise(name).replace(/^the /,'');
+  const initials=bare.split(' ').filter(word=>!/^(?:of|and|at|in|on|a)$/.test(word)).map(w=>w[0]).join('');
+  if(label.length<3||label.length>=initials.length||!initials.startsWith(label[0]!)||!initials.endsWith(label.at(-1)!))return false;
+  let next=0;
+  for(const letter of initials)if(letter===label[next])next++;
+  return next===label.length&&normalise(brand).split(' ').includes(label)&&
+    (' '+normalise(description)+' ').includes(' '+bare+' ');
+}
+
 /**
  * A name-and-locality match on a page shows the page talks about the venue, not that the site is the
  * venue's own. Directories, job boards, news, review and booking pages all pass that test. Production
@@ -233,6 +247,15 @@ export function siteOperatedBySubject(venueName: string, finalUrl: string, ident
   const initials = normalise(venueName).split(/\s+/).filter((word) => word && !/^(?:the|of|and|at|in|on|a)$/.test(word)).map((word) => word[0]).join("");
   if (initials.length >= 3 && label === initials) return { operated: true, signal: "site domain is the venue acronym" };
   const homepage = (sourceUrl: string) => { try { const parsed = new URL(sourceUrl); return parsed.origin === url.origin && parsed.pathname.replace(/\/+$/, "") === ""; } catch { return false; } };
+  // Abbreviated trading marks need both the full name and the site's own
+  // abbreviation in a homepage identity field. A snippet is never proof.
+  const bareName = normalise(venueName).replace(/^the /, "");
+  const declared = identityFacts.some(fact => {
+    if (!["siteName","operatorName"].includes(fact.fieldName) || typeof fact.value !== "string" || !fact.sourceUrl || !homepage(fact.sourceUrl)) return false;
+    const parts = fact.value.split(/[|·–—]/).map(part => normalise(part).replace(/^the /, ""));
+    return parts.includes(bareName) && declaredAbbreviation(venueName,label,fact.value,fact.value);
+  });
+  if (declared) return { operated:true, signal:"homepage declares full venue name and abbreviated domain" };
   const homepageNamesVenue = identityFacts.some((fact) => ["siteName", "operatorName"].includes(fact.fieldName) && typeof fact.value === "string" && Boolean(fact.sourceUrl) && homepage(fact.sourceUrl!) && nameMatches(venueName, fact.value));
   return homepageNamesVenue ? { operated: true, signal: "homepage names the venue as the site" } : { operated: false, signal: null };
 }
@@ -243,6 +266,8 @@ export function assessWebsiteIdentity(input: { venueName: string; country: "GB" 
   /** Fetched pages of this crawl; lets the group-property rule read the page's own title, H1 and text. */
   documents?: Array<{ url: string; body: string; kind?: string }> }): { verified: boolean; state: "SELECTED" | "REJECTED" | "UNVERIFIED"; reason: string; path: string | null; signals: string[]; nameSignal: boolean; scopeUrl?: string } {
   if (candidateRejection(input.finalUrl)) return { verified: false, state: "REJECTED" as const, reason: "REDIRECTED_TO_NON_FIRST_PARTY_HOST", path: null, signals: [] as string[], nameSignal: false };
+  if (countryConflict(input.identityFacts,input.country))
+    return {verified:false,state:"REJECTED",reason:"ADDRESS_COUNTRY_CONFLICT",path:null,signals:[],nameSignal:false};
   const heldPostcode=postcodeOf(input.heldAddress,input.country);
   const acceptedScope=input.context.existingFacts?.find(f=>f.fieldName==='acceptedWebsiteScope'&&f.evidenceRef)?.value;
   // A venue's page on a multi-property operator site (oetkerhotels.com/hotels/the-lanesborough/) is that venue's
@@ -333,7 +358,7 @@ export function candidateFrom(result: PublicWebSearchResult, rank: number, name:
   const domainTarget = reg === "wixsite.com" ? bare : reg.split(".")[0] ?? reg;
   const host = normalise(domainTarget).replace(/\s+/g, "");
   if (domainNameTokens(name).some((token) => token.length >= 4 && host.includes(token))) { score += 2; reasons.push("DOMAIN_NAME_ALIGNMENT"); }
-  else if (domainIsAcronym(name, reg)) { score += 2; reasons.push("DOMAIN_ACRONYM_ALIGNMENT"); }
+  else if (domainIsAcronym(name, reg) || declaredAbbreviation(name,host,result.title??'',result.snippet??'')) { score += 2; reasons.push("DOMAIN_ACRONYM_ALIGNMENT"); }
   // A venue-named page on a multi-property operator domain; it still has to pass the group-property rule.
   else if (propertyScopeFor(parsed.toString(), name)) { score += 2; reasons.push("PROPERTY_PATH_ALIGNMENT"); }
   if (result.title && distinctiveNameTokens(name).every((token) => normalise(result.title!).includes(token))) { score += 1; reasons.push("TITLE_NAME_ALIGNMENT"); }

@@ -7,7 +7,7 @@ import {consumeDirectorySearchEvidence} from './directory-held-search.ts';
 import {discoveryLadder,ladderCandidates,type LadderReceipt} from './discovery-ladder.ts';
 
 type Options={policy:StandingPolicy;approvedPolicyHash:string;secret:string;searchProvider:PublicWebSearchProvider|null;providerFor?:(requestKey:string,scope:{locality:string;category:string;runId?:string})=>PublicWebSearchProvider|null;ladderProvidersFor?:(requestKey:string,scope:{locality:string;category:string;runId?:string})=>LadderProviders;sleep?:(ms:number)=>Promise<void>;now?:()=>number};
-export type LadderProviders={web:PublicWebSearchProvider|null;places:PublicWebSearchProvider|null;alternative:PublicWebSearchProvider|null};
+export type LadderProviders={retained?:(steps:ReturnType<typeof discoveryLadder>,country:'GB'|'ZA',now:number)=>Promise<LadderReceipt[]>;web:PublicWebSearchProvider|null;places:PublicWebSearchProvider|null;alternative:PublicWebSearchProvider|null};
 export const DIRECTORY_COVERAGE_CATEGORIES=['events_venue','conference','live_music','private_hire','wedding'] as const;
 const nameQuery=(name:string,locality:string,country:string)=>`"${name}" "${locality}" "${country==='GB'?'United Kingdom':'South Africa'}" official website`;
 export function directoryCoverageCandidates(results:PublicWebSearchResult[],locality=''){
@@ -71,15 +71,24 @@ export async function handleDirectorySearchRequest(request:Request,options:Optio
 }
 
 type ResearchContext=NonNullable<ReturnType<typeof validateResearchRequest>['researchContext']>;
-/** NAME discovery through the bounded ladder: stops at the first step that yields a candidate. */
+/** Read all eligible cached steps first. Any viable shortlist goes to verification before more spend. */
 async function ladderSearch(input:ReturnType<typeof validateResearchRequest>,research:ResearchContext,context:{country:'GB'|'ZA';runId?:string;sourceLineage?:unknown[]},scope:{mode?:string;query?:string;category?:string},options:Options):Promise<Response>{
  const clock=()=>options.now?.()??Date.now(),sleep=options.sleep??(ms=>new Promise<void>(r=>setTimeout(r,ms)));
  const providers=options.ladderProvidersFor!(input.idempotencyKey,{locality:research.locality!,category:scope.category!,runId:context.runId});
  const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
- const identity={name:research.targetName!,locality:research.locality??null,address:typeof address==='string'?address:null};
- const receipts:LadderReceipt[]=[],denials:string[]=[],failures:string[]=[],last=new Map<string,number>();
- let selection:ReturnType<typeof ladderCandidates>={candidates:[],derivedResults:[]};
- for(const step of discoveryLadder(identity)){
+ const identity={country:context.country,now:clock(),failedWebsites:research.existingFacts?.find(f=>f.fieldName==='failedWebsites')?.value,name:research.targetName!,locality:research.locality??null,address:typeof address==='string'?address:null};
+ const steps=discoveryLadder(identity);
+ const retained=await providers.retained?.(steps,context.country,identity.now)??[];
+ const receipts:LadderReceipt[]=retained.filter(r=>{
+  const age=identity.now-Date.parse(r.observedAt);
+  return age>=-60000&&age<=options.policy.freshnessHours*3600000;
+ });
+ const hits=receipts.length;
+ const denials:string[]=[],failures:string[]=[],last=new Map<string,number>();
+ let selection=ladderCandidates(receipts,identity);
+ for(const step of steps){
+  if(selection.candidates.length)break;
+  if(receipts.some(r=>r.source===step.source&&r.query===step.query))continue;
   const provider=step.source==='PLACES'?providers.places:step.source==='WEB'?providers.web:providers.alternative;if(!provider)continue;
   const lane=step.source==='WEB_ALTERNATIVE'?'alternative':'serper';let results:Awaited<ReturnType<PublicWebSearchProvider['search']>>|null=null;
   for(let attempt=0;attempt<2&&!results;attempt++){
@@ -106,9 +115,9 @@ async function ladderSearch(input:ReturnType<typeof validateResearchRequest>,res
  const results=[...new Map([...receipts.flatMap(r=>r.results),...selection.derivedResults].map(r=>[r.url,r])).values()].slice(0,60);
  const ladder=receipts.map(r=>({source:r.source,query:r.query,provider:r.provider,observedAt:r.observedAt,resultCount:r.results.length}));
  const ref='directory-search:'+policyHash({ladder,results});
- const candidates=selection.candidates.map(c=>({...c,proposedName:research.targetName,evidenceRefs:[ref],observedAt}));
+ const candidates=selection.candidates.map(c=>({...c,proposedName:research.targetName,evidenceRefs:[ref]}));
  const used=[providers.web,providers.places,providers.alternative].filter((p,i,a)=>p&&a.indexOf(p)===i) as PublicWebSearchProvider[];
- const usage={requests:used.reduce((n,p)=>n+(p.usage?.requests??0),0),cacheReused:used.reduce((n,p)=>n+(p.usage?.cacheReused??0),0),reservedCreditMicroUsd:used.reduce((n,p)=>n+(p.usage?.reservedCreditMicroUsd??0),0),denials:denials.length?denials:undefined};
+ const usage={requests:used.reduce((n,p)=>n+(p.usage?.requests??0),0),cacheReused:hits+used.reduce((n,p)=>n+(p.usage?.cacheReused??0),0),reservedCreditMicroUsd:used.reduce((n,p)=>n+(p.usage?.reservedCreditMicroUsd??0),0),denials:denials.length?denials:undefined};
  const result=validateResearchResult({contractVersion:'nexus.research-result.v1',requestId:input.requestId,idempotencyKey:input.idempotencyKey,status:'COMPLETED',facts:[],evidence:[{evidenceRef:ref,provider:'PUBLIC_WEB',externalRecordId:ref,sourceUrl:null,observedAt,dataClassification:'PUBLIC',licenceType:'PUBLIC_SOURCE',payload:{kind:'UNVERIFIED_SEARCH_CANDIDATES',directorySearch:{mode:scope.mode,query:scope.query,category:scope.category,provider:receipts.at(-1)!.provider,results,candidates,ladder,sourceLineage:context.sourceLineage??[],canonicalIdentityEstablished:false,usage}}}],unknowns:[],conflicts:[],providerUsage:[{provider:'PUBLIC_WEB',callCount:usage.requests,purpose:'DIRECTORY_WEB_SEARCH',cost:{currency:'USD',amount:0}}],costSummary:{currency:'USD',amount:0},researchErrors:[],observedAt});
  return Response.json({result,receipt:{...usage,websiteRequests:0,publicationWrites:0,outreachEmails:0}});
 }

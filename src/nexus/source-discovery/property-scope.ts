@@ -80,7 +80,16 @@ export function propertyScopeFor(url: string, venueName: string | null | undefin
   if (!segments.length) return null;
   const index = venueNamedSegmentIndex(segments, venueName);
   if (index < 0) return null;
-  return `${parsed.origin}/${segments.slice(0, index + 1).join("/")}/`;
+  // A brand segment can precede the city, branch code and detail endpoint.
+  // Do not widen a property grant to every sibling under the brand.
+  const end = propertyPathEnd(segments,index);
+  return `${parsed.origin}/${segments.slice(0, end).join("/")}/`;
+}
+
+export function propertyPathEnd(segments:string[], namedIndex:number) {
+  const subpage = segments.findIndex((s,i) => i > namedIndex &&
+    /^(?:feedback|contact|enquiries|book(?:ing)?|rooms|menus?|offers|weddings|events|directions|gallery|reviews?)(?:-|$)/i.test(s));
+  return subpage < 0 ? segments.length : subpage;
 }
 
 /** Same HTTPS host (www/apex tolerant) and a path equal to, or below, the scope prefix. */

@@ -95,3 +95,20 @@ test('NAME discovery reports an allocation denial when no step could search',asy
  const response=await handleDirectorySearchRequest(request(),{policy,approvedPolicyHash:policyHash(policy),secret,now:()=>now,sleep:async()=>{},searchProvider:null,ladderProvidersFor:()=>({web:deny(),places:deny(),alternative:deny()})});
  assert.equal(response.status,409);assert.deepEqual((await response.json()).receipt.denialReasons,['ALLOCATION_EXHAUSTED']);
 });
+
+test('retained later steps are ranked before any new search, with no provider spend',async()=>{
+ const queries:string[]=[];
+ const web=provider('serper-google-search',[],queries);
+ const response=await handleDirectorySearchRequest(request(),{
+  policy,approvedPolicyHash:policyHash(policy),secret,now:()=>now,searchProvider:null,
+  ladderProvidersFor:()=>({web,places:null,alternative:null,retained:async steps=>[
+   {...steps[0],provider:web.id,observedAt:new Date(now).toISOString(),results:[{url:'https://caryarms.example/',title:'Cary Arms'}]},
+   {...steps[1],provider:web.id,observedAt:new Date(now).toISOString(),results:[{url:'https://operator.example/locations/torquay/18',title:'Cary Arms',snippet:'Babbacombe Beach, Torquay TQ1 3LX'}]}
+  ]})});
+ const body=await response.json();
+ assert.equal(response.status,200);
+ assert.deepEqual(queries,[]);
+ assert.equal(body.receipt.cacheReused,2);
+ assert.equal(body.receipt.requests,0);
+ assert.equal(body.result.evidence[0].payload.directorySearch.candidates[0].websiteSeed,'https://operator.example/locations/torquay/18');
+});

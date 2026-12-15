@@ -35,6 +35,7 @@ export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHos
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
 export interface NexusResultStore {
+  verificationHistory?(scope:import('./source-discovery/verification-history.ts').HistoryScope):Promise<import('./source-discovery/verification-history.ts').PreviousDecision[]>;
   readonly privateAuditStore?: import('./source-discovery/directory-audit-capture.ts').PrivateAuditStore;
   readonly terminalUrlHistory?: TerminalUrlHistory;
   get(key: string): Promise<Record<string, unknown> | null>;

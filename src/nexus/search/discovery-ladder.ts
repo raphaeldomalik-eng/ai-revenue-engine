@@ -1,11 +1,13 @@
 import {candidateFrom,distinctiveNameTokens,registrableDomain,type PublicWebSearchResult} from '../official-website-discovery.ts';
+import {foreignSearchLocation} from '../venue-geography.ts';
+import {headingNamesVenue,propertyPathEnd} from '../source-discovery/property-scope.ts';
 
 /**
  * Bounded website-discovery ladder for one named venue.
  *
  * A search result is never an official website here: every candidate still goes
  * through first-party identity verification. The ladder only improves which
- * pages are put forward, and stops at the first step that yields a candidate.
+ * pages are put forward. Search and verified identity are separate decisions.
  */
 
 const fold=(v:string)=>v.normalize('NFKD').replace(/[̀-ͯ]/g,'');
@@ -38,7 +40,7 @@ export function townFromAddress(address:string|null|undefined):string|null{
  const at=parts.findIndex(p=>POSTCODE.test(p.toUpperCase()));if(at<1)return null;
  for(let i=at-1;i>=0&&i>=at-2;i--){
   const part=parts[i]!.replace(POSTCODE,'').trim(),low=part.toLowerCase();
-  if(!part||COUNTIES.has(low)||COUNTRY_WORDS.has(low)||/\d/.test(part)||/\b(?:road|street|lane|place|walk|way|avenue|farm|beach|house|hall)\b/i.test(part))continue;
+  if(!part||COUNTIES.has(low)||COUNTRY_WORDS.has(low)||/^(?:south|north|mid|west) wales$/.test(low)||/\d/.test(part)||/\b(?:road|street|lane|place|walk|way|avenue|farm|beach|house|hall)\b/i.test(part))continue;
   return title(part);
  }
  return null;
@@ -74,11 +76,16 @@ const slug=(v:string)=>fold(v).toLowerCase().replace(/[^a-z0-9]+/g,'');
  * is kept down to the path segment that names the venue, so another branch's homepage
  * is never verified in its place.
  */
-export function landingPage(url:string,venueName:string):string{
- const u=new URL(url);u.protocol='https:';u.hash='';u.search='';u.username='';u.password='';
+export function landingPage(url:string,venueName:string,property=false):string{
+ const u=new URL(url);u.protocol='https:';u.hash='';u.username='';u.password='';
+ for(const key of [...u.searchParams.keys()])if(/^(utm_|cm_mmc$|gclid$|srsltid$|fbclid$)/i.test(key))u.searchParams.delete(key);
  const tokens=distinctiveNameTokens(cleanVenueName(venueName)).filter(t=>t.length>=4),segments=u.pathname.split('/').filter(Boolean);
  const last=segments.findLastIndex(s=>tokens.some(t=>slug(s).includes(t)));
- u.pathname=last>=0?'/'+segments.slice(0,last+1).join('/')+'/':'/';
+ if(property||[...u.searchParams.keys()].some(k=>/^(?:property|hotel|venue|branch|location|site|facility)(?:_?id|code)?$/i.test(k)))return u.href;
+ const end=propertyPathEnd(segments,last);
+ if(last>=0&&end===segments.length&&(last<end-1||/\.[a-z]+$/i.test(segments[last]!)))return u.href;
+ u.search='';
+ u.pathname=last>=0?'/'+segments.slice(0,end).join('/')+'/':'/';
  return u.href;
 }
 
@@ -96,21 +103,36 @@ export function domainsInDirectoryResult(result:PublicWebSearchResult,venueName:
 }
 
 export type LadderReceipt={source:LadderStep['source'];query:string;provider:string;observedAt:string;results:PublicWebSearchResult[]};
-export type LadderCandidate={websiteSeed:string;sourceUrl:string;websiteAuthority:'UNVERIFIED_SEARCH_RESULT';identityEstablished:false;canonicalImportAllowed:false;searchRank:number;rankingReasons:string[]};
+export type LadderCandidate={observedAt:string;websiteSeed:string;sourceUrl:string;websiteAuthority:'UNVERIFIED_SEARCH_RESULT';identityEstablished:false;canonicalImportAllowed:false;searchRank:number;rankingReasons:string[]};
 
 /**
  * Candidates from all ladder receipts, best evidence first. Same selection rules as the
  * single-search path (venue-named domain, else a title-matched site homepage), plus a
  * business-profile website whose listing carries the held postcode or town.
  */
-export function ladderCandidates(receipts:LadderReceipt[],input:{name:string;locality:string|null;address:string|null}):{candidates:LadderCandidate[];derivedResults:PublicWebSearchResult[]}{
+export type DiscoveryIdentity={name:string;locality:string|null;address:string|null;country?:'GB'|'ZA';failedWebsites?:unknown;now?:number};
+function failedSeed(seed:string, input:DiscoveryIdentity){
+ if(!Array.isArray(input.failedWebsites))return false;
+ const u=new URL(seed);
+ return input.failedWebsites.some(f=>{
+  try{
+   const prior=new URL(f.url);
+   return prior.hostname.replace(/^www\./,'')===u.hostname.replace(/^www\./,'') &&
+     (prior.pathname.replace(/\/$/,'')===u.pathname.replace(/\/$/,'')||Date.parse(f.retryNotBefore)>(input.now??Date.now()));
+  }catch{return false;}
+ });
+}
+export function ladderCandidates(receipts:LadderReceipt[],input:DiscoveryIdentity):{candidates:LadderCandidate[];derivedResults:PublicWebSearchResult[]}{
  const name=cleanVenueName(input.name);if(!distinctiveNameTokens(name).length&&!distinctiveNameTokens(input.name).length)return {candidates:[],derivedResults:[]};
  const derived=new Map<string,PublicWebSearchResult>();
  const postcode=ukPostcode(input.address)?.replace(/\s+/g,''),town=searchLocality(input.locality,input.address)?.toLowerCase()??null;
- type Scored=ReturnType<typeof candidateFrom>&{profile:boolean;order:number};
+ type Scored=ReturnType<typeof candidateFrom>&{profile:boolean;order:number;exact:boolean;authority:boolean;property:boolean;local:boolean;observedAt:string};
  const scored:Scored[]=[];let order=0;
  for(const receipt of receipts){
   receipt.results.forEach((result,rank)=>{
+   const description=result.snippet??'';
+   if(foreignSearchLocation(description,input.country??'GB'))return;
+   try{new URL(result.url);}catch{return;}
    const pool=[{result,profile:false}];
    if(receipt.source==='PLACES'){
     const where=String(result.snippet??'').toUpperCase().replace(/\s+/g,'');
@@ -122,20 +144,41 @@ export function ladderCandidates(receipts:LadderReceipt[],input:{name:string;loc
    for(const item of pool){
     let c;try{c=candidateFrom(item.result,rank,name);}catch{continue;}
     if(item.profile&&c.state==='NOT_EVALUATED'&&c.reasons.includes('TITLE_NAME_ALIGNMENT'))c.reasons.push('BUSINESS_PROFILE_WEBSITE');
-    scored.push({...c,profile:item.profile,order:order++});
+    if(c.state!=='NOT_EVALUATED')continue;
+    const url=new URL(c.url),title=item.result.title??'',snippet=item.result.snippet??'';
+    const named=headingNamesVenue(title,name);
+    const exact=!!postcode&&ukPostcode(snippet)?.replace(/\s+/g,'')===postcode;
+    const local=!!town&&!slug(name).includes(slug(town))&&slug(title+' '+snippet).includes(slug(town));
+    const authority=named&&/\.(?:gov|ac|sch)\.(?:uk|za)$/i.test(url.hostname);
+    const property=named&&c.reasons.includes('PROPERTY_PATH_ALIGNMENT')&&
+      !/\/(?:directory|listings?|reviews?|blog|news|visit|guide|gallery)\//i.test(url.pathname);
+    if(authority)c.reasons.push('INSTITUTION_NAME_ALIGNMENT');
+    if(exact)c.reasons.push('POSTCODE_ALIGNMENT');
+    if(local)c.reasons.push('LOCALITY_ALIGNMENT');
+    scored.push({...c,profile:item.profile,order:order++,exact,local,authority,property,observedAt:receipt.observedAt});
    }
   });
  }
  const apex=(u:string)=>{const x=new URL(u),host=x.hostname.toLowerCase();return x.pathname.replace(/\/+$/,'')===''&&(host===registrableDomain(host)||host==='www.'+registrableDomain(host));};
  const aligned=(c:Scored)=>c.reasons.includes('DOMAIN_NAME_ALIGNMENT')||c.reasons.includes('DOMAIN_ACRONYM_ALIGNMENT');
  const eligible=scored.filter(c=>c.state==='NOT_EVALUATED'&&!/^\/wiki\//i.test(new URL(c.url).pathname)&&(!c.reasons.includes('EVENT_DETAIL_PATH_DEPRIORITISED')||aligned(c))
-  &&(aligned(c)||c.reasons.includes('BUSINESS_PROFILE_WEBSITE')||c.reasons.includes('TITLE_NAME_ALIGNMENT')&&apex(c.url)));
- const tier=(c:Scored)=>aligned(c)?0:c.reasons.includes('BUSINESS_PROFILE_WEBSITE')?1:2;
+  &&(c.authority||c.property||aligned(c)||c.reasons.includes('BUSINESS_PROFILE_WEBSITE')||c.reasons.includes('TITLE_NAME_ALIGNMENT')&&apex(c.url)));
+ const tier=(c:Scored)=>{
+  const title=c.reasons.includes('TITLE_NAME_ALIGNMENT');
+  if(c.exact&&title&&(c.profile||c.authority||c.property||apex(c.url)))return 0;
+  if(c.authority||c.local&&apex(c.url)&&c.reasons.includes('DOMAIN_ACRONYM_ALIGNMENT'))return 1;
+  if(c.profile&&title||c.property&&c.local)return 2;
+  if(aligned(c)&&(c.local||title))return 3;
+  if(c.property||title&&c.local)return 4;
+  return aligned(c)?5:6;
+ };
  const sorted=eligible.sort((a,b)=>tier(a)-tier(b)||a.order-b.order);
  const seen=new Set<string>(),out:LadderCandidate[]=[];
  for(const c of sorted){
-  const seed=landingPage(c.url,input.name),key=new URL(seed).origin;if(seen.has(key))continue;seen.add(key);
-  out.push({websiteSeed:seed,sourceUrl:c.url,websiteAuthority:'UNVERIFIED_SEARCH_RESULT',identityEstablished:false,canonicalImportAllowed:false,searchRank:c.rank,rankingReasons:c.reasons.filter(r=>r!=='EVENT_DETAIL_PATH_DEPRIORITISED'||!aligned(c))});
+  const seed=landingPage(c.url,input.name,c.authority||c.profile||c.property),key=new URL(seed).origin;
+  if(seen.has(key)||failedSeed(seed,input))continue;
+  seen.add(key);
+  out.push({websiteSeed:seed,sourceUrl:c.url,websiteAuthority:'UNVERIFIED_SEARCH_RESULT',identityEstablished:false,canonicalImportAllowed:false,searchRank:c.rank,observedAt:c.observedAt,rankingReasons:c.reasons.filter(r=>r!=='EVENT_DETAIL_PATH_DEPRIORITISED'||!aligned(c))});
   if(out.length>=5)break;
  }
  return {candidates:out,derivedResults:[...derived.values()].filter(r=>out.some(c=>c.sourceUrl===r.url))};

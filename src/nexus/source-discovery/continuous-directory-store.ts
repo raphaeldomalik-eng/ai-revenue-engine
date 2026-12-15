@@ -1,9 +1,11 @@
 import type {SupabaseClient} from '@supabase/supabase-js';
 import type {ContinuousLedger,Reservation,Completion} from './continuous-directory-policy.ts';
 import {SupabaseNexusResultStore} from '../persistence.ts';
+import {priorVerifications,type HistoryScope} from './verification-history.ts';
 export class SupabaseDirectoryResultStore extends SupabaseNexusResultStore{
  private readonly directoryClient:SupabaseClient;
  constructor(directoryClient:SupabaseClient){super(directoryClient);this.directoryClient=directoryClient;}
+ verificationHistory(scope:HistoryScope){return priorVerifications(this.directoryClient,scope);}
  override async set(key:string,result:Record<string,unknown>){const {data,error}=await this.directoryClient.rpc('store_nexus_directory_result',{p_key:key,p_result:result});if(error)throw error;if(!['STORED','REUSED'].includes(data?.state))throw Error('DIRECTORY_RESULT_NOT_STORED');}
 }
 /** Shared database reservations enforce budgets across workers, restarts and concurrent ticks. */
