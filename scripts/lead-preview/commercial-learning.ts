@@ -1,3 +1,4 @@
+import {directReview} from "../../src/incoming-leads/commercial-review.ts";
 import {buildAttentionBoard} from "../../src/incoming-leads/attention.ts";
 import {spawn} from "node:child_process";
 import {chromium,expect} from "@playwright/test";
@@ -23,16 +24,34 @@ try {
       {...entry,id:"a",action:"ADD_NOTE",created_at:"2026-01-02",new_values:{id,note:"Work review · p · Accepted · Review source"}},
       {...entry,id:"b",action:"ADD_NOTE",created_at:"2026-01-03",new_values:{id,note:"Work review · p · False positive · Contradictory record"}}
     ]);
+    const direct=directReview([{...lead,owner_id:null,identity_review_state:"RESOLVED",highest_intent_source_category:"DEMO_REQUEST"}],
+      [{incoming_lead_id:id,source_category:"DEMO_REQUEST",product_code:"event-suite",occurred_at:"2026-11-24",processing_state:"PROCESSED",environment:"PRODUCTION",is_test:false}]);
+    let reads=0;
     await page.route("**/*",route=>{
       const u=new URL(route.request().url());
       if(u.origin!==base||route.request().method()!=="GET")return route.abort();
       if(u.pathname==="/api/operator")return route.fulfill({json:{access:"VIEWER",runHistory:{pageCount:1,summary:{totalRuns:1,completedRuns:1,appearances:4,introductions:2},runs:[{...run,createdAt:run.created_at,territoryCode:"GB",appearances:4,introductions:2,currentDispositions:{qualified:1,review:1,rejected:2}}]},runs:[run],selectedRun:run,candidates:[],latestRunId:id}});
+      if(u.pathname==="/api/incoming-leads" && u.searchParams.get("view")==="direct-progress")return route.fulfill({status:[403,503,200][reads++]??200,json:direct});
       if(u.pathname==="/api/incoming-leads")return route.fulfill({json:u.searchParams.get("view")==="workforce"
         ?{...data,members:[],userId:"viewer"}:{access:"VIEWER",userId:"viewer",board:buildAttentionBoard([]),truncated:false,metrics:{},members:[],leads:[],totalCount:0}});
       return u.pathname.startsWith("/api/")?route.abort():route.continue();
     });
     page.on("pageerror",e=>console.error(e.message));
     await page.goto(url);
+    const review=page.getByRole("region",{name:"Direct sales enquiries"});
+    const open=review.getByRole("button");
+    for(const message of ["Access denied.","Complete direct enquiry figures unavailable.","24/11/2026"]){
+      await open.press("Enter",{timeout:8000});
+      await expect(review).toContainText(message);
+    }
+    await expect(review).toContainText("Awaiting allocation");
+    await expect(review).toContainText("Plan needs owner");
+    await page.evaluate(()=>window.dispatchEvent(new Event("incoming-lead-updated")));
+    await expect(review).toContainText("Work changed");
+    await expect(review).not.toContainText("24/11/2026");
+    await open.press("Enter");
+    await expect(review).toContainText("24/11/2026");
+    console.log("DIRECT_REVIEW_PASS denial, error, retry, stale invalidation, keyboard recovery");
     const queue=page.getByRole("region",{name:"Workforce responsibilities"});
     await queue.getByText("Review workforce responsibilities").click({timeout:8000});
     await expect(queue).toContainText("Fixture case");
