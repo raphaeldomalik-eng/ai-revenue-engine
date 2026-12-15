@@ -29,3 +29,7 @@ if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/a
 if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-opportunity-evidence"){
   await import("./qualification.ts");
 }
+
+if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/aire-123-commercial-learning"){
+  await import("./commercial-learning.ts");
+}

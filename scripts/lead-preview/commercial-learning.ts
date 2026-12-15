@@ -1,0 +1,43 @@
+import {spawn} from "node:child_process";
+import {chromium,expect} from "@playwright/test";
+import {workforce} from "../../src/incoming-leads/workforce.ts";
+
+const base="http://127.0.0.1:3194";
+const id="00000000-0000-4000-8000-000000000123";
+const server=spawn(process.execPath,["node_modules/next/dist/bin/next","start","-H","127.0.0.1","-p","3194"],
+  {stdio:"inherit",env:{NODE_ENV:"production",PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:"1"}});
+try {
+  const url=base+"/operator/incoming-leads";
+  await expect.poll(()=>fetch(url).then(r=>r.status).catch(()=>0),{timeout:20000}).toBe(200);
+  const browser=await chromium.launch({channel:"chrome"});
+  try {
+    const page=await browser.newPage();
+
+    const run={id,status:"COMPLETED",territory_code:"GB",focus:"VENUE",created_at:new Date().toISOString(),
+      summary:{discovered:4,qualified:1,enrichmentAttemptedCount:2,enrichmentMateriallyChangedCount:1}};
+    const data=workforce([{id,owner_id:"reviewer",display_name:"Fixture case",stage:"NEW"}],[]);
+    await page.route("**/*",route=>{
+      const u=new URL(route.request().url());
+      if(u.origin!==base||route.request().method()!=="GET")return route.abort();
+      if(u.pathname==="/api/operator")return route.fulfill({json:{access:"VIEWER",runs:[run],selectedRun:run,candidates:[],latestRunId:id}});
+      if(u.pathname==="/api/incoming-leads")return route.fulfill({json:u.searchParams.get("view")==="workforce"
+        ?{...data,members:[],userId:"viewer"}:{access:"VIEWER",metrics:{},members:[],leads:[],totalCount:0}});
+      return u.pathname.startsWith("/api/")?route.abort():route.continue();
+    });
+    page.on("pageerror",e=>console.error(e.message));
+    await page.goto(url);
+    const queue=page.getByRole("region",{name:"Workforce responsibilities"});
+    await queue.getByText("Review workforce responsibilities").click({timeout:8000});
+    await expect(queue).toContainText("Fixture case");
+    await queue.locator("summary").click();
+    await expect(queue).toContainText("Conversation to confirmed conversion · Unavailable");
+    await queue.getByLabel("My work").check();
+    await expect(queue).toContainText("0 matching cases");
+    await page.goto(base+"/operator/runs/"+id);
+    const yieldPanel=page.getByRole("region",{name:"Research yield"});
+    await expect(yieldPanel).toContainText("1 of 4 (25.0%)");
+    await expect(yieldPanel).toContainText("1 of 2 (50.0%)");
+    await expect(yieldPanel).toContainText("Unavailable — result counts differ");
+    console.log("LEARNING_PASS filtered cases, missing denominator, historical yield, incomplete records");
+  } finally {await browser.close();}
+} finally {server.kill();}

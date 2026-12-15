@@ -52,6 +52,24 @@ export function guidance(lead:Case,work:ReturnType<typeof commercialReview>,sign
     confidence:restricted?"Restricted":!intake || !lead.account_id?"Limited":unknowns.length?"Partial":"Corroborated",
     unknowns};
 }
+// Only structured receipts count. Free-text outcomes remain operator feedback.
+export function commercialResults(history:Change[],opportunity?:string|null){
+  const events=history.map(c=>({...c,value:c.new_values as (Change["new_values"] & {
+    milestone?:{source?:string;twoWay?:boolean;receipt?:string;winId?:string;conversationId?:string};
+    conversion_reference?:string;
+  })|undefined}));
+  const conversations=new Set(events.filter(c=>c.action==="RECORD_CONVERSATION" &&
+    c.value?.milestone?.twoWay===true && c.value.milestone.source && c.value.milestone.receipt).map(c=>c.id));
+  const linked=events.filter(c=>opportunity && c.value?.product_opportunity_id===opportunity);
+  const referred=linked.some(c=>c.action==="LINK_OPPORTUNITY" && conversations.has(c.value?.milestone?.conversationId??""));
+  const wins=new Set(linked.filter(c=>c.action==="RECORD_WIN"&&c.value?.milestone?.receipt).map(c=>c.id));
+  const confirmed=linked.some(c=>c.action==="PROGRESS_OPPORTUNITY" && c.value?.stage==="CONVERTED" &&
+    c.value.conversion_reference && c.value.conversion_reference===c.value.milestone?.receipt &&
+    wins.has(c.value?.milestone?.winId??""));
+  const lost=linked.some(c=>c.action==="PROGRESS_OPPORTUNITY" && c.value?.stage==="LOST");
+  return {conversation:conversations.size>0,referred,won:wins.size>0,lost,confirmed};
+}
+
 export function workforce(rows:Case[],changes:(Change & {incoming_lead_id:string})[],now=new Date()){
   const byLead=new Map<string,Change[]>();
   for(const c of changes){
@@ -73,7 +91,9 @@ export function workforce(rows:Case[],changes:(Change & {incoming_lead_id:string
     const next=closed?"Review closure evidence":blocked?lead.hold_review_condition||"Review restriction only":
       !lead.owner_id?"Assign an eligible reviewer":!work.planId?"Agree a dated work plan":
       done?advice.action:work.status==="Awaiting acceptance"?"Accept responsibility or return for review":lead.next_action;
-    return {id:lead.id,name:lead.organisation_name||lead.display_name||"Unnamed enquiry",
+    const result=commercialResults(byLead.get(lead.id)??[],lead.product_opportunity_id);
+    const feedback=work.completed.filter(c=>["False positive","Improvement proposed","Offer review requested","Segment unclear","No change observed"].includes(c.decision));
+    return {result,feedback,id:lead.id,name:lead.organisation_name||lead.display_name||"Unnamed enquiry",
       role:closed?"RevOps & Learning":advice.role,assigned:!!work.planId && !!splitAction(lead.next_action).role && !done,
       owner:lead.owner_id,state,due:done||closed?null:due,overdue,high,next,hold:lead.hold_reason,
       handoff:!!work.handoff,accepted:work.status==="Accepted"||done,plan:!!work.planId,
