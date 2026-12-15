@@ -104,6 +104,14 @@ function RunResultsWorkspace({ run, candidates, latestRunId, showAttention = tru
   const scoped = useMemo(() => candidates.filter((candidate) => candidate.discovery_run_id === run.id), [candidates, run.id]);
   const attention = scoped.filter(needsReview);
   const reconciliation = runResultReconciliation(run, scoped);
+  const original=asObject(run.summary);
+  const yieldLabel=(part:unknown,total:unknown)=>{
+    if(typeof part!=="number"||typeof total!=="number"||!Number.isSafeInteger(part)||!Number.isSafeInteger(total)||
+      part<0||total<=0||part>total) return "Unavailable";
+    return part+" of "+total+" ("+(100*part/total).toFixed(1)+"%)";
+  };
+  const usable=scoped.filter(row=>row.status==="QUALIFIED" &&
+    matchesRunResultMetric(row,"resolved") && matchesRunResultMetric(row,"contactable")).length;
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase();
     return scoped.filter((candidate) => {
@@ -125,6 +133,15 @@ function RunResultsWorkspace({ run, candidates, latestRunId, showAttention = tru
   const selectMetric = (next: RunResultMetric) => { setMetric(next); setDisposition("ALL"); };
   return <>
     <Stats run={run} candidates={scoped} activeMetric={metric} onMetricFilter={selectMetric} />
+    <section className="research-brief" aria-label="Research yield">
+      <div><h3>Research yield</h3>
+        <p>Original run · qualified {yieldLabel(original.qualified,original.discovered)}</p>
+        <p>Enrichment materially changed the record · {yieldLabel(original.enrichmentMateriallyChangedCount,original.enrichmentAttemptedCount)} attempts</p>
+        <p>Current qualified results with resolved identity and a contact route · {reconciliation.recordedFound===scoped.length?yieldLabel(usable,scoped.length):"Unavailable — result counts differ"}</p>
+        <p>Counts refer to results, not unique buyers or permission to contact them. Filters below do not change these figures.</p>
+        <p>Spend attributable to this run is unavailable. <Link href="/operator/pipeline">Review processing budgets</Link></p>
+      </div>
+    </section>
     <p className="run-metric-note">Click a metric to filter persisted results. Qualified, review and rejected are current dispositions; resolution, enrichment and contactability reflect the available record. Missing historical evidence is not inferred.</p>
     {reconciliation.missing > 0 ? <div className="historical-incomplete" role="status"><span className="operator-kicker">HISTORICAL DATA INCOMPLETE</span><strong>{reconciliation.recordedFound} found, {reconciliation.persisted} recoverable result record{reconciliation.persisted === 1 ? "" : "s"}.</strong><p>Older aggregate counters are retained, but missing result detail is not reconstructed from guesses.</p></div> : null}
     {showAttention ? <section className="attention-section"><div className="section-heading"><span className="operator-kicker">WHAT NEEDS YOUR ATTENTION?</span><span className="muted">{attention.length} decision-oriented items</span></div>{attention.length ? <div className="attention-list">{attention.slice(0, 4).map((candidate) => <CandidateCard candidate={candidate} latestRunId={latestRunId} key={candidate.id} />)}</div> : <EmptyState title="No human decisions are required" text="All persisted results remain available below; the team is not manufacturing a review task." />}</section> : null}

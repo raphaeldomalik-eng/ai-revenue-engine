@@ -1,4 +1,4 @@
-import {workforce,guidance,roleNames,splitAction} from "../src/incoming-leads/workforce.ts";
+import {commercialResults,workforce,guidance,roleNames,splitAction} from "../src/incoming-leads/workforce.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reviewedReferrals, routeWork, directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
@@ -125,4 +125,31 @@ test("V3 work queues preserve accepted ownership and completed history without i
     assert.equal(advice.proof,"Source 5");
     assert.ok(advice.unknowns.length && advice.expected);
   }
+});
+
+test("commercial learning excludes self reports, unrelated wins and duplicated receipts",()=>{
+  const event=(id:string,action:string,milestone:object,opp="o"):Change=>({
+    id,action,actor_id:"owner",created_at:"2026-01-05",
+    new_values:{id:"a",stage:"CONVERTED",product_opportunity_id:opp,milestone,conversion_reference:"C"} as Change["new_values"]
+  });
+  const exchange=event("conversation","RECORD_CONVERSATION",{twoWay:true,source:"s",receipt:"call"});
+  const referral=event("referral","LINK_OPPORTUNITY",{conversationId:"conversation"});
+  const win=event("win","RECORD_WIN",{receipt:"order"});
+  const conversion=event("customer","PROGRESS_OPPORTUNITY",{receipt:"C",winId:"win"});
+  const history=[exchange,referral,win,conversion,conversion];
+  assert.deepEqual(commercialResults(history,"o"),{conversation:true,referred:true,won:true,confirmed:true,lost:false,channel:"Unknown"});
+  const self={...conversion,new_values:{...conversion.new_values!,opportunity:{conversion_route:"SELF_SERVICE"}}};
+  assert.equal(commercialResults([win,self],"o").channel,"Self-service");
+  assert.equal(commercialResults([self],"o").channel,null);
+  assert.equal(commercialResults(history,"other").confirmed,false);
+  assert.equal(commercialResults([referral,win,conversion],"o").referred,false);
+  assert.equal(commercialResults([exchange,referral,conversion],"o").confirmed,false);
+  const feedback=note("Improvement proposed","2026-01-04");
+  const report=workforce([lead],[plan,accept,feedback,feedback].map(c=>({...c,incoming_lead_id:"a"})));
+  assert.equal(report.cases[0].feedback.length,1);
+  assert.equal(report.cases[0].feedback[0].commitment,"Source 5");
+  assert.equal(report.cases[0].minutes,2880);
+  assert.equal(report.cases[0].onTime,1);
+  assert.equal(report.cases[0].feedback[0].action,lead.next_action);
+  assert.equal(report.cases[0].result.conversation,false);
 });
