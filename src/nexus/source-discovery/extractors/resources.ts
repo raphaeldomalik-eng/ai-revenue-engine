@@ -724,15 +724,25 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
       const details: string[] = [];
       for (const line of block) {
         if (/^(?:designated accessible parking spaces with posted signs|disabled or accessible parking)$/i.test(line)) continue;
+        if (/^parking drop-off point adjacent to (?:the )?entrance$/i.test(line)) {
+          details.push(line);
+          break;
+        }
         if (!/^ramp access to (?:the )?(?:hotel )?(?:bar(?: lounge)?|restaurant|entrance|reception|meeting rooms?|lobby)$/i.test(line)) break;
         details.push(line);
       }
-      if (details.length) statement = [statement, ...new Set(details)].join(". ");
+      const preceding = body.slice(0,match.index).split("\n").at(-2);
+      const approach = preceding && /^flat terrain between parking and (?:the )?entrance$/i.test(preceding) ? [preceding] : [];
+      statement = [statement, ...approach, ...new Set(details)].join(". ");
     }
     // Prefer an explicit beneficiary over an unqualified parking mention.
     // Do not convert a resident concession into free parking for all visitors.
     if (field === "parking" && match) {
+      // An accessible bay count does not establish general parking terms.
+      const prefix = body.slice(0,match.index).split("\n").at(-1) ?? "";
+      const bayCount = /\b(?:accessible|disabled|wheelchair)\s+$/i.test(prefix) && /^parking spaces?:?\s*\d+/i.test(match[0]);
       const concession = body.match(/^(?:complimentary|free) parking for (?:registered |hotel )?(?:residents|guests)(?: only)?[.]?$/im);
+      if (!concession && bayCount) continue;
       if (concession) {
         statement = concession[0];
         // Eligibility and price are separate claims. Preserve restrictions
@@ -1180,6 +1190,12 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
       ?? completePublishedUkAddress(footerText)
       ?? standalonePostcodeAddress(doc.body, venueName)
       ?? clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]);
+    // The follow-up venue contract requests IDENTITY without necessarily
+    // requesting classification. Keep title provenance on that path too.
+    if (venueName && extractors.includes("VENUE_FACTS") && !extractors.includes("SOURCE_CLASSIFICATION")) {
+      const pageTitle = clean(visibleText(tags(doc.body, "title")[0]?.inner ?? "")) ?? firstMeta(doc.body, "og:title");
+      if (pageTitle) addIdentity(out,doc,"pageTitle",pageTitle);
+    }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       if (title && !/^(?:home|homepage)$/i.test(title)) addIdentity(out, doc, "siteName", title);
     }
@@ -1302,7 +1318,10 @@ export function extractResourcesFromDocuments(documents: FetchedDocument[], extr
     }
   }
   for (const field of ["address", "siteName", "explicitVenueName"]) {
-    const values = identityFacts.filter((item) => item.fieldName === field).map((item) => String(item.value).toLowerCase());
+    const values = identityFacts.filter((item) => item.fieldName === field).map((item) => {
+      const value = String(item.value).toLowerCase();
+      return field === "address" ? value.replace(/,\s*/g," ").replace(/\s+/g," ").trim() : value;
+    });
     if (new Set(values).size > 1) merged.warnings.push(`Conflicting first-party ${field} evidence requires review.`);
   }
   return { identityFacts, publicContacts, venueFacts, imageCandidates, evidenceRefs: [...new Set(merged.evidenceRefs)], warnings: merged.warnings };
