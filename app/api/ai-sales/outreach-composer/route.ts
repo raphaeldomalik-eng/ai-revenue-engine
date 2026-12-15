@@ -38,7 +38,7 @@ export async function GET(request: Request) {
   const draftId = params.get("draftId");
   const candidateId = params.get("candidateId");
   const accountId = params.get("accountId");
-  let drafts: any = client.from("ai_outreach_drafts").select("*");
+  let drafts: any = client.from("ai_outreach_drafts").select("*").is("incoming_lead_id", null);
   if (draftId) drafts = drafts.eq("id", draftId).maybeSingle();
   else {
     if (candidateId) drafts = drafts.eq("candidate_id", candidateId);
@@ -73,14 +73,14 @@ export async function POST(request: Request) {
       if (!body.candidateId) throw new Error("PROSPECT_ID_REQUIRED");
       await assertProspectApproved(client, body.candidateId);
       if (!body.draftId || !body.accountId || !body.versionId) throw new Error("OUTREACH_COMPOSER_REVISION_INPUT_REQUIRED");
-      const { data: version, error: versionError } = await client.from("ai_outreach_draft_versions").select("sequence_stage, body_plain_text, revision_number").eq("id", body.versionId).eq("draft_id", body.draftId).single();
+      const { data: version, error: versionError } = await client.from("ai_outreach_draft_versions").select("sequence_stage, body_plain_text, revision_number, ai_outreach_drafts!inner(incoming_lead_id)").is("ai_outreach_drafts.incoming_lead_id", null).eq("id", body.versionId).eq("draft_id", body.draftId).single();
       if (versionError || !version) throw new Error("OUTREACH_COMPOSER_VERSION_NOT_FOUND");
       const input = await accountInputs(client, body.accountId, body.briefId ?? null, body.contactId ?? null, { stage: "REVISION", originalStage: version.sequence_stage, priorMessageBody: version.body_plain_text, humanInstruction: body.humanInstruction ?? null });
       return NextResponse.json(await reviseComposerDraft(client, input, body.draftId, user.id, Number(body.revisionNumber ?? version.revision_number)));
     }
     if (body.action === "review") {
       if (!body.versionId) throw new Error("OUTREACH_COMPOSER_VERSION_REQUIRED");
-      const { data: reviewVersion, error: reviewVersionError } = await client.from("ai_outreach_draft_versions").select("model_status, draft_id, ai_outreach_drafts(candidate_id)").eq("id", body.versionId).single();
+      const { data: reviewVersion, error: reviewVersionError } = await client.from("ai_outreach_draft_versions").select("model_status, draft_id, ai_outreach_drafts!inner(candidate_id,incoming_lead_id)").is("ai_outreach_drafts.incoming_lead_id", null).eq("id", body.versionId).single();
       if (reviewVersionError || !reviewVersion) throw new Error("OUTREACH_COMPOSER_VERSION_NOT_FOUND");
       if (reviewVersion.model_status === "DO_NOT_DRAFT") throw new Error("OUTREACH_COMPOSER_REVIEW_BLOCKED");
       const linkedCandidateId = body.candidateId ?? (reviewVersion as any).ai_outreach_drafts?.candidate_id;
