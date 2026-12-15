@@ -50,7 +50,14 @@ export function operatorObservation(body: Record<string, unknown>, userId: strin
 
 // A root submission may narrow its expansion budget below the default (a signed Nexus research job
 // carries its own bounds). It never widens it: the database budget and hard limits still apply.
-export async function intakeObservation(input: unknown, store: PipelineStore, expansion?: ExpansionContext, rootPolicy?: ExpansionPolicy, acceptanceRun?: string | null): Promise<IntakeResult> {
+export async function intakeObservation(
+  input: unknown,
+  store: PipelineStore,
+  expansion?: ExpansionContext,
+  rootPolicy?: ExpansionPolicy,
+  acceptanceRun?: string | null,
+  narrowedExtractors?: readonly string[] | null,
+): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
   const identity = resolveIdentity(observation, lookup);
@@ -85,8 +92,13 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
   if (recorded.outcome === "CREATED" && effectiveAction === decision.nextAction && decision.work) {
     const root = !expansion && rootPolicy && decision.work.expansion ? { ...decision.work, expansion: { ...rootPolicy } } : decision.work;
     const effectiveRun = expansion?.acceptanceRun ?? acceptanceRun ?? null;
+    const baseExtractors = Array.isArray(root.payload.requestedExtractors) ? (root.payload.requestedExtractors as string[]) : null;
+    const effectiveExtractors = baseExtractors && narrowedExtractors?.length
+      ? baseExtractors.filter((e) => narrowedExtractors.includes(e))
+      : baseExtractors;
     const submission: WorkSubmission = {
       ...root,
+      ...(effectiveExtractors?.length ? { requestedOutputs: effectiveExtractors } : {}),
       observationId: recorded.observationId,
       ...(expansion ? {
         expansion: null,
@@ -97,6 +109,7 @@ export async function intakeObservation(input: unknown, store: PipelineStore, ex
       } : {}),
       payload: {
         ...root.payload,
+        ...(effectiveExtractors?.length ? { requestedExtractors: effectiveExtractors } : {}),
         expansionMaxDepth: expansion ? expansion.expansionMaxDepth : root.expansion?.maxDepth ?? 0,
         ...(effectiveRun ? { acceptanceRun: effectiveRun } : {}),
       },

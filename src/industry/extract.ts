@@ -9,6 +9,7 @@
 // contributes its business domain only, and only as weak evidence.
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
+import { inferPerformersFromEventTitle } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
 import {
   looksLikeOrganisation, MAX_MENTIONS_PER_RESULT, MAX_ROSTER_ENTRIES, sha,
@@ -300,13 +301,38 @@ export function extractIndustryMentions(params: {
   }
 
   // Event listings already in the stored result: performers and organisers at the venue.
+  const matchOutboundArtistUrl = (performerName: string, urls: readonly string[] | undefined, performerCount: number): string | null => {
+    if (!urls?.length) return null;
+    const key = comparable(performerName);
+    if (!key) return null;
+    for (const candidate of urls) {
+      try {
+        const host = new URL(candidate).hostname.replace(/^www\./, "").toLowerCase();
+        const hostSlug = host.split(".")[0]?.replace(/[^a-z0-9]+/g, "") ?? "";
+        if (hostSlug && (hostSlug === key || hostSlug.includes(key) || key.includes(hostSlug))) return candidate;
+      } catch { /* ignore malformed URL */ }
+    }
+    return performerCount === 1 && urls.length === 1 ? urls[0]! : null;
+  };
   for (const event of params.result.eventCandidates.slice(0, 20)) {
     const url = event.sourceEventUrl;
     if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
-      for (const performer of event.performers.slice(0, 6)) {
+      const candidatePerformers = event.performers.length
+        ? event.performers
+        : inferPerformersFromEventTitle(event.title, sourceLabel);
+      const outboundUrls = event.outboundArtistUrls ?? [];
+      for (const performer of candidatePerformers.slice(0, 6)) {
         const name = listedName(performer, sourceLabel);
-        if (name) link(party(name, "CREATIVE_ENTITY", ["ARTIST"]), "PERFORMS_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Listed performer: ${event.title}`);
+        if (!name) continue;
+        const matchedRef = matchOutboundArtistUrl(name, outboundUrls, candidatePerformers.length);
+        const refNote = matchedRef ? ` [artist ref: ${matchedRef}]` : "";
+        const isFirstPartySite = Boolean(matchedRef && !/(bandcamp|spotify|soundcloud|apple|instagram|facebook|twitter|x|tiktok|youtube)\.com$/i.test(hostOf(matchedRef) ?? ""));
+        link(
+          party(name, "CREATIVE_ENTITY", ["ARTIST"], { officialUrl: isFirstPartySite ? matchedRef : null }),
+          "PERFORMS_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url,
+          `Listed performer: ${event.title}${refNote}`,
+        );
       }
       const organiser = event.organiser ? listedName(event.organiser, sourceLabel) : null;
       if (organiser && organiser.length >= 3) {

@@ -88,8 +88,14 @@ export function researchJobIntake(p: Record<string, unknown>) {
     maxBytes: 30_000_000,
     costCeilingMicroUsd: 0,
   };
+  const objective = typeof source.objective === "string" ? source.objective.toUpperCase() : null;
+  // Music live-listings / venue-programme jobs focus on events, identity, and public contact rather than commercial venue-hire facts.
+  const narrowedExtractors = venue && (objective === "LIVE_LISTINGS" || objective === "VENUE_PROGRAMME")
+    ? ["IDENTITY", "PUBLIC_CONTACT", "EVENTS"]
+    : null;
   return {
     acceptanceRun,
+    narrowedExtractors,
     policy,
     observation: {
       idempotencyKey: p.idempotencyKey,
@@ -199,7 +205,7 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors);
     const duplicate = result.observationOutcome !== "CREATED";
     return json(duplicate ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,

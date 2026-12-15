@@ -184,6 +184,7 @@ export const imageCandidatesProfile: ExtractorProfile = {
 };
 
 const EVENT_LINK = /\b(?:events?|gigs?|shows?|tour|live|whats[- ]?on|what'?s on|calendar|concerts?|programme|listings?)\b/i;
+const PRIMARY_EVENT_PATH = /\/(?:events?|gigs?|shows?|tour(?:-dates)?|live(?:-dates)?|whats[- ]?on|calendar|listings?)(\/|$)/i;
 export function eventsProfile(site?: SiteIdentity): ExtractorProfile {
   return {
     extractor: "EVENTS",
@@ -191,6 +192,14 @@ export function eventsProfile(site?: SiteIdentity): ExtractorProfile {
     priorityDimensions: [],
     strategy: "LINK_FOLLOWING",
     linkDimensions: (url, label) => (matches(EVENT_LINK, url, label) ? ["EVENTS:LISTINGS"] : []),
+    linkStrength: (url) => {
+      try {
+        const pathname = new URL(url).pathname;
+        if (PRIMARY_EVENT_PATH.test(pathname)) return 3;
+        if (/\/(?:merch|bh-merch|shop|store|hire|venue-hire|accessibility|news|blog)(\/|$)/i.test(pathname)) return 0.25;
+      } catch { /* fall through */ }
+      return 1;
+    },
     pdfDimensions: () => null,
     followUps(document, observation, open) {
       if (!open.has("EVENTS:LISTINGS") || document.kind !== "HTML") return [];
