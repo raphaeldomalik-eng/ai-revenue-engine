@@ -1,6 +1,6 @@
 import { workforce } from "../../../src/incoming-leads/workforce";
 import { qualificationEvidence } from "../../../src/incoming-leads/qualification";
-import { directProgress, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
+import { directReview, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
 import { ATTENTION_SEGMENTS, buildAttentionBoard, type AttentionLead, type AttentionSegment } from "../../../src/incoming-leads/attention";
@@ -70,11 +70,17 @@ export async function GET(request: Request) {
   }
   if (url.searchParams.get("view")==="direct-progress") {
     const result=await client.from("incoming_leads")
-      .select("id,display_name,organisation_name,owner_id,stage,lead_classification,current_intent,next_action,follow_up_at,hold_reason,product_opportunity_id,conversion_reference,highest_intent_source_category,latest_source_category,communication_policy",{count:"exact"})
+      .select("id,display_name,organisation_name,owner_id,stage,lead_classification,current_intent,next_action,follow_up_at,hold_reason,product_opportunity_id,conversion_reference,highest_intent_source_category,latest_source_category,identity_review_state,communication_policy",{count:"exact"})
       .eq("is_test",false).in("highest_intent_source_category",["DEMO_REQUEST","TALK_TO_SALES"]).limit(1000);
     if (result.error || !result.data || result.count!==result.data.length)
       return NextResponse.json({message:"Complete direct enquiry totals unavailable."},{status:503});
-    return NextResponse.json(directProgress(result.data),{headers:{"Cache-Control":"private, no-store"}});
+    const ids=directReview(result.data,null).decisions.map(d=>d.leadId);
+    const sources=ids.length?await client.from("incoming_submissions")
+      .select("incoming_lead_id,source_category,occurred_at,product_code,processing_state,environment,is_test",{count:"exact"})
+      .in("incoming_lead_id",ids).eq("is_test",false).eq("environment","PRODUCTION")
+      .in("source_category",["TALK_TO_SALES","DEMO_REQUEST"]).limit(1000):{error:null,data:[],count:0};
+    const evidence=sources.error||!sources.data||sources.data.length!==sources.count?null:sources.data;
+    return NextResponse.json(directReview(result.data,evidence),{headers:{"Cache-Control":"private, no-store"}});
   }
   const leadId = url.searchParams.get("leadId");
   if (leadId) {

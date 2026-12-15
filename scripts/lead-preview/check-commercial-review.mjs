@@ -30,6 +30,6 @@ if(process.env.GITHUB_ACTIONS==="true" && process.env.GITHUB_HEAD_REF==="codex/a
   await import("./qualification.ts");
 }
 
-if(process.env.GITHUB_ACTIONS==="true" && ["codex/aire-123-commercial-learning","codex/aire-123-commercial-value","codex/aire-123-run-inspection"].includes(process.env.GITHUB_HEAD_REF)){
+if(process.env.GITHUB_ACTIONS==="true" && ["codex/aire-123-commercial-learning","codex/aire-123-commercial-value","codex/aire-123-run-inspection","codex/aire-123-supervised-review"].includes(process.env.GITHUB_HEAD_REF)){
   await import("./commercial-learning.ts");
 }

@@ -67,20 +67,39 @@ export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,us
   </section>;
 }
 
+function useReportGeneration(reset:()=>void){
+  const generation=useRef(0);
+  const clear=useRef(reset);
+  useEffect(()=>{clear.current=reset;},[reset]);
+  useEffect(()=>{
+    const invalidate=()=>{generation.current++;clear.current();};
+    window.addEventListener("incoming-lead-updated",invalidate);
+    const restore=(e:PageTransitionEvent)=>{if(e.persisted)invalidate();};
+    window.addEventListener("pageshow",restore);
+    return ()=>{generation.current++;window.removeEventListener("pageshow",restore);window.removeEventListener("incoming-lead-updated",invalidate);};
+  },[]);
+  return generation;
+}
+
 export function DirectProgress() {
-  const [report,setReport]=useState<ReturnType<typeof import("../../../src/incoming-leads/commercial-review").directProgress>>();
+  const [report,setReport]=useState<ReturnType<typeof import("../../../src/incoming-leads/commercial-review").directReview>>();
   const [status,setStatus]=useState("");
+  const generation=useReportGeneration(()=>{setReport(undefined);setStatus("Work changed. Refresh direct enquiries.");});
   async function read(){
+    const request=++generation.current;
     setStatus("Loading");
     setReport(undefined);
     try {
       const res=await fetch("/api/incoming-leads?view=direct-progress",{cache:"no-store"});
+      if(request!==generation.current)return;
+      if(res.status===403||res.status===401)return setStatus("Access denied.");
       if(!res.ok) throw new Error();
       const data=await res.json();
+      if(request!==generation.current)return;
       if(!Array.isArray(data.decisions)) throw new Error();
       setReport(data);
       setStatus("");
-    } catch { setStatus("Complete direct enquiry figures unavailable."); }
+    } catch { if(request===generation.current)setStatus("Complete direct enquiry figures unavailable."); }
   }
   return <><WorkQueue/><section className="incoming-detail-card" aria-label="Direct sales enquiries">
     <button type="button" className="operator-button secondary" disabled={status==="Loading"} onClick={()=>void read()}>
@@ -92,7 +111,10 @@ export function DirectProgress() {
       <p>{report.opportunities} distinct linked opportunities · {report.converted} recorded conversions, {report.referenced} with a reference. Revenue and conversations require separate evidence.</p>
       {report.decisions.length>0 && <><strong>Next decisions · up to five</strong>
         <ol>{report.decisions.map(d=><li key={d.leadId}><a className="table-action" href={"/operator/incoming-leads/"+encodeURIComponent(d.leadId)}>{d.organisation} · {d.name}</a>
-          <p>{d.why} {d.nextStep}</p></li>)}</ol></>}
+          <p>{d.evidence===null?"Source history unavailable.":d.evidence?.length?d.evidence.map(e=>e.request+" · "+e.product+" · "+new Date(e.date).toLocaleDateString("en-GB",{timeZone:"UTC"})).join(" / "):"No matching processed enquiry found."}</p>
+          <p>Suggested review · {d.review}</p>
+          <p>Proposed responsibility · {d.role} · {d.assigned?"Owner assigned":"Awaiting allocation"}</p>
+          <p>{d.missing?.length?"Plan needs "+d.missing.join(", ")+".":"Check acceptance in the work plan."} Record the decision and evidence in the case. No contact is authorised by this review.</p></li>)}</ol></>}
     </>}
   </section></>;
 }
@@ -133,18 +155,11 @@ function CommercialResults({cases:rows,forecasts}:Pick<Queue,"cases"|"forecasts"
 }
 function WorkQueue(){
   const [data,setData]=useState<Queue>();
-  const generation=useRef(0);
+  const generation=useReportGeneration(()=>{setData(undefined);setStatus("Work changed. Refresh responsibilities.");});
   const [status,setStatus]=useState("");
   const [role,setRole]=useState("");
   const [state,setState]=useState("");
   const [mine,setMine]=useState(false);
-  useEffect(()=>{
-    const invalidate=()=>{generation.current++;setData(undefined);setStatus("Work changed. Refresh responsibilities.");};
-    window.addEventListener("incoming-lead-updated",invalidate);
-    const restore=(e:PageTransitionEvent)=>{if(e.persisted)invalidate();};
-    window.addEventListener("pageshow",restore);
-    return ()=>{generation.current++;window.removeEventListener("pageshow",restore);window.removeEventListener("incoming-lead-updated",invalidate);};
-  },[]);
   async function read(){
     const request=++generation.current;
     setStatus("Loading");setData(undefined);

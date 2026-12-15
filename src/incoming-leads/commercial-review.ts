@@ -158,3 +158,32 @@ export function routeWork(lead:AttentionLead & {account_id?:string|null}, work:R
     return decision("Buyer & Contact Researcher","Verify the buyer and contact route without sending.",research.id);
   return decision("Sales Engagement","Prepare an internal engagement brief and verify consent and suppression before requesting approval.",research.id);
 }
+
+
+type DirectSource={incoming_lead_id:string;source_category:string;occurred_at:string;
+  product_code:string;processing_state:string;environment:string;is_test:boolean};
+
+// S9 OW-02/08. A retained enquiry is evidence of a request only.
+export function directReview(rows:(AttentionLead & {identity_review_state?:string|null;conversion_reference?:string|null})[],
+  sources:DirectSource[]|null,now=new Date()){
+  const report=directProgress(rows,now);
+  const decisions=report.decisions.map(decision=>{
+    const lead=rows.find(row=>row.id===decision.leadId)!;
+    const evidence=sources?.filter(s=>s.incoming_lead_id===lead.id && s.is_test===false &&
+      s.environment==="PRODUCTION" && s.processing_state==="PROCESSED" &&
+      ["TALK_TO_SALES","DEMO_REQUEST"].includes(s.source_category) && Number.isFinite(Date.parse(s.occurred_at)))
+      .sort((a,b)=>Date.parse(b.occurred_at)-Date.parse(a.occurred_at))
+      .map(s=>({date:s.occurred_at,product:s.product_code,request:s.source_category==="TALK_TO_SALES"?"Sales enquiry":"Demo request"}))??null;
+    const resolved=lead.identity_review_state==="RESOLVED";
+    const matched=evidence?.some(e=>e.request===(lead.highest_intent_source_category==="TALK_TO_SALES"?"Sales enquiry":"Demo request"));
+    const review=!resolved?"Resolve the organisation and buyer identity before qualification.":
+      !matched?"Reconcile the missing source with the retained timeline before qualification.":
+      evidence!.length>1?"Compare the requests and prior activity. Check whether they reflect one buying need.":
+      "Check the demo request against prior activity and confirm whether the need is still current.";
+    const missing=[!lead.owner_id&&"owner",!lead.next_action?.trim()&&"next action",
+      !Number.isFinite(Date.parse(lead.follow_up_at??""))&&"follow-up date"].filter(Boolean);
+    return {...decision,evidence,review,role:!resolved?"Discovery & Identity Team":!matched?"RevOps & Learning":"Inbound & Response Agent",
+      missing,assigned:!!lead.owner_id};
+  });
+  return {...report,decisions};
+}
