@@ -29,6 +29,7 @@
     "nexus.source-discovery-result.v2",
     "nexus.source-entity-classification.v1",
     "nexus.entity-change.v1",
+    "nexus.aire-venue-catalogue.v1",
     "nexus.research-refresh.v1",
     "nexus.profile-event.v1",
     "event-suite.claim-verified.v1",
