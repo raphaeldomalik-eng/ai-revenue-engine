@@ -75,9 +75,22 @@ export async function GET(request: Request) {
       lead.account_id ? client.from("research_evidence").select("id,evidence_type,claim,source_url,source_title,observed_at,confidence,created_at").eq("account_id", lead.account_id).order("created_at", { ascending: false }).limit(25) : Promise.resolve({ data: [], error: null }),
     ]);
     if (account.error || contact.error || opportunity.error || evidence.error) return NextResponse.json({ message: "Incoming lead enrichment evidence is unavailable." }, { status: 503 });
+    // Only explicitly reviewed same-opportunity referrals. Never join on organisation alone.
+    let responses=null;
+    let responseState="disabled";
+    if(process.env.AIRE_RESPONSE_REVIEW_ENABLED==="true" && ["ADMIN","OPERATOR"].includes(access.access)
+      && opportunity.data?.id && opportunity.data.id===lead.product_opportunity_id) {
+      try {
+        const linked=await client.from("outreach_responses").select("id,kind,decision,opportunity_id,observed_at")
+          .eq("opportunity_id",opportunity.data.id).eq("decision","REFERRED").eq("kind","interested")
+          .order("observed_at",{ascending:false}).limit(10);
+        if(linked.error || !Array.isArray(linked.data)) responseState="unavailable";
+        else {responseState="checked";responses=linked.data;}
+      } catch {responseState="unavailable";}
+    }
     const candidates = lead.account_id ? await client.from('product_opportunities').select('id,stage').eq('account_id',lead.account_id).eq('product_id',lead.product_id).not('stage','in','(converted,disqualified,lost)') : {data:[],error:null};
     if (candidates.error) return NextResponse.json({message:'Opportunity candidates are unavailable.'},{status:503});
-    return NextResponse.json({ access: access.access, userId: access.userId, lead, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
+    return NextResponse.json({ access: access.access, userId: access.userId, lead, responses, responseState, changes: changes ?? [], notes: notes ?? [], submissions: submissions ?? [], activities: activities ?? [], members: members ?? [], account: account.data, contact: contact.data, opportunity: opportunity.data, opportunityCandidates:candidates.data??[], evidence: evidence.data ?? [] });
   }
 
   if (url.searchParams.get("view") === "today") {

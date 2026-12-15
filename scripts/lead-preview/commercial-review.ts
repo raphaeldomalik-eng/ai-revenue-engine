@@ -38,7 +38,7 @@ try {
         lead:(await tx.query("select * from incoming_leads where id=$1",[id])).rows[0],
         changes:(await tx.query("select * from incoming_lead_changes where incoming_lead_id=$1 order by created_at desc",[id])).rows,
         members:(await tx.query("select * from revenue_members")).rows,
-        submissions:[],activities:[],notes:[],evidence:[],userId:user,access:user===viewerId?"VIEWER":"OPERATOR"
+        submissions:(await tx.query("select * from incoming_submissions where incoming_lead_id=$1",[id])).rows,activities:[],notes:[],evidence:[],userId:user,access:user===viewerId?"VIEWER":"OPERATOR"
       }));
       return route.fulfill({json});
     });
@@ -46,20 +46,23 @@ try {
     await page.goto(url);
     const panel=page.getByRole("region",{name:"Commercial responsibility"});
     await expect(panel).toContainText("Awaiting acceptance");
+    await expect(panel).toContainText("Supporting evidence · demo request");
     await panel.locator("textarea").fill("Demo request verified in fixture");
     await panel.getByText("Accept responsibility",{exact:true}).click();
     await expect(panel.locator("select")).toBeVisible();
     await page.reload();
+    await expect(panel).toContainText("Demo request verified in fixture");
     await panel.locator("select").selectOption({label:"Next step agreed"});
     await panel.locator("textarea").fill("Fixture decision 1");
     await panel.getByText("Record outcome",{exact:true}).click();
     await expect(panel).toContainText("Outcome recorded");
+    await expect(panel).toContainText("Review the reported result");
     await update(adminId,"SET_WORK_PLAN",{...plan,ownerId:adminId});
     await page.reload();
     await expect(panel).toContainText("Awaiting acceptance");
     await expect(panel.locator("button")).toHaveCount(0);
     await panel.locator("summary").click();
-    await expect(panel.getByText(/Fixture decision 1/)).toBeVisible();
+    await expect(panel.locator("details").getByText(/Fixture decision 1/)).toBeVisible();
     user=viewerId;
     await page.reload();
     await expect(panel).toBeVisible();

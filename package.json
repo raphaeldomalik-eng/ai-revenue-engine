@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/**/*.test.ts",
     "test:e2e": "playwright test",
+    "postcheck": "node scripts/lead-preview/check-commercial-review.mjs",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build"
   },
   "dependencies": {

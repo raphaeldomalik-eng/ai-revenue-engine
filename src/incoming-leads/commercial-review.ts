@@ -5,7 +5,7 @@ export type Change = {
   id:string; actor_id:string; action:string; created_at:string;
   previous_values?:AttentionLead; new_values?:AttentionLead & {note?:string};
 };
-export const results = ["Next step agreed","Awaiting evidence","Decision needed","No further action"] as const;
+export const results = ["Next step agreed","Awaiting evidence","Decision needed","No further action","Qualified conversation reported","Referral requested","Objection recorded","Proposal reviewed","Loss reason recorded"] as const;
 const prefix = "Work review · ";
 export function reviewNote(plan:string, decision:string, evidence:string) {
   return prefix+plan+" · "+decision+" · "+evidence.trim();
@@ -34,7 +34,7 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
   let plan:Change|undefined;
   let accepted:Change|undefined;
   let outcome:Change|undefined;
-  const completed:{decision:string;evidence:string;at:string;owner:string;action:string}[]=[];
+  const completed:{decision:string;evidence:string;at:string;owner:string;action:string;planId:string}[]=[];
   for(const row of history) {
     if(row.action!=="ADD_NOTE") {
       if(row.action==="SET_WORK_PLAN" || (plan && (!row.new_values || !plan.new_values ||
@@ -55,14 +55,14 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
     if(decision==="Accepted" && !accepted) accepted=row;
     else if(accepted && Date.parse(accepted.created_at)<Date.parse(row.created_at) && results.some(v=>v===decision)) {
       outcome=row;
-      completed.push({decision,evidence,at:row.created_at,owner:row.actor_id,action:snapshot.next_action});
+      completed.push({decision,evidence,at:row.created_at,owner:row.actor_id,action:snapshot.next_action,planId:plan.id});
     }
   }
   const current=!blocked && lead.owner_id && lead.next_action?.trim() && lead.follow_up_at &&
     plan && samePlan(plan.new_values,lead) ? plan:undefined;
   const status=blocked?"Restricted":!lead.owner_id?"Unassigned":!current?"Confirm work plan":
     outcome?"Outcome recorded":accepted?"Accepted":"Awaiting acceptance";
-  return {role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
+  return {acceptance:current && accepted ? accepted.new_values?.note?.split(' · ').slice(3).join(' · ') : undefined,role,goal,status,planId:current?.id,assignedBy:current?.actor_id,completed,
     why:attention?.why || (lead.product_opportunity_id?"Linked opportunity on record.":"Review the recorded lead history."),
     next:blocked?goal:outcome && current?"Review the result and update the plan or stage.":attention?.nextStep || lead.next_action || "Set a dated work plan."};
 }
@@ -85,4 +85,51 @@ export function directProgress(rows:(AttentionLead & {conversion_reference?:stri
     decisions:active.map(l=>assessLeadAttention(l,now)).filter(item=>item!==null)
       .sort((a,b)=>a.rank-b.rank || (a.dueAt??"~").localeCompare(b.dueAt??"~") || a.leadId.localeCompare(b.leadId))
       .slice(0,5).map(({leadId,name,organisation,why,nextStep})=>({leadId,name,organisation,why,nextStep}))};
+}
+
+export type Signals = {
+  submissions?:{id:string;source_category:string;occurred_at:string}[];
+  evidence?:{id:string;claim?:string;observed_at?:string;source_title?:string}[];
+  contact?:{verification_status?:string}|null;
+  opportunity?:{id:string;stage:string;next_action?:string}|null;
+  responses?:{id:string;kind:string;decision:string;opportunity_id:string;observed_at:string}[]|null;
+  responseState?:"unavailable"|"disabled"|"checked";
+};
+
+export function routeWork(lead:AttentionLead & {account_id?:string|null}, work:ReturnType<typeof commercialReview>, signals:Signals){
+  const intake=signals.submissions?.find(s=>s.id && s.source_category);
+  const research=signals.evidence?.find(e=>e.id && e.claim?.trim());
+  const opportunity=lead.product_opportunity_id && signals.opportunity?.id===lead.product_opportunity_id ? signals.opportunity:null;
+  const referral=opportunity && signals.responses?.find(r=>r.id && r.opportunity_id===opportunity.id &&
+    r.decision==="REFERRED" && r.kind==="interested");
+  const source=intake ? intake.source_category.toLowerCase().replaceAll("_"," ")+" · "+intake.id : "Lead record · "+lead.id;
+  const last=work.completed.at(-1);
+  const decision=(role:string,action:string,proof=source,guard=false)=>({role,action,proof,guard,
+    reference:research?.claim?.slice(0,280),researchId:research?.id,referral:referral?.id});
+  if(work.status==="Restricted") return decision("Human Commercial Owner",work.goal,source,true);
+  if(leadSegment(lead)!=="NEW_PROSPECT") return decision("Inbound & Response Agent","Review the service request separately from sales.",source,true);
+  if(signals.responseState==="unavailable") return decision("RevOps & Learning","Resolve missing response evidence before further engagement.",source,true);
+  if(work.status==="Outcome recorded" && last){
+    if(last.decision==="Decision needed" || last.decision==="Referral requested")
+      return decision("Human Commercial Owner","Refer the documented decision to Don and record his disposition.",last.evidence,true);
+    if(last.decision==="Awaiting evidence") return decision("Commercial Researcher","Reconcile missing evidence before qualification.",last.evidence,true);
+    if(last.decision==="No further action" || last.decision==="Loss reason recorded")
+      return decision("RevOps & Learning","Review closure and retain the learning. Do not restart engagement.",last.evidence,true);
+    if(last.decision==="Objection recorded") return decision("Marketing Planner","Prepare an internal response brief for review.",last.evidence,true);
+    return decision("Opportunity Manager","Review the reported result and verify stage evidence before progression.",last.evidence);
+  }
+  if(lead.product_opportunity_id && !opportunity) return decision("RevOps & Learning","Reconcile the missing opportunity record.",source,true);
+  if(opportunity){
+    if(["lost","disqualified","converted"].includes(opportunity.stage))
+      return decision("RevOps & Learning","Check the terminal stage and disposition against its evidence.",opportunity.id,true);
+    return decision("Opportunity Manager",referral?"Review the positive response with Don and confirm a dated milestone.":
+      "Review the "+opportunity.stage.replaceAll("_"," ")+" opportunity and confirm a dated milestone.",
+      referral?"Reviewed referral · "+referral.id:"Opportunity · "+opportunity.id);
+  }
+  if(!lead.account_id) return decision("Discovery & Identity Team","Confirm the organisation from retained records before qualification.");
+  if(lead.lead_classification!=="GENUINE_PROSPECT") return decision("Inbound & Response Agent","Verify fit, prior contact and permitted treatment.");
+  if(!research) return decision("Commercial Researcher","Review retained sources for buyer needs and counter-evidence.");
+  if(signals.contact?.verification_status?.toUpperCase()!=="VERIFIED")
+    return decision("Buyer & Contact Researcher","Verify the buyer and contact route without sending.",research.id);
+  return decision("Sales Engagement","Prepare an internal engagement brief and verify consent and suppression before requesting approval.",research.id);
 }

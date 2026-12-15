@@ -1,22 +1,33 @@
 "use client";
 import { useState } from "react";
-import { commercialReview, results, reviewNote, type Change } from "../../../src/incoming-leads/commercial-review";
+import { commercialReview, routeWork, type Signals, results, reviewNote, type Change } from "../../../src/incoming-leads/commercial-review";
 import type { AttentionLead } from "../../../src/incoming-leads/attention";
 
-export function CommercialReview({lead,changes,userId,members,disabled,save}:{
-  lead:AttentionLead;changes:Change[];userId?:string;members:{user_id:string;display_name?:string}[];
+export function CommercialReview({signals,prepare,lead,changes,userId,members,disabled,save}:{
+  signals:Signals;prepare:(value:string)=>void;lead:AttentionLead;changes:Change[];userId?:string;members:{user_id:string;display_name?:string}[];
   disabled:boolean;save:(action:string,value:Record<string,unknown>)=>Promise<void>;
 }) {
   const work=commercialReview(lead,changes);
+  const route=routeWork(lead,work,signals);
   const [evidence,setEvidence]=useState("");
   const [decision,setDecision]=useState("");
   const label=(id?:string|null)=>!id?"Unassigned":id===userId?"You":members.find(m=>m.user_id===id)?.display_name||"Teammate "+id.slice(0,8);
   const accept=work.status==="Awaiting acceptance";
   const own=!!userId && lead.owner_id===userId;
   return <section className="attention-next-step" aria-label="Commercial responsibility">
-    <strong>{work.role} · {work.status}</strong>
-    <p>{work.goal} {work.why}</p>
-    <p>Recommended next step — {work.next}</p>
+    <strong>{route.role} · {work.status}</strong>
+    <p>{route.guard?route.action:work.goal+" "+work.why}</p>
+    <p style={{overflowWrap:"anywhere"}}>Supporting evidence · {route.proof}</p>
+    {route.reference && <p>Research · {route.reference} <small>{route.researchId}</small></p>}
+    {signals.responseState==="disabled" && lead.product_opportunity_id && <p>Response history unavailable in this view.</p>}
+    {signals.responseState==="checked" && !route.referral && <p>No reviewed referral linked to this opportunity.</p>}
+    {!route.guard && <p>Recommended next step — {route.action}</p>}
+    {work.planId && <p>Agreed action · {lead.next_action}</p>}
+    {work.acceptance && <p>Accepted on the basis of {work.acceptance}</p>}
+    {!disabled && work.status!=="Restricted" && !work.planId &&
+      <button type="button" className="operator-button secondary" onClick={()=>prepare(route.role+" — "+route.action+" ["+route.proof.slice(0,160)+"]")}>
+        Use in work plan</button>}
+    {work.status==="Outcome recorded" && <p>Review the result below and save a new work plan to hand responsibility on.</p>}
     <p>{work.assignedBy && <>Assigned by {label(work.assignedBy)} · </>}Responsible owner — {label(lead.owner_id)}
       {lead.follow_up_at && <> · Due {new Date(lead.follow_up_at).toLocaleString()}</>}</p>
     {work.status==="Confirm work plan" && <p>Save the current plan below before accepting responsibility.</p>}
@@ -28,7 +39,8 @@ export function CommercialReview({lead,changes,userId,members,disabled,save}:{
       <label>{accept?"Reason and supporting evidence":"Evidence reference and what changed"}
         <textarea value={evidence} maxLength={700} onChange={e=>setEvidence(e.target.value)} /></label>
       <button type="button" className="operator-button" disabled={!evidence.trim()||(!accept&&!decision)}
-        onClick={()=>void save("ADD_NOTE",{note:reviewNote(work.planId!,accept?"Accepted":decision,evidence)})}>
+        onClick={()=>void save("ADD_NOTE",{note:reviewNote(work.planId!,accept?"Accepted":decision,
+          evidence.trim()+" · "+route.role+" · "+route.proof.slice(0,180))})}>
         {accept?"Accept responsibility":"Record outcome"}</button>
       <p>Review notes preserve the current stage and due date. Update the plan separately. No message is sent.</p>
     </fieldset>}

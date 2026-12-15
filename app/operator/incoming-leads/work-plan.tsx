@@ -1,10 +1,10 @@
 "use client";
 import { CommercialReview } from './commercial-review';
-import type { Change } from '../../../src/incoming-leads/commercial-review';
+import type { Change, Signals } from '../../../src/incoming-leads/commercial-review';
 import type { AttentionLead } from '../../../src/incoming-leads/attention';
 import { useState } from 'react';
 
-type Data = { userId?:string; changes?:Change[]; lead: Record<string, any>; members: Record<string, any>[]; opportunity?: Record<string, any> | null; opportunityCandidates?: Record<string, any>[] };
+type Data = Omit<Signals,'opportunity'> & { userId?:string; changes?:Change[]; lead: Record<string, any>; members: Record<string, any>[]; opportunity?: Record<string, any> | null; opportunityCandidates?: Record<string, any>[] };
 const nextStages: Record<string,string[]> = { identified:['qualified','nurture','disqualified'],qualified:['contacted','demo_scheduled','nurture','lost','disqualified'],contacted:['demo_scheduled','proposal','nurture','lost','disqualified'],demo_scheduled:['proposal','nurture','lost','disqualified'],proposal:['converted','lost','nurture'],nurture:['qualified','lost','disqualified'] };
 const plainErrors: Record<string,string> = {
   INCOMING_LEAD_CONTACT_EVIDENCE_INVALID: 'Contact evidence was not saved: the contact time must be in the past and the channel must be phone, in person, video or a previously sent email.',
@@ -32,7 +32,7 @@ export function LeadWorkPlan({data,readOnly,onUpdated}:{data:Data;readOnly:boole
   };
   const customer=lead.lead_classification==='EXISTING_CUSTOMER'||lead.stage==='TRIAL_ACTIVE';
   return <section className="lead-work-plan"><h3>{customer?'Customer / trial service follow-up':'Ownership and next action'}</h3>
-    <CommercialReview key={JSON.stringify([lead.id,lead.updated_at,data.changes?.[0]?.id])}
+    <CommercialReview signals={data as Signals} prepare={setAction} key={JSON.stringify([lead.id,lead.updated_at,data.changes?.[0]?.id])}
       lead={lead as AttentionLead} members={members as {user_id:string;display_name?:string}[]} changes={data.changes??[]}
       userId={data.userId} disabled={readOnly||busy} save={save} />
     {!lead.owner_id?<p className="incoming-read-only">Unassigned review queue — an eligible owner must accept this work.</p>:null}

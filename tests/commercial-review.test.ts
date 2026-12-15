@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
+import { routeWork, directProgress, commercialReview, reviewNote, type Change } from "../src/incoming-leads/commercial-review.ts";
 
 const lead={id:"a",owner_id:"owner",stage:"NEW",next_action:"Verify need",follow_up_at:"2030-01-01T12:00:00Z",lead_classification:"GENUINE_PROSPECT"};
 const plan:Change={id:"plan",actor_id:"director",action:"SET_WORK_PLAN",created_at:"2026-01-01",new_values:lead};
@@ -48,4 +48,30 @@ test("direct progression separates service, holds, unassigned work and reference
 test("same UTC deadline survives database and browser formats but time changes invalidate",()=>{
   assert.equal(commercialReview({...lead,follow_up_at:"2030-01-01T12:00:00.000+00:00"},[plan,accept]).status,"Accepted");
   assert.equal(commercialReview({...lead,follow_up_at:"2030-01-01T12:01:00Z"},[plan,accept]).status,"Confirm work plan");
+});
+
+test("retained research routes internal work without converting it to contact permission",()=>{
+  const l={...lead,account_id:"account"};
+  const w=commercialReview(l,[]);
+  const evidence=[{id:"source",claim:"Ticket desk needs review"}];
+  assert.equal(routeWork(l,w,{}).role,"Commercial Researcher");
+  assert.equal(routeWork(l,w,{evidence}).role,"Buyer & Contact Researcher");
+  assert.equal(routeWork(l,w,{evidence,contact:{verification_status:"VERIFIED"}}).role,"Sales Engagement");
+  assert.equal(routeWork({...l,stage:"TRIAL_ACTIVE"},w,{evidence}).guard,true);
+});
+test("only reviewed positive referrals on the same opportunity inform progression",()=>{
+  const l={...lead,product_opportunity_id:"opp"};
+  const w=commercialReview(l,[]);
+  const opportunity={id:"opp",stage:"proposal"};
+  const r={kind:"interested",decision:"REFERRED",opportunity_id:"opp",id:"r",observed_at:"2026-01-01"};
+  for(const wrong of [{...r,opportunity_id:"other"},{...r,decision:"DISMISSED"},{...r,kind:"ambiguous"}]){
+    assert.equal(routeWork(l,w,{opportunity,responses:[wrong]}).referral,undefined);
+  }
+  assert.equal(routeWork(l,w,{opportunity,responses:[r]}).referral,"r");
+  assert.equal(routeWork(l,w,{responseState:"unavailable"}).guard,true);
+  assert.equal(routeWork(l,w,{opportunity:{...opportunity,stage:"lost"}}).guard,true);
+});
+test("recorded exceptions are routed to a human for decision",()=>{
+  const review=commercialReview(lead,[plan,accept,note("Decision needed","2026-01-04")]);
+  assert.equal(routeWork(lead,review,{}).role,"Human Commercial Owner");
 });
