@@ -139,6 +139,19 @@ test("P6 retained evidence: title performer safeguards, URL-path dates, Bandcamp
         sourceFingerprint: createHash("sha256").update("hb-1").digest("hex"),
         observedAt: "2026-12-15T03:04:35.000Z",
       },
+      {
+        // Retained earlhaigclub.com shape: the calendar plugin publishes "performer": "Organization".
+        title: "The Specials Ltd",
+        sourceEventUrl: "https://earlhaigclub.com/event/the-specials-ltd/",
+        sourcePageUrl: "https://earlhaigclub.com/events/",
+        startAt: "2027-01-16T19:00:00.000Z",
+        performers: ["Organization"],
+        organiser: null,
+        outboundArtistUrls: [],
+        ticketUrl: null,
+        sourceFingerprint: createHash("sha256").update("eh-1").digest("hex"),
+        observedAt: "2026-10-29T05:00:00.000Z",
+      },
     ],
   };
 
@@ -154,6 +167,9 @@ test("P6 retained evidence: title performer safeguards, URL-path dates, Bandcamp
   assert.match(aidan!.excerpt ?? "", /https:\/\/aidanbaker\.bandcamp\.com\//, "Bandcamp artist ref preserved in evidence excerpt");
   const del = industry.mentions.find((m) => "name" in m.from && m.from.name === "Del Bromham");
   assert.ok(del, "Del Bromham extracted from title with safeguards");
+  const specials = industry.mentions.find((m) => "name" in m.from && m.from.name === "The Specials Ltd");
+  assert.ok(specials, "a schema-type placeholder performer does not suppress the title fallback");
+  assert.equal(industry.mentions.some((m) => "name" in m.from && /^organi[sz]ation$/i.test(m.from.name)), false, "no artist named after a schema type");
 
   // 4. Concorde 2 self-referencing organiser must not spawn a STOPPED WEBSITE_RESOLUTION job, and governed EVENTS read returns occurrences.
   const db = await createPreviewDatabase();

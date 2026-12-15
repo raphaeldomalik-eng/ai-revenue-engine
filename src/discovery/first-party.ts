@@ -30,6 +30,14 @@ const comparableTitle = (value: string) => value.toLowerCase().replace(/^the\s+/
  * so only plausible multi-word act names or explicit multi-act bills (`+` / `with`) are proposed as
  * unverified advertised performers.
  */
+// Some venue calendars (WordPress event plugins) publish the JSON-LD performer as a bare schema type
+// ("performer": "Organization") rather than a name. Such a token names nobody, so it must not count as
+// a structured performer, or it suppresses the title fallback and the venue yields no artists.
+const PERFORMER_PLACEHOLDER = /^(?:organi[sz]ation|person|performer|performing ?group|music ?group|thing|tba|tbc)$/i;
+export function namedPerformers(performers: readonly string[]): string[] {
+  return performers.filter((p) => !PERFORMER_PLACEHOLDER.test(p.replace(/\s+/g, " ").trim()));
+}
+
 export function inferPerformersFromEventTitle(title: string, venueLabel: string | null): string[] {
   const cleaned = title.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
   if (!cleaned || cleaned.length < 3 || cleaned.length > 120) return [];
@@ -81,10 +89,11 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
     // A venue's own site inherits the venue; an artist's own site inherits the performer
     // (nexus.source-entity-classification.v1 inheritance directives). Nothing else is inherited.
     const venueLabel = candidate.venueText ?? (venueSite ? subject?.label ?? null : null);
-    const inferredFromTitle = !candidate.performers.length && venueSite
+    const listed = namedPerformers(candidate.performers);
+    const inferredFromTitle = !listed.length && venueSite
       ? inferPerformersFromEventTitle(candidate.title, venueLabel)
       : [];
-    const performerNames = candidate.performers.length ? candidate.performers : inferredFromTitle;
+    const performerNames = listed.length ? listed : inferredFromTitle;
     const performers: PerformerRef[] = performerNames.length
       ? performerNames.slice(0, 20).map((name) => ({ name: name.slice(0, 200), provider: null, providerId: null, officialUrl: null, genres: [] }))
       : artistSite && subject?.label ? [{ name: subject.label, provider: null, providerId: null, officialUrl: subject.sourceUrl, genres: [] }] : [];
