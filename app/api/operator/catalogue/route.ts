@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {fetchResourcesProviderBudgetStatus} from "../../../../src/nexus/resources-provider-budget-view.ts";
 import { createServerSupabaseClient } from "../../../../src/lib/supabase-server";
+import { readVenueCatalogueGateway, venueCatalogueGatewayRequested } from "../../../../src/nexus/venue-catalogue-gateway";
 import {
   readCatalogueProjection,
   queryCataloguePage,
@@ -68,12 +69,14 @@ export async function GET(request: Request) {
   if ("error" in access && access.error) return access.error;
 
   const url = new URL(request.url);
+  const gateway = venueCatalogueGatewayRequested();
   if (url.searchParams.get('view') === 'provider-budgets') {
+    if (gateway) return NextResponse.json({resourcesProviders:null},{headers:{"Cache-Control":"private, no-store"}});
     return NextResponse.json({resourcesProviders:await fetchResourcesProviderBudgetStatus()});
   }
 
   const scoped=Boolean(process.env.AIRE_CATALOGUE_READ_URL || process.env.AIRE_CATALOGUE_READ_ROLE);
-  if (!scoped && !isDbConfigured()) {
+  if (!gateway && !scoped && !isDbConfigured()) {
     return NextResponse.json(
       { code: "DATABASE_UNCONFIGURED", message: "Production database is not configured. Failing closed." },
       { status: 503 }
@@ -84,14 +87,17 @@ export async function GET(request: Request) {
   // Single entity detail fetch
   if (externalRef && url.searchParams.get("view") === "detail") {
     try {
-      const entity = scoped?(await readCatalogueProjection({},externalRef)).entity:await fetchCatalogueItem(externalRef);
+      const entity = gateway
+        ? (await readVenueCatalogueGateway({}, externalRef, { provider: url.searchParams.get("provider") || undefined })).entity
+        : scoped ? (await readCatalogueProjection({},externalRef)).entity : await fetchCatalogueItem(externalRef);
       if (!entity) {
         return NextResponse.json({ message: "Entity not found in Catalogue." }, { status: 404 });
       }
-      const budgets = scoped?null:await fetchCatalogueBudgets();
-      return NextResponse.json({ access: access.access, entity, budgets });
+      const budgets = gateway || scoped ? null : await fetchCatalogueBudgets();
+      return NextResponse.json({ access: access.access, entity, budgets, ...(gateway ? {readOnly:true} : {}) },
+        gateway ? {headers:{"Cache-Control":"private, no-store"}} : undefined);
     } catch (err) {
-      const isUnconfigured = (err as Error)?.message?.includes("DATABASE_UNCONFIGURED");
+      const isUnconfigured = gateway || (err as Error)?.message?.includes("DATABASE_UNCONFIGURED");
       return NextResponse.json(
         { code: isUnconfigured ? "DATABASE_UNCONFIGURED" : "CATALOGUE_DATA_ERROR", message: "Catalogue data could not be fetched." },
         { status: isUnconfigured ? 503 : 500 }
@@ -219,6 +225,11 @@ export async function GET(request: Request) {
   if (sortOrder === "asc" || sortOrder === "desc") filters.sortOrder = sortOrder;
 
   try {
+    if (gateway) {
+      const pageData = await readVenueCatalogueGateway(filters);
+      return NextResponse.json({...pageData,access:access.access,view:"catalogue",readOnly:true,budgets:null,saved},
+        {headers:{"Cache-Control":"private, no-store"}});
+    }
     if(scoped){
       const pageData=await readCatalogueProjection(filters);
       return NextResponse.json({...pageData,access:access.access,view:"catalogue",readOnly:true,budgets:null,saved},{headers:{"Cache-Control":"private, no-store"}});
@@ -236,7 +247,7 @@ export async function GET(request: Request) {
       saved,
     });
   } catch (err) {
-    const isUnconfigured = (err as Error)?.message?.includes("DATABASE_UNCONFIGURED");
+    const isUnconfigured = gateway || (err as Error)?.message?.includes("DATABASE_UNCONFIGURED");
     return NextResponse.json(
       { code: isUnconfigured ? "DATABASE_UNCONFIGURED" : "CATALOGUE_QUERY_ERROR", message: "Catalogue data could not be queried." },
       { status: isUnconfigured ? 503 : 500 }
@@ -245,7 +256,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if(process.env.AIRE_CATALOGUE_READ_URL||process.env.AIRE_CATALOGUE_READ_ROLE)
+  if(venueCatalogueGatewayRequested()||process.env.AIRE_CATALOGUE_READ_URL||process.env.AIRE_CATALOGUE_READ_ROLE)
     return NextResponse.json({message:"Catalogue connection is read only."},{status:403});
   if (!isDbConfigured()) {
     return NextResponse.json(

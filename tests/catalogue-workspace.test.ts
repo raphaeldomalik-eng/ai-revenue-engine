@@ -64,7 +64,7 @@ test("Entity Catalogue Workspace & Governance Suite", async (t) => {
 
       // Verify route source checks fail-closed 503 before any query
       const routeSource = readFileSync("app/api/operator/catalogue/route.ts", "utf8");
-      assert.ok(routeSource.includes('if (!scoped && !isDbConfigured())'));
+      assert.ok(routeSource.includes('if (!gateway && !scoped && !isDbConfigured())'));
       assert.ok(routeSource.includes('code: "DATABASE_UNCONFIGURED"'));
       assert.ok(routeSource.includes('{ status: 503 }'));
       assert.ok(routeSource.indexOf('if (!scoped && !isDbConfigured())') < routeSource.indexOf('queryCataloguePage('));
