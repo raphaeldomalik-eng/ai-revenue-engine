@@ -1,3 +1,4 @@
+import {buildAttentionBoard} from "../../src/incoming-leads/attention.ts";
 import {spawn} from "node:child_process";
 import {chromium,expect} from "@playwright/test";
 import {workforce} from "../../src/incoming-leads/workforce.ts";
@@ -15,13 +16,19 @@ try {
 
     const run={id,status:"COMPLETED",territory_code:"GB",focus:"VENUE",created_at:new Date().toISOString(),
       summary:{discovered:4,qualified:1,enrichmentAttemptedCount:2,enrichmentMateriallyChangedCount:1}};
-    const data=workforce([{id,owner_id:"reviewer",display_name:"Fixture case",stage:"NEW"}],[]);
+    const lead={id,owner_id:"reviewer",display_name:"Fixture case",stage:"NEW",next_action:"Verify fit",follow_up_at:"2026-01-06"};
+    const entry={actor_id:"reviewer",incoming_lead_id:id,previous_values:lead};
+    const data=workforce([lead],[
+      {...entry,id:"p",action:"SET_WORK_PLAN",created_at:"2026-01-01",new_values:lead},
+      {...entry,id:"a",action:"ADD_NOTE",created_at:"2026-01-02",new_values:{id,note:"Work review · p · Accepted · Review source"}},
+      {...entry,id:"b",action:"ADD_NOTE",created_at:"2026-01-03",new_values:{id,note:"Work review · p · False positive · Contradictory record"}}
+    ]);
     await page.route("**/*",route=>{
       const u=new URL(route.request().url());
       if(u.origin!==base||route.request().method()!=="GET")return route.abort();
       if(u.pathname==="/api/operator")return route.fulfill({json:{access:"VIEWER",runs:[run],selectedRun:run,candidates:[],latestRunId:id}});
       if(u.pathname==="/api/incoming-leads")return route.fulfill({json:u.searchParams.get("view")==="workforce"
-        ?{...data,members:[],userId:"viewer"}:{access:"VIEWER",metrics:{},members:[],leads:[],totalCount:0}});
+        ?{...data,members:[],userId:"viewer"}:{access:"VIEWER",userId:"viewer",board:buildAttentionBoard([]),truncated:false,metrics:{},members:[],leads:[],totalCount:0}});
       return u.pathname.startsWith("/api/")?route.abort():route.continue();
     });
     page.on("pageerror",e=>console.error(e.message));
@@ -31,6 +38,9 @@ try {
     await expect(queue).toContainText("Fixture case");
     await queue.locator("summary").click();
     await expect(queue).toContainText("Conversation to confirmed conversion · Unavailable");
+    await expect(queue).toContainText("1 of 1 recorded by the due time");
+    await expect(queue).toContainText("1440 minutes on average");
+    await expect(queue).toContainText("Contradictory record");
     await queue.getByLabel("My work").check();
     await expect(queue).toContainText("0 matching cases");
     await page.goto(base+"/operator/runs/"+id);

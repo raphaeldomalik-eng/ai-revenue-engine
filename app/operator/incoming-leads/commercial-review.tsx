@@ -56,7 +56,12 @@ export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,us
       <p>Review notes preserve the current stage and due date. Update the plan separately. No message is sent.</p>
     </fieldset>}
     {!!work.completed.length && <details><summary>Recorded outcomes ({work.completed.length})</summary>
-      {[...work.completed].reverse().map((r,i)=><p key={i}><b>{r.decision}</b> · {r.action} · {r.evidence} · {label(r.owner)} · {new Date(r.at).toLocaleString()}</p>)}
+      {[...work.completed].reverse().map(r=><article key={r.planId} style={{overflowWrap:"anywhere"}}>
+        <p><b>{r.action}</b> · {label(r.owner)}</p>
+        <p>Accepted {new Date(r.acceptedAt).toLocaleString()} · {r.commitment}</p>
+        <p><b>{r.decision}</b> · {r.evidence}</p>
+        <p>Recorded {new Date(r.at).toLocaleString()} · {r.elapsedMinutes} whole minutes after acceptance · {r.onTime?"By due time":"After due time"}</p>
+      </article>)}
     </details>}
   </section>;
 }
@@ -97,12 +102,17 @@ function CommercialResults({cases:rows}:{cases:Queue["cases"]}){
   const referred=conversations.filter(c=>c.result.referred);
   const customers=referred.filter(c=>c.result.confirmed);
   const rate=conversations.length? (100*customers.length/conversations.length).toFixed(1)+"%":"Unavailable";
+  const outcomes=rows.reduce((n,c)=>n+c.outcomes,0);
+  const onTime=rows.reduce((n,c)=>n+c.onTime,0);
+  const minutes=rows.reduce((n,c)=>n+c.minutes,0);
   const feedback=rows.flatMap(c=>c.feedback.map(f=>({...f,id:c.id,name:c.name})))
     .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
   return <details><summary>Commercial results and learning · {feedback.length} feedback records</summary>
     <p>Matching cases, all dates. Each lead counts once per milestone. A reported result alone does not establish a sale.</p>
     <p>{conversations.length} evidenced conversations · {referred.length} linked to opportunities · {referred.filter(c=>c.result.won).length} with buyer agreement · {customers.length} with confirmed conversion · {referred.filter(c=>c.result.lost).length} with a loss</p>
     <p>Conversation to confirmed conversion · {rate}. {rows.filter(c=>!c.result.referred&&(c.result.won||c.result.lost||c.result.confirmed)).length} cases with results outside the evidenced referral chain are excluded.</p>
+    <p>Confirmed conversions by recorded route · {["Self-service","Live demo","Business enquiry","Unknown"].map(route=>route+" "+rows.filter(c=>c.result.channel===route).length).join(" · ")}. Includes confirmed cases outside the referral chain. Route does not establish revenue attribution.</p>
+    <p>Completed work · {outcomes?onTime+" of "+outcomes+" recorded by the due time · "+Math.round(minutes/outcomes)+" minutes on average from acceptance to recorded result":"No recorded results"}</p>
     <p>Realised revenue and acquisition cost are unavailable from these records. Forecasts and confirmed accounts are excluded from revenue.</p>
     <h4>Feedback for human review</h4>
     {!feedback.length && <p>No feedback recorded for this selection.</p>}

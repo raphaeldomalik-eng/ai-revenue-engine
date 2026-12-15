@@ -143,6 +143,7 @@ function TodayWorkspace({ onChangeView }: { onChangeView: (view: string) => void
   if (state === "error" || !data) return <>{header}<ViewTabs view="today" onChange={onChangeView} /><Empty text="Today's sales priorities are unavailable." /></>;
   const readOnly = data.access === "VIEWER";
   return <>{header}{readOnly ? <p className="incoming-read-only" role="status">Viewers can see priorities, reasons and history but cannot change classification, ownership or follow-up.</p> : null}<ViewTabs view="today" onChange={onChangeView} />
+    <DirectProgress />
     <TodayBoard data={data} mine={mine} segment={segment} onMine={setMine} onSegment={setSegment} onOpen={setDrawerId} />
     {drawerId ? <QuickReviewDrawer leadId={drawerId} readOnly={readOnly} onClose={() => setDrawerId(null)} onAction={async (action, value, label) => { try { await postIncoming({ action, leadId: drawerId, value }); setToast(label ?? "Incoming lead updated."); await refresh(true); if (action === "CLASSIFY") setDrawerId(null); } catch (error) { setToast(error instanceof Error ? error.message : "The lead was not changed."); } }} /> : null}
     {toast ? <div className="incoming-toast" role="status">{toast}<button type="button" aria-label="Dismiss confirmation" onClick={() => setToast(null)}>×</button></div> : null}</>;

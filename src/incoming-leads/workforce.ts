@@ -56,18 +56,22 @@ export function guidance(lead:Case,work:ReturnType<typeof commercialReview>,sign
 export function commercialResults(history:Change[],opportunity?:string|null){
   const events=history.map(c=>({...c,value:c.new_values as (Change["new_values"] & {
     milestone?:{source?:string;twoWay?:boolean;receipt?:string;winId?:string;conversationId?:string};
-    conversion_reference?:string;
+    conversion_reference?:string;opportunity?:{conversion_route?:string|null};
   })|undefined}));
   const conversations=new Set(events.filter(c=>c.action==="RECORD_CONVERSATION" &&
     c.value?.milestone?.twoWay===true && c.value.milestone.source && c.value.milestone.receipt).map(c=>c.id));
   const linked=events.filter(c=>opportunity && c.value?.product_opportunity_id===opportunity);
   const referred=linked.some(c=>c.action==="LINK_OPPORTUNITY" && conversations.has(c.value?.milestone?.conversationId??""));
   const wins=new Set(linked.filter(c=>c.action==="RECORD_WIN"&&c.value?.milestone?.receipt).map(c=>c.id));
-  const confirmed=linked.some(c=>c.action==="PROGRESS_OPPORTUNITY" && c.value?.stage==="CONVERTED" &&
+  const confirmation=linked.find(c=>c.action==="PROGRESS_OPPORTUNITY" && c.value?.stage==="CONVERTED" &&
     c.value.conversion_reference && c.value.conversion_reference===c.value.milestone?.receipt &&
     wins.has(c.value?.milestone?.winId??""));
+  const confirmed=!!confirmation;
+  const route=confirmation?.value?.opportunity?.conversion_route;
+  const channel=!confirmed?null:route==="SELF_SERVICE"?"Self-service":
+    route==="QUALIFIED_LIVE_DEMO"?"Live demo":route==="BUSINESS_OPPORTUNITY_ENQUIRY"?"Business enquiry":"Unknown";
   const lost=linked.some(c=>c.action==="PROGRESS_OPPORTUNITY" && c.value?.stage==="LOST");
-  return {conversation:conversations.size>0,referred,won:wins.size>0,lost,confirmed};
+  return {conversation:conversations.size>0,referred,won:wins.size>0,lost,confirmed,channel};
 }
 
 export function workforce(rows:Case[],changes:(Change & {incoming_lead_id:string})[],now=new Date()){
@@ -97,7 +101,8 @@ export function workforce(rows:Case[],changes:(Change & {incoming_lead_id:string
       role:closed?"RevOps & Learning":advice.role,assigned:!!work.planId && !!splitAction(lead.next_action).role && !done,
       owner:lead.owner_id,state,due:done||closed?null:due,overdue,high,next,hold:lead.hold_reason,
       handoff:!!work.handoff,accepted:work.status==="Accepted"||done,plan:!!work.planId,
-      outcomes:work.completed.length,last:last?.decision,source:lead.highest_intent_source_category,
+      outcomes:work.completed.length,onTime:work.completed.filter(x=>x.onTime).length,
+      minutes:work.completed.reduce((n,c)=>n+c.elapsedMinutes,0),last:last?.decision,source:lead.highest_intent_source_category,
       priority:closed?7:overdue?0:blocked?5:done && last?.decision==="Decision needed"?1:high?2:work.handoff?3:4};
   }).sort((a,b)=>a.priority-b.priority||(a.due??"~").localeCompare(b.due??"~")||a.id.localeCompare(b.id));
   return {asOf:now.toISOString(),cases,plans:cases.filter(c=>c.plan).length,accepted:cases.filter(c=>c.accepted).length,

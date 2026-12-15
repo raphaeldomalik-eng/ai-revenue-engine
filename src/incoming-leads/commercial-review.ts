@@ -34,7 +34,7 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
   let plan:Change|undefined;
   let accepted:Change|undefined;
   let outcome:Change|undefined;
-  const completed:{decision:string;evidence:string;at:string;owner:string;action:string;planId:string}[]=[];
+  const completed:{decision:string;evidence:string;at:string;owner:string;action:string;planId:string;acceptedAt:string;commitment:string;elapsedMinutes:number;onTime:boolean}[]=[];
   let handoff:typeof completed[number]|undefined;
   for(const row of history) {
     if(row.action!=="ADD_NOTE") {
@@ -63,7 +63,11 @@ export function commercialReview(lead:AttentionLead, changes:Change[], now=new D
     if(decision==="Accepted" && !accepted) accepted=row;
     else if(accepted && Date.parse(accepted.created_at)<Date.parse(row.created_at) && results.some(v=>v===decision)) {
       outcome=row;
-      completed.push({decision,evidence,at:row.created_at,owner:row.actor_id,action:snapshot.next_action,planId:plan.id});
+      completed.push({decision,evidence,at:row.created_at,owner:row.actor_id,action:snapshot.next_action,planId:plan.id,
+        acceptedAt:accepted.created_at,
+        commitment:accepted.new_values!.note!.slice((prefix+plan.id+" · Accepted · ").length).trim(),
+        elapsedMinutes:Math.floor((Date.parse(row.created_at)-Date.parse(accepted.created_at))/60000),
+        onTime:Date.parse(row.created_at)<=Date.parse(snapshot.follow_up_at)});
     }
   }
   const current=!blocked && lead.owner_id && lead.next_action?.trim() && lead.follow_up_at &&
