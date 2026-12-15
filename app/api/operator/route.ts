@@ -1,3 +1,4 @@
+import { prioritiseOverview } from "../../../src/operator-ui/overview-priority";
 import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "../../../src/lib/supabase-server";
 import { validateBlockDecision } from "../../../src/operator-ui/prospect-review";
@@ -231,9 +232,18 @@ export async function GET(request: Request) {
   if (view === "prospect-detail" || view === "prospect") return prospectDetail(client, access, candidateId);
 
   if (view === "overview") {
-    const { data: overview, error } = await client.rpc("operator_workspace_overview");
-    if (error || !overview) return NextResponse.json({ message: "Operator overview is unavailable until its read model is applied." }, { status: 503 });
-    return NextResponse.json({ access: access.access, view, overview });
+    const queue=(p_view:string)=>client.rpc("list_incoming_lead_queue",{p_view,p_limit:6,p_offset:0});
+    try {
+      const [base,due,review,intent,urgent]=await Promise.all([
+        client.rpc("operator_workspace_overview"),queue("follow-up-due"),queue("needs-review"),queue("high-intent"),
+        client.rpc("list_incoming_lead_queue",{p_view:"high-intent",p_classification:"NEEDS_REVIEW",p_limit:6,p_offset:0})
+      ]);
+      if(!base.data || [base,due,review,intent,urgent].some(r=>r.error)) throw Error("Missing overview data");
+      const overview=prioritiseOverview(base.data,due.data,review.data,intent.data,urgent.data);
+      return NextResponse.json({access:access.access,view,overview},{headers:{"Cache-Control":"private, no-store"}});
+    } catch {
+      return NextResponse.json({message:"Complete review counts are unavailable."},{status:503});
+    }
   }
 
   if (view === "runs") {
