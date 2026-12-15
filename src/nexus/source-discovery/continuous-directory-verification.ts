@@ -152,6 +152,8 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
     const allExtracted=extractFromFetchedDocuments(crawl.documents,['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],research.targetName!);
     const observed=allExtracted.publicContacts;
+    const contactConflict=allExtracted.warnings.find(w=>w.startsWith("MAILTO_LABEL_CONFLICT:"));
+    const warnings=boundCrawlWarnings(contactConflict?[contactConflict,...crawl.stats.warnings]:crawl.stats.warnings);
     // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
     // only when the held name fails; location, operator and conflict checks are unchanged.
     const assess=(venueName:string)=>assessPage(venueName,crawl.documents,crawl.finalUrl,
@@ -177,7 +179,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     // additional contact acceptance policy. Rejected observations stay evidence.
     const accepted=(siteEvidence?.payload as {contacts?:Array<{type:string;value:string;sourceUrl:string}>})?.contacts??[];
     const disposition=classifyCrawlDisposition(crawl,{identityVerified:assessment.verified,contactAccepted:accepted.some(c=>c.type==='EMAIL')});
-    crawlReceipt={...crawl.stats,warnings:boundCrawlWarnings(crawl.stats.warnings),disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
+    crawlReceipt={...crawl.stats,warnings,disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
       contactObservations:observed.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;
        const supported=assessment.verified&&accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl);
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
@@ -194,7 +196,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const acquisition=extracted&&siteEvidence&&['COMPLETED','PARTIAL'].includes(crawl.stats.status)?{
       version:1,requestId:input.requestId,
       source:{verifiedUrl:seed,finalUrl:crawl.finalUrl,observedAt:now,sourceHash:createHash('sha256').update(crawl.documents.map(d=>`${d.url}:${d.sourceHash}`).join('\n')).digest('hex')},
-      crawl:{...crawl.stats,warnings:boundCrawlWarnings(crawl.stats.warnings),retryable:false,evidenceManifest:crawl.evidenceManifest?{...crawl.evidenceManifest,pages:crawl.evidenceManifest.pages.map(p=>({...p,evidenceRefs:[...new Set([...([...extracted.identityFacts,...extracted.publicContacts,...extracted.venueFacts].filter(f=>f.sourceUrl===p.url).map(f=>f.evidenceRef)),...extracted.imageCandidates.filter(i=>i.sourcePageUrl===p.url).map(i=>'image:'+createHash('sha256').update(i.sourceImageUrl).digest('hex').slice(0,24))])]}))}:null},
+      crawl:{...crawl.stats,warnings,retryable:false,evidenceManifest:crawl.evidenceManifest?{...crawl.evidenceManifest,pages:crawl.evidenceManifest.pages.map(p=>({...p,evidenceRefs:[...new Set([...([...extracted.identityFacts,...extracted.publicContacts,...extracted.venueFacts].filter(f=>f.sourceUrl===p.url).map(f=>f.evidenceRef)),...extracted.imageCandidates.filter(i=>i.sourcePageUrl===p.url).map(i=>'image:'+createHash('sha256').update(i.sourceImageUrl).digest('hex').slice(0,24))])]}))}:null},
       identityFacts:extracted.identityFacts.slice(0,100).map(f=>({...f,subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,confidence:0.8,observedAt:now})),
       publicContacts:extracted.publicContacts.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;return {...c,observedAt:now,reviewRequired:c.reviewRequired||!accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl),...(verdict&&!verdict.accepted?{reviewReason:verdict.reason}:{})};}),
       imageCandidates:extracted.imageCandidates.slice(0,100).map(i=>({...i,discoveredAt:now})),eventCandidates:extracted.eventCandidates.slice(0,100),
