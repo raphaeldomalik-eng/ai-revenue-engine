@@ -139,7 +139,12 @@ test("linking an opportunity copies the lead's attribution and link code once, w
     assert.equal(again.metadata.attribution.linkCode, "KEEP");
 
     // Through the guarded lifecycle to conversion: attribution and existing metadata survive every stage.
-    for (const stage of ["qualified", "contacted", "proposal", "converted"]) {
+    await mutate("SET_WORK_PLAN", {ownerId:operatorId,nextAction:"Confirm linked fit",followUpAt:"2026-12-11T09:00:00Z"});
+    const {plan,version}=(await db.query<{plan:string;version:string}>(
+      "select id as plan,new_values->>'updated_at' as version from incoming_lead_changes where incoming_lead_id=$1 and action='SET_WORK_PLAN' order by created_at desc limit 1",[demo.lead_id])).rows[0];
+    await mutate("ADD_NOTE",{note:"Work review · "+plan+" · Accepted · Synthetic fit reviewed"});
+    await mutate("PROGRESS_OPPORTUNITY",{stage:"qualified",source:demo.submission_id,fit:"Synthetic progression to qualified.",plan,version});
+    for (const stage of ["contacted", "proposal", "converted"]) {
       await mutate("PROGRESS_OPPORTUNITY", { stage, reason: `Synthetic progression to ${stage}.` });
     }
     const converted = (await db.query<any>("select stage, metadata from product_opportunities")).rows[0];
@@ -202,7 +207,12 @@ test("registration types: free Ticketing sign-ups, product trials and unlabelled
     await mutate("CLASSIFY", { classification: "GENUINE_PROSPECT", reason: "Synthetic demo fit reviewed." });
     await mutate("SET_WORK_PLAN", { ownerId: operatorId, nextAction: "Prepare demo brief", followUpAt: "2026-12-10T09:00:00Z" });
     await mutate("LINK_OPPORTUNITY", { reason: "Synthetic Event Suite fit." });
-    for (const stage of ["qualified", "contacted", "proposal", "converted"]) {
+    await mutate("SET_WORK_PLAN", {ownerId:operatorId,nextAction:"Confirm linked fit",followUpAt:"2026-12-11T09:00:00Z"});
+    const {plan,version}=(await db.query<{plan:string;version:string}>(
+      "select id as plan,new_values->>'updated_at' as version from incoming_lead_changes where incoming_lead_id=$1 and action='SET_WORK_PLAN' order by created_at desc limit 1",[demo.lead_id])).rows[0];
+    await mutate("ADD_NOTE",{note:"Work review · "+plan+" · Accepted · Synthetic fit reviewed"});
+    await mutate("PROGRESS_OPPORTUNITY",{stage:"qualified",source:demo.submission_id,fit:"Synthetic progression to qualified.",plan,version});
+    for (const stage of ["contacted", "proposal", "converted"]) {
       await mutate("PROGRESS_OPPORTUNITY", { stage, reason: `Synthetic progression to ${stage}.` });
     }
 

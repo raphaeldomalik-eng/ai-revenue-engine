@@ -37,7 +37,13 @@ test('existing AIRE screens persist synthetic prospect, service and hold paths w
   await drawer.getByLabel('Decision evidence').fill('Synthetic source shows Event Suite fit; owner reviewed this request.');
   await drawer.getByRole('button',{name:'Link justified opportunity',exact:true}).click();
   await expect(drawer.getByText('Linked opportunity: identified',{exact:true})).toBeVisible();
+  await drawer.getByRole('button',{name:'Save work plan',exact:true}).click();
+  const responsibility=drawer.getByRole('region',{name:'Commercial responsibility'});
+  await expect(responsibility).toContainText('Awaiting acceptance');
+  await responsibility.locator('textarea').fill('Review linked fit');
+  await responsibility.getByText('Accept responsibility',{exact:true}).click();
   await drawer.getByRole('combobox',{name:'Next opportunity stage',exact:true}).selectOption('qualified');
+  await drawer.getByLabel('Original enquiry').selectOption({index:1});
   await drawer.getByLabel('Decision evidence').fill('Synthetic requirements verified against the retained demo submission.');
   await drawer.getByRole('button',{name:'Record opportunity progression',exact:true}).click();
   await expect(drawer.getByText('Linked opportunity: qualified',{exact:true})).toBeVisible();

@@ -22,8 +22,20 @@ export const previewMigrations = [
   '20261209090000_aire_intake_aggregate_read.sql',
   '20261210090000_aire_intake_aggregate_controlled_labels.sql',
   '20261211090000_aire_intake_registration_type.sql',
+  '20261215021000_qualify_accepted_work_plan.sql',
   '20261215030000_aire_pipeline_run_scoped_claim.sql',
 ];
+
+export const previewRoles=`create role anon; create role authenticated; create role service_role;
+    create schema auth; create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}'::jsonb);
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('app.preview_user',true),'')::uuid$$;
+    create function auth.role() returns text language sql stable as $$select current_setting('app.preview_role',true)$$;
+    grant usage on schema public,auth to authenticated,anon,service_role;
+    grant execute on function auth.uid(),auth.role() to authenticated,anon,service_role;`;
+export const previewMembers=`insert into auth.users(id,email,raw_user_meta_data) values ('${operatorId}','alex@aire-123.invalid','{"full_name":"Alex · synthetic owner"}'),('${viewerId}','reviewer@aire-123.invalid','{}'),('${adminId}','admin@aire-123.invalid','{"name":"Morgan · synthetic admin"}');
+    insert into revenue_members(user_id,member_role) values ('${operatorId}','operator'),('${viewerId}','viewer'),('${adminId}','admin');
+    insert into products(code,name,status) values ('event-suite','Event Suite','active');
+    insert into sales_motions(code,name) values ('direct','Direct');`;
 
 export async function createPreviewDatabase(dataDir?: string) {
   if(dataDir) await mkdir(path.dirname(dataDir),{recursive:true});
@@ -31,21 +43,13 @@ export async function createPreviewDatabase(dataDir?: string) {
   await db.waitReady;
   const exists = await db.query<{ table: string | null }>("select to_regclass('public.incoming_leads')::text as table");
   if (exists.rows[0].table) return db;
-  await db.exec(`create role anon; create role authenticated; create role service_role;
-    create schema auth; create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}'::jsonb);
-    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('app.preview_user',true),'')::uuid$$;
-    create function auth.role() returns text language sql stable as $$select current_setting('app.preview_role',true)$$;
-    grant usage on schema public,auth to authenticated,anon,service_role;
-    grant execute on function auth.uid(),auth.role() to authenticated,anon,service_role;`);
+  await db.exec(previewRoles);
   for (const migration of previewMigrations) {
     const sql = (await readFile(path.resolve('supabase/migrations', migration), 'utf8')).replace('create extension if not exists pgcrypto;', '');
     await db.exec(sql);
   }
   // Fictional Auth identities: one with name metadata, one with only an email, as in Production.
-  await db.exec(`insert into auth.users(id,email,raw_user_meta_data) values ('${operatorId}','alex@aire-123.invalid','{"full_name":"Alex · synthetic owner"}'),('${viewerId}','reviewer@aire-123.invalid','{}'),('${adminId}','admin@aire-123.invalid','{"name":"Morgan · synthetic admin"}');
-    insert into revenue_members(user_id,member_role) values ('${operatorId}','operator'),('${viewerId}','viewer'),('${adminId}','admin');
-    insert into products(code,name,status) values ('event-suite','Event Suite','active');
-    insert into sales_motions(code,name) values ('direct','Direct');`);
+  await db.exec(previewMembers);
   return db;
 }
 
@@ -64,7 +68,7 @@ export async function asService<T>(db: PGlite, work: (tx: Parameters<Parameters<
   });
 }
 
-export async function receiveScenario(db: PGlite, scenario = 'demo') {
+export function scenarioPayload(scenario = 'demo') {
   if (!['demo','trial','held'].includes(scenario)) throw Error('Unknown synthetic scenario');
   const payload = {
     sourceSystem: 'event_suite', sourceRecordId: `aire-123-synthetic-${scenario}`, schemaVersion: 'event-suite.incoming-lead.v1',
@@ -76,6 +80,11 @@ export async function receiveScenario(db: PGlite, scenario = 'demo') {
     initialClassificationReason: scenario === 'trial' ? 'Synthetic trial service fixture; product status represented for acceptance only.' : undefined,
     originalPayload: { fixture: true, synthetic: true, organisationConfidence: scenario === 'held' ? 'AMBIGUOUS' : 'HIGH' },
   };
+  return payload;
+}
+
+export async function receiveScenario(db: PGlite, scenario = 'demo') {
+  const payload=scenarioPayload(scenario);
   return db.transaction(async tx => {
     await tx.query("select set_config('app.preview_role','service_role',true)");
     const result = await tx.query<{ submission_id: string; lead_id: string; duplicate: boolean }>('select * from ingest_event_suite_incoming_submission($1::jsonb)', [JSON.stringify(payload)]);
