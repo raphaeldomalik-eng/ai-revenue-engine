@@ -164,11 +164,77 @@ test("submit → named batch → result: bounded crawl, one follow-up researched
   for (const d of result.discovered) assert.equal(d.canonicalEntityId, undefined, "AIRE asserts no canonical identity");
   assert.equal(result.authority, "AIRE_PROPOSALS_NEXUS_DECIDES_IDENTITY");
 
-  // A second attempt of the same subject is deduplicated onto the earlier observation: no new crawl.
+  // A second attempt of the same subject without a revisit intent is deduplicated onto the earlier observation:
+  // nothing is researched, and the outcome says so (NO_ACTION, not COMPLETED).
   const attempt2 = await call(signed(job({ idempotencyKey: `nexus-research:${JOB_KEY}:2`, attempt: 2 })));
-  assert.equal(attempt2.body.state, "COMPLETED", JSON.stringify(attempt2.body));
+  assert.equal(attempt2.body.state, "NO_ACTION", JSON.stringify(attempt2.body));
   assert.match(attempt2.body.reason, /earlier observation carries the work|reused instead of re-crawling/);
   assert.equal(executed.length, 2, "no new request");
+  const attempt2Result = (await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RESULT", idempotencyKey: `nexus-research:${JOB_KEY}:2`, jobKey: JOB_KEY }))).body;
+  assert.equal(attempt2Result.state, "NO_ACTION");
+  assert.equal(attempt2Result.usage.requests, 0);
+});
+
+test("governed revisit: signed intent on a repeat attempt re-crawls the same identity after the minimum interval", async () => {
+  const { call, db, executed } = await setup();
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  assert.equal((await call(signed(job({}, { maxSpawned: 0 })))).body.state, "ACCEPTED");
+  assert.equal((await run()).body.claimed, 1);
+  const [first] = await rows(db, "select subject_key from aire_pipeline_work_item where depth = 0");
+  assert.equal(executed.length, 1);
+
+  // The intent is only accepted on a repeat attempt, with a known reason and a bounded reference.
+  for (const bad of [
+    job({ revisit: { reason: "DUE_FOR_REVISIT", ref: "planner" } }),
+    job({ idempotencyKey: `nexus-research:${JOB_KEY}:2`, attempt: 2, revisit: { reason: "BECAUSE", ref: "x" } }),
+    job({ idempotencyKey: `nexus-research:${JOB_KEY}:2`, attempt: 2, revisit: { reason: "DUE_FOR_REVISIT", ref: "has spaces" } }),
+  ]) {
+    const refusedBody = (await call(signed(bad))).body;
+    assert.deepEqual([refusedBody.state, refusedBody.reason], ["REFUSED", "RESEARCH_JOB_REVISIT_INVALID"]);
+  }
+
+  // Inside AIRE's minimum interval the revisit is refused and nothing is queued.
+  const early = await call(signed(job({ idempotencyKey: `nexus-research:${JOB_KEY}:2`, attempt: 2, revisit: { reason: "EXTRACTION_REVISION", ref: "aire-188" } }, { maxSpawned: 0 })));
+  assert.equal(early.body.state, "NO_ACTION", JSON.stringify(early.body));
+  assert.match(early.body.reason, /Revisit refused/);
+
+  // After the interval the same signed intent queues a new crawl of the same identity: the observation keeps its
+  // duplicate linkage, the work reuses the matched subject key, and the worker crawls instead of replaying.
+  await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours' where depth = 0");
+  const revisit = await call(signed(job({ idempotencyKey: `nexus-research:${JOB_KEY}:3`, attempt: 3, revisit: { reason: "EXTRACTION_REVISION", ref: "aire-188" } }, { maxSpawned: 0 })));
+  assert.equal(revisit.body.state, "ACCEPTED", JSON.stringify(revisit.body));
+  const [obs] = await rows(db, "select identity_state, duplicate_of from aire_pipeline_observation where idempotency_key = $1", [`nexus-research:${JOB_KEY}:3`]);
+  assert.equal(obs.identity_state, "DUPLICATE_OBSERVATION");
+  assert.ok(obs.duplicate_of, "the earlier observation stays linked");
+  const [item] = await rows(db, "select subject_key, freshness_hours, payload from aire_pipeline_work_item where idempotency_key = $1", [`work:SOURCE_DISCOVERY:nexus-research:${JOB_KEY}:3`]);
+  assert.equal(item.subject_key, first.subject_key, "identity is reused, not re-created");
+  assert.equal(item.freshness_hours, 12);
+  assert.equal(item.payload.revisit.reason, "EXTRACTION_REVISION");
+  assert.equal((await run()).body.claimed, 1);
+  assert.equal(executed.length, 2, "the revisit crawled again");
+  const result = (await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RESULT", idempotencyKey: `nexus-research:${JOB_KEY}:3`, jobKey: JOB_KEY }))).body;
+  assert.equal(result.state, "COMPLETED");
+  assert.equal(result.visits[0].fromCache, false);
+});
+
+test("root reservation follows the job budget, so a narrow job runs instead of stopping unfetched", async () => {
+  const { call, db, executed } = await setup();
+  assert.equal((await call(signed(job({}, { maxRequests: 8, maxPages: 6, maxSpawned: 0, maxDepth: 0 })))).body.state, "ACCEPTED");
+  const [item] = await rows(db, "select request_budget from aire_pipeline_work_item where depth = 0");
+  assert.equal(item.request_budget, 8);
+  const ran = await call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  assert.equal(ran.body.claimed, 1, JSON.stringify(ran.body));
+  assert.equal(executed.length, 1);
+});
+
+test("result producer reports a root that never executed as STOPPED with its reason", () => {
+  const base = { idempotency_key: "work:x", parent_work_id: null, subject_label: "Barrowland Ballroom", subject_entity_type: "VENUE", payload: {}, result_ref: null,
+    result_summary: null, usage: { requests: 0, pages: 0 }, last_error_code: null, completed_at: "2026-12-15T16:54:41Z", updated_at: "2026-12-15T16:54:41Z", expansion_budget_id: "b" };
+  const tree: JobTree = { observation: null, budget: null, relationships: [], items: [{ ...base, id: "w1", depth: 0, state: "STOPPED", stop_reason: "EXPANSION_REQUEST_BUDGET_EXHAUSTED" }] };
+  const r = researchJobResult(JOB_KEY, tree);
+  assert.deepEqual([r.state, r.reason, r.visits.length], ["STOPPED", "EXPANSION_REQUEST_BUDGET_EXHAUSTED", 0]);
+  const none = researchJobResult(JOB_KEY, { observation: { next_action: "NO_ACTION", next_action_reason: "Already observed", identity_state: "DUPLICATE_OBSERVATION", work_item_id: null, created_at: "x" }, items: [], budget: null, relationships: [] });
+  assert.deepEqual([none.state, none.reason], ["NO_ACTION", "Already observed"]);
 });
 
 test("atomic run-scoped claim isolates unrelated queued and concurrently arriving work, including follow-ups", async () => {

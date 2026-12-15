@@ -16,6 +16,7 @@ import type { PipelineStore } from "../pipeline/store.ts";
 import type { ExpansionPolicy } from "../pipeline/contracts.ts";
 import { intakeObservation } from "../pipeline/intake.ts";
 import { PipelineInputError } from "../pipeline/contracts.ts";
+import { REVISIT_REASONS, type RevisitIntent, type RevisitReason } from "../pipeline/routing.ts";
 import { NEXUS_MAX_AGE_SECONDS, NEXUS_MAX_BODY_BYTES, parseNexusEnvelope, verifyNexusSignature } from "./transport.ts";
 
 export const RESEARCH_JOB_CONTRACT = "nexus.research-job.v1";
@@ -30,6 +31,7 @@ export type JobWorkRow = {
   subject_label: string | null; subject_entity_type: string; payload: Record<string, unknown>;
   result_ref: string | null; result_summary: Record<string, unknown> | null; usage: Record<string, unknown> | null;
   last_error_code: string | null; completed_at: string | null; updated_at: string; expansion_budget_id: string | null;
+  stop_reason?: string | null; hold_reason?: string | null;
 };
 export type JobTree = {
   observation: { next_action: string; next_action_reason: string; identity_state: string; work_item_id: string | null; created_at: string } | null;
@@ -75,6 +77,18 @@ export function researchJobIntake(p: Record<string, unknown>) {
     if (typeof p.acceptanceRun !== "string" || !RUN.test(p.acceptanceRun)) throw new PipelineInputError("RESEARCH_JOB_RUN_INVALID");
     acceptanceRun = p.acceptanceRun;
   }
+  // A signed revisit intent is only accepted on a repeat attempt (attempt > 1) with a known reason; AIRE applies its
+  // own minimum revisit interval, identity dedupe and the job's budget (src/pipeline/routing.ts).
+  let revisit: RevisitIntent | null = null;
+  if (p.revisit !== undefined && p.revisit !== null) {
+    const r = p.revisit as Record<string, unknown>;
+    const attempt = Number(String(p.idempotencyKey).split(":").pop());
+    if (typeof r !== "object" || !REVISIT_REASONS.includes(r.reason as RevisitReason) || typeof r.ref !== "string"
+      || !/^[A-Za-z0-9:._-]{1,120}$/.test(r.ref) || !(attempt > 1)) {
+      throw new PipelineInputError("RESEARCH_JOB_REVISIT_INVALID");
+    }
+    revisit = { reason: r.reason as RevisitReason, ref: r.ref, attempt };
+  }
   const category = String(subject.category ?? "").toUpperCase();
   const venue = category === "VENUE";
   const refs = Array.isArray(subject.refs) ? subject.refs.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
@@ -96,6 +110,7 @@ export function researchJobIntake(p: Record<string, unknown>) {
   return {
     acceptanceRun,
     narrowedExtractors,
+    revisit,
     policy,
     observation: {
       idempotencyKey: p.idempotencyKey,
@@ -158,10 +173,15 @@ export function researchJobResult(jobKey: string, tree: JobTree) {
   const usage = { requests: tree.items.reduce((s, w) => s + n(w.usage?.requests), 0), pages: tree.items.reduce((s, w) => s + n(w.usage?.pages), 0), paidProviderCalls: 0 };
   const open = tree.items.some((w) => w.state === "QUEUED" || w.state === "LEASED");
   const root = tree.items.find((w) => w.depth === 0) ?? null;
-  const state = !tree.items.length ? "COMPLETED" : open ? (visits.length || tree.items.some((w) => w.state === "LEASED") ? "RUNNING" : "ACCEPTED") : root?.state === "DEAD" ? "FAILED" : "COMPLETED";
+  // Outcomes are reported as they happened: an observation that routed to no work is NO_ACTION (nothing was
+  // researched), and a root that never executed (budget/depth stop, hold, cancel) is STOPPED with its reason.
+  const notExecuted = root && ["STOPPED", "HELD", "CANCELLED"].includes(root.state) && !visits.length;
+  const state = !tree.items.length ? "NO_ACTION" : open ? (visits.length || tree.items.some((w) => w.state === "LEASED") ? "RUNNING" : "ACCEPTED")
+    : root?.state === "DEAD" ? "FAILED" : notExecuted ? "STOPPED" : "COMPLETED";
   return {
     contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey, state,
-    reason: !tree.items.length ? tree.observation?.next_action_reason ?? null : root?.last_error_code ?? null,
+    reason: !tree.items.length ? tree.observation?.next_action_reason ?? null
+      : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root?.last_error_code ?? null,
     aireRequestRef: root ? `aire_pipeline_work_item:${root.id}` : tree.observation ? `aire_pipeline_observation:${tree.observation.next_action}` : null,
     budget: tree.budget, usage, visits, followUps, discovered: [...seen.values()], relationships,
     authority: "AIRE_PROPOSALS_NEXUS_DECIDES_IDENTITY",
@@ -205,11 +225,12 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit);
     const duplicate = result.observationOutcome !== "CREATED";
     return json(duplicate ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,
-      state: duplicate ? "DUPLICATE" : result.work ? "ACCEPTED" : "COMPLETED",
+      // NO_ACTION: the observation was recorded but routed to no work, so nothing was researched (nextAction says why).
+      state: duplicate ? "DUPLICATE" : result.work ? "ACCEPTED" : "NO_ACTION",
       reason: result.work ? null : result.nextActionReason,
       aireRequestRef: result.work ? `aire_pipeline_work_item:${result.work.workId}` : `aire_pipeline_observation:${result.observationId}`,
       nextAction: result.nextAction, identityState: result.identityState,
