@@ -97,3 +97,10 @@ test("a named room list needs a matching facility heading to distinguish a galle
   }
   assert.equal(extract(title+'<a href="mailto:bookings@county.gov.uk">Meeting hire</a>').publicContacts[0]?.purpose,"BOOKINGS");
 });
+
+test("access follows a bounded facility block and guest parking terms remain separate from price",()=>{
+  const found=extract(title+"<p>Complimentary parking for residents</p><p>Car parking</p><p>Parking for registered guests only</p><p>Number of wheelchair accessible parking spaces: 2</p><p>Ramp access to reception</p><p>Other site</p><p>Ramp access to restaurant</p>");
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="accessibility"&&f.value==="wheelchair accessible parking spaces: 2. Ramp access to reception"));
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="parking"&&f.value==="Parking for registered guests only"&&f.reviewRequired));
+  assert.ok(found.venueFacts.some(f=>f.fieldName==="parking"&&f.value==="Complimentary parking for residents"&&!f.reviewRequired));
+});

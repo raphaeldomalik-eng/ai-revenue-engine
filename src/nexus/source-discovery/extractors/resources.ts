@@ -717,11 +717,29 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
         addFact(out,doc,field,context,.8,true);continue;
       }
     }
+    // Keep access details within the same compact facility block. A ramp
+    // to one named area does not establish step-free access throughout.
+    if (field === "accessibility" && match && statement && /^wheelchair accessible parking spaces?:\s*\d+$/i.test(statement)) {
+      const block = body.slice((match.index ?? 0) + match[0].length).split("\n").slice(1, 6);
+      const details: string[] = [];
+      for (const line of block) {
+        if (/^(?:designated accessible parking spaces with posted signs|disabled or accessible parking)$/i.test(line)) continue;
+        if (!/^ramp access to (?:the )?(?:hotel )?(?:bar(?: lounge)?|restaurant|entrance|reception|meeting rooms?|lobby)$/i.test(line)) break;
+        details.push(line);
+      }
+      if (details.length) statement = [statement, ...new Set(details)].join(". ");
+    }
     // Prefer an explicit beneficiary over an unqualified parking mention.
     // Do not convert a resident concession into free parking for all visitors.
     if (field === "parking" && match) {
       const concession = body.match(/^(?:complimentary|free) parking for (?:registered |hotel )?(?:residents|guests)(?: only)?[.]?$/im);
-      if (concession) statement = concession[0];
+      if (concession) {
+        statement = concession[0];
+        // Eligibility and price are separate claims. Preserve restrictions
+        // and visitor terms for reconciliation without generalising the fee.
+        const terms = body.match(/^(?:parking for (?:registered |hotel )?(?:guests|residents) only|parking available for all (?:hotel )?customers(?:, (?:guests|visitors)){0,2})[.]?$/gim);
+        for (const term of new Set(terms)) addFact(out,doc,field,term,.8,true);
+      }
     }
     if(field==='outdoorSpace'&&match){
       const context=body.slice(Math.max(0,(match.index??0)-30),(match.index??0)+match[0].length+90);
