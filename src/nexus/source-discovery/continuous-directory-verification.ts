@@ -33,7 +33,7 @@ export function validatedVerificationContinuation(policy:VerificationPolicy):Con
   ||policy.paidProviderBudgetUsd!==0||policy.publicationAllowed!==false||policy.outreachAllowed!==false)throw Error('DIRECTORY_CONTINUATION_SCOPE_INVALID');
  return c;
 }
-const uuid=(seed:string)=>{const h=createHash('sha256').update(seed).digest('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
+import {verificationKey,reconcileVerification} from './verification-history.ts';
 const cacheReceipt={cacheReused:1,executed:0,actualHttpRequestsKnown:0,knownCostUsd:0};
 
 /** Neutral research only: website authority does not establish canonical identity or venue type. */
@@ -74,7 +74,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   if(!seed||!research?.targetName||!research.locality||candidateRejection(seed)||!context.queueId||!Number.isSafeInteger(context.attempts)||context.attempts<0||!Number.isSafeInteger(context.requestBudget)||context.requestBudget<1||context.requestBudget>(continuation?.originalRequestBudget??recovery?.originalRequestBudget??options.policy.maxRequestsPerVenue)||!Array.isArray(context.gaps)||!context.gaps.length)return Response.json({code:'DIRECTORY_VERIFICATION_CONTEXT_REQUIRED'},{status:400});
   const fingerprint=policyHash({subject:input.subject,purpose:input.researchPurpose,facts:input.requestedFactTypes,context:research,evidenceRefs:input.existingEvidenceRefs,freshness:input.freshnessRequirements,policy:continuation?.sourcePolicySha256??recoveryEntry?.sourcePolicySha256??options.approvedPolicyHash,queue:context.queueId,budget:context.requestBudget,gaps:context.gaps});
   // Results stored before the warnings bound replay with the same bound applied.
-  const key=uuid('directory-verification-v1:'+input.idempotencyKey),stored=await options.store.get(key),cached=stored?boundStoredCrawlWarnings(stored):stored;
+  const key=verificationKey(input.idempotencyKey),stored=await options.store.get(key),cached=stored?boundStoredCrawlWarnings(stored):stored;
   const cacheOnly=request.headers.get('x-nexus-cache-only')==='true';
   if(cacheOnly&&!cached)return Response.json({code:'DIRECTORY_CACHED_RESULT_REQUIRED'},{status:409});
   if(cached&&cached.directoryRequestSha256!==fingerprint)return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});
@@ -119,9 +119,14 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   if(cached&&!retryableProviderFailure(cached)){
    const reservation=cached.directoryReservation as Parameters<ContinuousLedger['complete']>[0]|undefined;
    if(!reservation||reservation.policyId!==options.policy.policyId||reservation.policySha256!==options.approvedPolicyHash||reservation.identityKey!==identity||reservation.queueId!==context.queueId)return Response.json({code:'DIRECTORY_CACHED_RESERVATION_SCOPE'},{status:409});
-   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:(cached.directoryVerification as {state:string}).state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId});
-   return Response.json({result:validateResearchResult(storedDirectoryVerifierAcquisition(cached,input)),verification:cached.directoryVerification,receipt:cacheReceipt});
+   const view=storedDirectoryVerifierAcquisition(cached,input);
+   const decision=view.directoryVerification as {state:string};
+   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:decision.state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId});
+   return Response.json({result:validateResearchResult(view),verification:decision,receipt:cacheReceipt});
   }
+  const previous=await options.store.verificationHistory?.({identityKey:identity,policyId:options.policy.policyId,
+    policySha256:options.approvedPolicyHash,country:context.country,requestId:input.requestId,
+    since:new Date(nowMs-options.policy.freshnessHours*3600000).toISOString()})??[];
   const executionBudget=continuation?.additionalRequestBudget??(recoveryEntry?.mode==='RETRYABLE'?recovery?.additionalRequestBudget:undefined)??context.requestBudget;
   const item={queueId:context.queueId,identityKey:identity,country:context.country,verifiedSourceUrl:seed,verifiedAt:null,evidenceRef:context.evidenceRef,entityType:'UNKNOWN',gaps:context.gaps,ownership:'INTERNAL',status:'PENDING',attempts:continuation||recoveryEntry?0:context.attempts,requestBudget:executionBudget,runId:context.runId,action:'VERIFY_WEBSITE'} as DirectoryWork;
   let result:ReturnType<typeof validateResearchResult>|null=null;
@@ -143,8 +148,15 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     // only when the held name fails; location, operator and conflict checks are unchanged.
     const assess=(venueName:string)=>assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,context:withVerifiedNexusOrigin(input,research),finalUrl:crawl.finalUrl,identityFacts:facts,contactObservations:observed,requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??'')),documents:crawl.documents});
     const tradingName=cleanVenueName(research.targetName!);let assessment=assess(research.targetName!);
-    if(!assessment.verified&&assessment.reason!=='ADDRESS_POSTCODE_CONFLICT'&&tradingName!==research.targetName)assessment=assess(tradingName);
+    if(!assessment.verified&&!assessment.reason.includes('CONFLICT')&&tradingName!==research.targetName)assessment=assess(tradingName);
     const siteEvidence=value.evidence.find(e=>(e.payload as {kind?:string})?.kind==='FIRST_PARTY_WEBSITE');
+    const verificationHistory=reconcileVerification(previous,{
+      state:assessment.verified?'VERIFIED':'UNVERIFIED',reason:assessment.reason,
+      url:assessment.verified?(assessment.scopeUrl??crawl.finalUrl):null,evidenceRef:siteEvidence?.evidenceRef??null
+    },seed);
+    if(assessment.verified&&verificationHistory.disposition==='RECONCILIATION_REQUIRED'){
+      assessment={verified:false,state:'UNVERIFIED',path:null,nameSignal:true,reason:'VERIFICATION_HISTORY_CONFLICT',signals:[]};
+    }
     const state=crawl.stats.status==='BLOCKED'?'BLOCKED':assessment.verified?'VERIFIED':'UNVERIFIED';
     // A group-operator property page is verified as its path prefix (the signals carry "verified scope: PATH_PREFIX").
     verification={state,url:assessment.verified?(assessment.scopeUrl??crawl.finalUrl):null,evidenceRef:siteEvidence?.evidenceRef??null,signals:assessment.signals,reason:assessment.reason};
@@ -177,7 +189,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
       venueFacts:extracted.venueFacts.slice(0,100).map(f=>({...f,observedAt:now})),evidenceRefs:extracted.evidenceRefs.slice(0,1000),
     }:null;
     const executionEvidence={evidenceRef:`research:${input.requestId}:public_web:directory-execution`,externalRecordId:`directory-execution:${input.requestId}`,provider:'PUBLIC_WEB' as const,sourceUrl:seed,observedAt:now,dataClassification:'PUBLIC' as const,licenceType:'PUBLIC_SOURCE',
-      payload:{kind:'DIRECTORY_WEBSITE_EXECUTION',version:1,requestId:input.requestId,identityKey:context.identityKey,originalUrl:seed,verification,crawl:crawlReceipt}};
+      payload:{kind:'DIRECTORY_WEBSITE_EXECUTION',version:1,requestId:input.requestId,identityKey:context.identityKey,originalUrl:seed,verification,verificationHistory,crawl:crawlReceipt}};
     return {...value,facts:observedFacts,evidence:[...value.evidence.map(e=>({...e,payload:{...(e.payload as Record<string,unknown>),...(e===siteEvidence&&acquisition?{firstPassAcquisition:acquisition}:{}),directoryVerification:{...verification,sourceEvidenceRefs:input.existingEvidenceRefs,canonicalIdentityEstablished:false}}})),executionEvidence],unknowns:assessment.verified?value.unknowns:[...value.unknowns,'Website identity is unresolved; no candidate facts were approved.'],...(retryable?{error:{code:'DIRECTORY_VERIFICATION_INCOMPLETE',message:('Incomplete retrieval did not establish website identity; retry is required. '+(value.error?.message??crawl.stats.warnings.join(' '))).slice(0,2000),retryable:true}}:value.error?{error:{...value.error,retryable:false}}:{})};
    };
    result=validateResearchResult(await executeResearchRequest(input,research,{publicWeb:adapted,now:()=>now},new InMemoryNexusResultStore()));

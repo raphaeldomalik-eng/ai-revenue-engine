@@ -12,10 +12,15 @@ const original=fixtures.find((fixture:any)=>fixture.name==='High Lodge, Thetford
 const policy=JSON.parse(readFileSync(new URL('../docs/manifests/resources-sa-uk-per-run-policy-v1.json',import.meta.url),'utf8'));
 const now=Date.parse('2026-11-03T14:00:00Z'),secret='partial-cache-fixture';
 
-function harness(change:(cached:any,input:any)=>void=()=>{},signed=true){
+function harness(change:(cached:any,input:any)=>void=()=>{},signed=true,withLocation=true){
  const input=structuredClone(original.request),cached=structuredClone(original.cached),hash=policyHash(policy);
- // Keep the actual historical identity/contact/page evidence unchanged. Bind
- // this fixture to the current test policy through the real validated request.
+ // The historical title repeats the location. Exercise the successful
+ // cache-only path on a separate copy with independent postcode evidence.
+ if(withLocation){
+  const page=cached.directoryCrawlReceipt.evidenceManifest.pages[0];
+  cached.evidence[0].payload.identityFacts.push({fieldName:'address',value:'Thetford Forest, IP27 0AF',
+   sourceUrl:page.url,evidenceRef:'source:'+page.sourceHash+':identity:synthetic-address'});
+ }
  input.directoryContext.policySha256=hash;cached.directoryReservation.policySha256=hash;
  const validated=validateResearchRequest(input),context=input.directoryContext;
  cached.directoryRequestSha256=policyHash({subject:validated.subject,purpose:validated.researchPurpose,facts:validated.requestedFactTypes,context:validated.researchContext,evidenceRefs:validated.existingEvidenceRefs,freshness:validated.freshnessRequirements,policy:hash,queue:context.queueId,budget:context.requestBudget,gaps:context.gaps});
@@ -28,7 +33,14 @@ function harness(change:(cached:any,input:any)=>void=()=>{},signed=true){
  return {cached,options,request,counts};
 }
 
-test('signed cache-only recovery reuses actual High Lodge PARTIAL evidence despite its historical retryable error',async()=>{
+test('High Lodge without separate location evidence stays held without a new request',async()=>{
+ const h=harness(undefined,true,false);
+ const response=await handleDirectoryVerificationRequest(h.request,h.options);
+ assert.equal(response.status,409);
+ assert.deepEqual(h.counts,{http:0,dns:0,reservations:0,completions:0,cacheWrites:0});
+});
+
+test('signed cache-only recovery with independent postcode evidence preserves a historical retryable error',async()=>{
  const h=harness(),before=JSON.stringify(h.cached);
  assert.equal(retryableProviderFailure(h.cached),true);
  const response=await handleDirectoryVerificationRequest(h.request,h.options),body=await response.json() as any;

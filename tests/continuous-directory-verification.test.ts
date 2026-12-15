@@ -22,6 +22,19 @@ function harness(city='Bristol'){
  return {options,counts:()=>({requests,reservations,states})};
 }
 
+test('a later unavailable candidate returns earlier proof separately, without inheriting its authority',async()=>{
+ const h=harness();
+ h.options.fetchImpl=async()=>new Response('',{status:404});
+ const prior={requestId:'earlier',reason:'VERIFIED_DIRECT',state:'VERIFIED',url:'https://another.example/',seed:'another.example',observedAt:new Date(now).toISOString(),evidenceRef:'earlier:source'};
+ Object.assign(h.options.store,{verificationHistory:async()=>[prior]});
+ const body=await(await handleDirectoryVerificationRequest(request(),h.options)).json();
+ const history=body.result.evidence.find((e:{payload:{kind:string}})=>e.payload.kind==='DIRECTORY_WEBSITE_EXECUTION').payload.verificationHistory;
+ assert.equal(history.disposition,'PRIOR_VERIFICATION_RETAINED');
+ assert.deepEqual(history.previous,[prior]);
+ assert.notEqual(body.verification.state,'VERIFIED');
+ assert.deepEqual(body.result.facts,[]);
+});
+
 test('first-pass verification retains actual HTTP/page and contact observations for review without another website request',async()=>{
  const h=harness();let saved:any;const set=h.options.store.set.bind(h.options.store);h.options.store.set=async(k,v)=>{saved=v;await set(k,v)};
  await handleDirectoryVerificationRequest(request(),h.options);

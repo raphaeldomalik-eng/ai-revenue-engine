@@ -1,3 +1,4 @@
+import { countryConflict } from './venue-geography.ts';
 import {venueCrawlProfiles,VENUE_EXTRACTORS} from './source-discovery/venue/profiles.ts';
 import {profilesFor} from './source-discovery/extractors/profiles.ts';
 import { createHash } from "node:crypto";
@@ -90,6 +91,13 @@ export function locationCandidateTerms(locality: string | null | undefined, held
     }
   }
   return [...terms];
+}
+
+/** A town already present in the name cannot serve as a second identity signal. */
+export function independentLocationTerms(name:string, locality?:string|null, address?:string|null) {
+  const words = new Set(normalise(name).split(" "));
+  return locationCandidateTerms(locality,address).filter(term =>
+    !COUNTRY_AND_PROVINCE_STOP_WORDS.has(term) && term.split(" ").some(word => !words.has(word)));
 }
 
 export function nameMatches(target: string, candidate: string, locationTerms: string[] = []) {
@@ -238,11 +246,12 @@ function corroboratedPropertyContact(name:string,context:Pick<ResearchContext,'t
  return null;
 }
 
-export function verifyFirstPartyIdentity(name: string | null, context: Pick<ResearchContext, "locality" | "existingFacts" | "targetWebsite">, identityFacts: Array<{ fieldName: string; value: unknown; sourceUrl?: string }>,contacts:PropertyContactObservation[]=[]) {
-  if (!name) return { verified: false, path: null, signals: [] as string[], nameSignal: false, locationSignal: false };
+export function verifyFirstPartyIdentity(name: string | null, context: Pick<ResearchContext, "locality" | "existingFacts" | "targetWebsite"> & {territory?:string|null}, identityFacts: Array<{ fieldName: string; value: unknown; sourceUrl?: string }>,contacts:PropertyContactObservation[]=[]) {
+  if (!name || ((context.territory === 'GB' || context.territory === 'ZA') && countryConflict(identityFacts,context.territory)))
+    return { verified: false, path: null, signals: [] as string[], nameSignal: false, locationSignal: false };
   const existingAddress = text(context.existingFacts?.find((item) => ["address", "formattedAddress"].includes(item.fieldName))?.value);
   const locality = context.locality?.trim();
-  const locTerms = locationCandidateTerms(locality, existingAddress);
+  const locTerms = independentLocationTerms(name, locality, existingAddress);
 
   const values = identityFacts.filter((item) => ["siteName", "explicitVenueName", "placeName"].includes(item.fieldName)).map((item) => text(item.value)).filter((item): item is string => Boolean(item));
   const nameSignal = values.some((value) => nameMatches(name, value, locTerms));

@@ -2,10 +2,16 @@ import test from 'node:test';import assert from 'node:assert/strict';import {rea
 import {storedDirectoryVerifierAcquisition} from '../src/nexus/source-discovery/stored-directory-verifier.ts';
 import {acceptVenueEmail} from '../src/nexus/venue-email.ts';
 const cases=JSON.parse(readFileSync(new URL('./fixtures/resources-outcome-retained.json',import.meta.url),'utf8'));
-const positives=new Set(['Millennium Forum','Glynde Place','The Four Horsemen Pub','High Lodge, Thetford Forest','The Bierkeller Showbar','Old George Inn','Three Cups Inn','STACK Newcastle','Shaw Hall Holiday Park','The Gate','The Eagle','Project 83','St Laurence: Stroud Centre For Peace And The Arts','Warehouse 4 (Gloucester Brewery)']);
+const positives=new Set(['Millennium Forum','Glynde Place','The Four Horsemen Pub','The Bierkeller Showbar','Old George Inn','Three Cups Inn','STACK Newcastle','Shaw Hall Holiday Park','The Gate','The Eagle','Project 83','Warehouse 4 (Gloucester Brewery)']);
 for(const fixture of cases)test(`immutable retained website evidence: ${fixture.name}`,()=>{
  const before=JSON.stringify(fixture.cached),result=storedDirectoryVerifierAcquisition(fixture.cached,fixture.request) as any;
  const acquisition=result.evidence.find((e:any)=>e.payload?.firstPassAcquisition)?.payload.firstPassAcquisition;
+ // Both pre-Stage-1 matches reused the venue name as the location proof.
+ if(['High Lodge, Thetford Forest','St Laurence: Stroud Centre For Peace And The Arts'].includes(fixture.name)){
+  const review=result.evidence.find((e:any)=>e.payload?.storedVerifierRecovery)?.payload.storedVerifierRecovery;
+  assert.equal(review?.state,'HELD');
+  assert.match(review.newVerification.reason,/NO_SAME_ENTITY_IDENTITY_EVIDENCE|NAME_ALIGNED_WITHOUT_LOCATION_OR_IDENTITY_PROOF/);
+ }
  if(positives.has(fixture.name)){
   assert(acquisition,JSON.stringify(result.directoryVerification));assert.equal(result.requestId,fixture.request.requestId);assert.equal(result.observedAt,fixture.cached.observedAt);
   assert.equal(result.evidence.find((e:any)=>e.payload?.storedVerifierRecovery)?.payload.storedVerifierRecovery.version,2);

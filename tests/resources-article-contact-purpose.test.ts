@@ -7,7 +7,13 @@ const fixtures=JSON.parse(readFileSync(new URL('./fixtures/resources-outcome-ret
 const fixture=fixtures.find((item:any)=>item.name.startsWith('St Laurence'));
 const judy='judyburkitthoward@gmail.com',sue='suepowell709@hotmail.com';
 function recovered(cached:any){
- const result=storedDirectoryVerifierAcquisition(cached,fixture.request) as any;
+ // Exercise contact policy independently of identity. Only this synthetic
+ // copy has a corroborating postcode. The original remains held in the corpus.
+ const copy=structuredClone(cached);
+ const page=copy.directoryCrawlReceipt.evidenceManifest.pages[0];
+ copy.evidence[0].payload.identityFacts.push({fieldName:'address',value:'Stroud GL5 1JL',
+  sourceUrl:page.url,evidenceRef:'source:'+page.sourceHash+':identity:synthetic-address'});
+ const result=storedDirectoryVerifierAcquisition(copy,fixture.request) as any;
  return result.evidence.find((e:any)=>e.payload.firstPassAcquisition).payload.firstPassAcquisition.publicContacts;
 }
 

@@ -4,6 +4,11 @@ import type {BraveSearchOptions} from './brave-public-web-search.ts';
 import {DirectorySearchAllocationDeniedError} from './brave-public-web-search.ts';
 import {createSerperPublicWebSearchProvider,createPublicWebSearchBudget,SERPER_RESOLVE_URL} from './serper-public-web-search.ts';
 
+export function serperParameters(input:{query:string;country:'GB'|'ZA';maxResults:number;includeKnowledgeGraph?:boolean},options:{locality?:string;category?:string},places=false):Record<string,string|number>{
+ return places?{provider:'serper-google-search',endpoint:'places',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??''}:
+   {provider:'serper-google-search',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??'',...(input.includeKnowledgeGraph?{knowledgeGraph:1}:{})};
+}
+
 /** Serper uses the same durable reservation/cache contract as Brave. The local
  * adapter budget is an additional single-call guard, never shared budget proof. */
 export function createGovernedSerperSearch(options:BraveSearchOptions):PublicWebSearchProvider {
@@ -11,7 +16,7 @@ export function createGovernedSerperSearch(options:BraveSearchOptions):PublicWeb
  return {id:'serper-google-search',usage,costModel:{kind:'ZERO_INCREMENTAL',currency:'USD',amountPerCall:0},async search(input){
   if(!options.apiKey?.trim()||!options.allowanceId||!options.requestKey)throw Error('SERPER_CONFIGURATION_REQUIRED');
   if(!['GB','ZA'].includes(input.country)||!input.query.trim()||input.query.length>400||!Number.isSafeInteger(input.maxResults)||input.maxResults<1)throw Error('SERPER_QUERY_INVALID');
-  const parameters={provider:'serper-google-search',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??'',...(input.includeKnowledgeGraph?{knowledgeGraph:1}:{})};
+  const parameters=serperParameters(input,options,false);
   const querySha256=createHash('sha256').update(JSON.stringify(parameters)).digest('hex');
   const reservation={allowanceId:options.allowanceId,requestKey:options.requestKey,querySha256,parameters,...(options.runId?{runId:options.runId}:{})};
   const reserved=await options.reserve(reservation);
@@ -87,7 +92,7 @@ export function createGovernedSerperPlacesSearch(options:BraveSearchOptions):Pub
  return {id:'serper-google-search',usage,costModel:{kind:'ZERO_INCREMENTAL',currency:'USD',amountPerCall:0},async search(input){
   if(!options.apiKey?.trim()||!options.allowanceId||!options.requestKey)throw Error('SERPER_CONFIGURATION_REQUIRED');
   if(input.country!=='GB'&&input.country!=='ZA'||!input.query.trim()||input.query.length>400)throw Error('SERPER_QUERY_INVALID');
-  const parameters={provider:'serper-google-search',endpoint:'places',q:input.query.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase(),country:input.country,count:Math.min(10,input.maxResults),locality:options.locality??'',category:options.category??''};
+  const parameters=serperParameters(input,options,true);
   const querySha256=createHash('sha256').update(JSON.stringify(parameters)).digest('hex');
   const reservation={allowanceId:options.allowanceId,requestKey:options.requestKey,querySha256,parameters,...(options.runId?{runId:options.runId}:{})};
   const reserved=await options.reserve(reservation);

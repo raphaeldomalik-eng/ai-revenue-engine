@@ -1,3 +1,4 @@
+import {countryConflict} from '../venue-geography.ts';
 import {createHash} from 'node:crypto';
 import {validateResearchResult,type ResearchRequest} from '../contracts.ts';
 import {assessWebsiteIdentity} from '../official-website-discovery.ts';
@@ -9,6 +10,25 @@ type NexusResearchResult=ReturnType<typeof validateResearchResult>;
  * result stays immutable; no parser, resolver, crawler or provider is called. */
 export function storedDirectoryVerifierAcquisition(cached:Record<string,unknown>,input?:ResearchRequest):Record<string,unknown>{
  const raw=cached as unknown as NexusResearchResult&Record<string,any>,crawl=raw.directoryCrawlReceipt;
+ // Stored approvals predate the country veto. Expose the original decision
+ // only as history, never as a new acquisition or verified fact.
+ const market=input?.researchContext?.territory;
+ const conflicting=raw.evidence.some(e=>{
+  const site=e.payload as {identityFacts?:Array<{fieldName:string;value:unknown}>};
+  return (market==='GB'||market==='ZA')&&Array.isArray(site?.identityFacts)&&countryConflict(site.identityFacts,market);
+ });
+ if(conflicting&&raw.directoryVerification?.state==='VERIFIED'){
+  const decision={...raw.directoryVerification,state:'UNVERIFIED',url:null,signals:[],reason:'ADDRESS_COUNTRY_CONFLICT'};
+  return {...cached,facts:[],directoryVerification:decision,evidence:raw.evidence.map(e=>{
+   const payload={...e.payload as Record<string,unknown>};
+   delete payload.firstPassAcquisition;
+   if(payload.directoryVerification)payload.directoryVerification={...payload.directoryVerification as object,...decision};
+   if(payload.verification)payload.verification=decision;
+   return {...e,payload:{...payload,originalVerification:raw.directoryVerification}};
+  })};
+ }
+ // Replaying one candidate cannot settle a conflict between candidates.
+ if(raw.directoryVerification?.reason==='VERIFICATION_HISTORY_CONFLICT')return cached;
  if(input&&raw.directoryVerification?.state!=='VERIFIED')return reconsiderStoredDirectoryVerifier(cached,input);
  if(raw.evidence.some(e=>(e.payload as any)?.firstPassAcquisition)||raw.directoryVerification?.state!=='VERIFIED'||raw.status!=='COMPLETED'||crawl?.status!=='COMPLETED')return cached;
  const site=raw.evidence.find(e=>e.provider==='PUBLIC_WEB'&&(e.payload as any)?.directoryVerification?.state==='VERIFIED');
@@ -40,7 +60,7 @@ function reconsiderStoredDirectoryVerifier(cached:Record<string,unknown>,input:R
  const identityFacts=payload.identityFacts.filter((f:any)=>f.sourceUrl&&bound(f)),observations=(crawl.contactObservations??[]).filter((c:any)=>c.sourceUrl&&bound(c));
  const context=withVerifiedNexusOrigin(input,input.researchContext),address=context.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value,country=context.territory;
  if(country!=='GB'&&country!=='ZA')return cached;
- const assessment=assessWebsiteIdentity({venueName:context.targetName!,country,heldAddress:typeof address==='string'?address:null,context,finalUrl:crawl.finalUrl,identityFacts,contactObservations:observations});
+ const assessment=assessWebsiteIdentity({requireOperatedSite:input.existingEvidenceRefs.some(ref=>ref.startsWith('directory-search:')),venueName:context.targetName!,country,heldAddress:typeof address==='string'?address:null,context,finalUrl:crawl.finalUrl,identityFacts,contactObservations:observations});
  if(!assessment.verified){
   const recovery={version:2,state:'HELD',originalRequestId:raw.requestId,originalObservedAt:raw.observedAt,originalResultSha256:createHash('sha256').update(JSON.stringify(cached)).digest('hex'),originalVerification:raw.directoryVerification,newVerification:{state:'UNVERIFIED',url:crawl.finalUrl,evidenceRef:site.evidenceRef,reason:assessment.reason,signals:assessment.signals},sourceEvidenceRefs:input.existingEvidenceRefs,websiteRequests:0,providerRequests:0};
   return {...cached,evidence:raw.evidence.map(e=>e===site?{...e,payload:{...(e.payload as Record<string,unknown>),storedVerifierRecovery:recovery}}:e)};
