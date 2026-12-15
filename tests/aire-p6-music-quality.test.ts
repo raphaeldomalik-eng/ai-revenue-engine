@@ -11,7 +11,7 @@ import { CONTRACTS } from "../src/nexus/contracts.ts";
 import { handleResearchJobRequest, RESEARCH_JOB_CONTRACT } from "../src/nexus/research-job.ts";
 import { researchJobReader } from "../src/nexus/research-job-store.ts";
 import { eventsProfile } from "../src/nexus/source-discovery/extractors/profiles.ts";
-import { extractResourcesFromDocuments } from "../src/nexus/source-discovery/extractors/resources.ts";
+import { executeSourceDiscoveryRequest, InMemoryNexusResultStore } from "../src/nexus/executor.ts";
 import { articleLikePath } from "../src/nexus/source-discovery/planner.ts";
 import { buildNexusEnvelope } from "../src/nexus/transport.ts";
 import { PipelineStore, sqlRpc } from "../src/pipeline/store.ts";
@@ -61,18 +61,33 @@ test("P6 music quality: LIVE_LISTINGS omits VENUE_FACTS, prioritises event paths
   assert.equal(profile.linkStrength?.("https://www.ourblackheart.com/bh-merch/shirt", "Merch"), 0.25);
   assert.equal(articleLikePath("https://www.ourblackheart.com/bh-merch/reaper-shirts"), true);
 
-  // Artist homepage <h1> ("Blood Of Your Empire") must not be emitted as explicitVenueName.
-  const artistExtraction = extractResourcesFromDocuments([{
-    url: "https://www.presidentband.com/",
-    kind: "HTML",
-    contentType: "text/html",
-    body: "<html><head><title>PRESIDENT - Band Official Website</title></head><body><h1>Blood Of Your Empire</h1></body></html>",
-    bytes: 120,
-    sourceHash: "h1",
-    observedAt: "2026-12-15T03:04:51.000Z",
-    retrieval: "STATIC",
-  }], ["IDENTITY", "EVENTS"], "");
-  assert.equal(artistExtraction.identityFacts.some((f) => f.fieldName === "explicitVenueName"), false);
+  // Artist homepage <h1> ("Blood Of Your Empire") must not be emitted as explicitVenueName for CREATIVE_ENTITY subjects.
+  const artistResult = await executeSourceDiscoveryRequest({
+    contractVersion: CONTRACTS.SOURCE_DISCOVERY_REQUEST,
+    discoveryRequestId: "00000000-0000-4000-8000-000000000011",
+    idempotencyKey: "00000000-0000-4000-8000-000000000012",
+    correlationId: "00000000-0000-4000-8000-000000000013",
+    originatingProduct: "prestige_nexus",
+    subjectReference: { canonicalEntityId: null, candidateReference: { sourceSystem: "ai_revenue_engine_pipeline", sourceRecordId: "domain:presidentband.com" }, entityType: "CREATIVE_ENTITY" },
+    verifiedSourceUrl: "https://www.presidentband.com/",
+    requestedExtractors: ["IDENTITY", "EVENTS"],
+    freshnessRequirements: { maxAgeHours: 168 },
+    crawlBudget: { maxPages: 2, maxRequests: 4, maxBytesPerResponse: 500_000, maxRedirects: 2, maxRetries: 0, timeoutMs: 5_000, minRequestDelayMs: 0, maxSitemapFetches: 0 },
+    existingEvidenceRefs: [],
+    requestedBy: { actorType: "SYSTEM", actorId: "test" },
+    createdAt: "2026-12-15T03:04:51.000Z",
+  }, {
+    resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchImpl: async (input) => {
+      const url = String(input);
+      return new Response(
+        url.endsWith("robots.txt") ? "User-agent: *\nAllow: /" : "<html><head><title>PRESIDENT - Band Official Website</title></head><body><h1>Blood Of Your Empire</h1></body></html>",
+        { status: 200, headers: { "content-type": url.endsWith("robots.txt") ? "text/plain" : "text/html" } },
+      );
+    },
+    sleep: async () => {},
+  }, new InMemoryNexusResultStore());
+  assert.equal((artistResult.identityFacts as Array<{ fieldName: string }>).some((f) => f.fieldName === "explicitVenueName"), false);
 });
 
 test("P6 retained evidence: title performer safeguards, URL-path dates, Bandcamp ref preservation, Concorde 2 self-loop fix, and governed EVENTS read", async () => {

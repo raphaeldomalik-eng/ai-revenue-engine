@@ -271,7 +271,10 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   const documentObservedAt = new Map(crawl.documents.map((document) => [document.url, document.observedAt]));
   const observedAtFor = (sourceUrl: string) => documentObservedAt.get(sourceUrl) ?? now;
   const sourceHash = createHash("sha256").update(crawl.documents.map((document) => `${document.url}:${document.sourceHash}`).join("\n")).digest("hex");
-  const identityFacts = extracted.identityFacts.map((item) => sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl)));
+  const rawIdentityFacts = request.subjectReference.entityType === "CREATIVE_ENTITY"
+    ? extracted.identityFacts.filter((item) => item.fieldName !== "explicitVenueName")
+    : extracted.identityFacts;
+  const identityFacts = rawIdentityFacts.map((item) => sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl)));
   // Retain observed migrations for Nexus's existing website-verification lane.
   // A refused destination is a candidate, never accepted site/identity evidence.
   for (const hop of crawl.observability?.redirectChain ?? []) {

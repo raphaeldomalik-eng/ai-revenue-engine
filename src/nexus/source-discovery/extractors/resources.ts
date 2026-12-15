@@ -1042,8 +1042,8 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       if (title && !/^(?:home|homepage)$/i.test(title)) addIdentity(out, doc, "siteName", title);
     }
-    // Keep the heading as explicitVenueName only for venue crawls (avoid mis-parsing an artist's album/song <h1> as a venue name).
-    if (landingPage && heading && (Boolean(venueName) || extractors.includes("VENUE_FACTS")) && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", heading);
+    // Keep the heading even when structured data already supplied the same site name.
+    if (landingPage && heading && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", heading);
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash
