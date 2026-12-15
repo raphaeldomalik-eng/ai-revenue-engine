@@ -80,7 +80,7 @@ export function articleLikePath(url: string): boolean {
   try { path = decodeURIComponent(new URL(url).pathname).toLowerCase(); } catch { return false; }
   const segments = path.split("/").filter(Boolean);
   if (!segments.length) return false;
-  if (segments.some((segment) => /^(?:blogs?|news|newsroom|press-releases?|articles?|posts?|stories|inspiration|insights?|journal|magazine|updates?)$/.test(segment))) return true;
+  if (segments.some((segment) => /^(?:blogs?|news|newsroom|press-releases?|articles?|posts?|stories|inspiration|insights?|journal|magazine|updates?|merch|bh-merch|shop|store)$/.test(segment))) return true;
   if (segments.some((segment) => /(?:^|-)inspiration(?:-|$)/.test(segment))) return true;
   // Food/drink menus name dishes, not contacts or spaces: revolution-bars.co.uk spent four of six pages on
   // them (2026-11-11 replay) while /parties-and-events/corporate-events/ held the enquiry address.

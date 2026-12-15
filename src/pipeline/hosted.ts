@@ -7,6 +7,7 @@ import { DiscoveryStore } from "../discovery/store.ts";
 import { LISTING_EXTRACTION_VERSION, MAX_REPLAY_RESULTS, replayRetainedResult, retainedRefFor, selectRetained, selectRetainedSources, type ReplayItem, type RetainedResultRow } from "../industry/replay.ts";
 import { IndustryStore } from "../industry/store.ts";
 import { SupabaseNexusResultStore } from "../nexus/persistence.ts";
+import type { RenderAdapter } from "../nexus/source-discovery/render.ts";
 import { PipelineStore, PipelineStoreError, supabaseRpc } from "./store.ts";
 import { runPipelineWorker } from "./worker.ts";
 
@@ -20,7 +21,13 @@ export function hostedWorkerGate(env: NodeJS.ProcessEnv = process.env): HostedGa
   return { ok: true, client: createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } }) };
 }
 
-export async function runHostedBatch(client: SupabaseClient, workerId: string, batchSize: number, acceptanceRun?: string | null) {
+export async function runHostedBatch(
+  client: SupabaseClient,
+  workerId: string,
+  batchSize: number,
+  acceptanceRun?: string | null,
+  options?: { renderAdapter?: RenderAdapter },
+) {
   const rpc = supabaseRpc(client);
   const report = await runPipelineWorker({
     store: new PipelineStore(rpc),
@@ -28,6 +35,7 @@ export async function runHostedBatch(client: SupabaseClient, workerId: string, b
     discovery: new DiscoveryStore(rpc),
     industry: new IndustryStore(rpc),
     structuredProviders: structuredProvidersFromEnv(process.env),
+    executorOptions: options?.renderAdapter ? { renderAdapter: options.renderAdapter } : undefined,
     workerId,
     batchSize: Number.isFinite(batchSize) ? Math.max(1, Math.min(5, batchSize)) : 3,
     leaseSeconds: 240,

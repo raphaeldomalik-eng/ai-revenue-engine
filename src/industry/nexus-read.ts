@@ -15,7 +15,7 @@ import { READ_MODEL } from "./projections.ts";
 
 export const CATALOGUE_READ_REQUEST = "aire-local/industry-catalogue-read@1";
 export const CATALOGUE_PAGE_LIMIT = 100;
-const SECTIONS = new Set(["ENTITIES", "RELATIONSHIPS"]);
+const SECTIONS = new Set(["ENTITIES", "RELATIONSHIPS", "EVENTS"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CatalogueReadOptions = {

@@ -24,6 +24,7 @@ export const previewMigrations = [
   '20261211090000_aire_intake_registration_type.sql',
   '20261215021000_qualify_accepted_work_plan.sql',
   '20261215030000_aire_pipeline_run_scoped_claim.sql',
+  '20261215040000_aire_industry_nexus_catalogue_events.sql',
 ];
 
 export const previewRoles=`create role anon; create role authenticated; create role service_role;

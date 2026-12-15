@@ -7,10 +7,58 @@ import { eventStatus, sha, type DiscoveryContext, type NormalisedEvent, type Per
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
 type EventCandidate = DiscoveryResult["eventCandidates"][number];
 
+const URL_SLASH_DATE = /\/(20\d{2})\/(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])(?:\/|$)/;
+const URL_ISO_DATE = /(?:^|[\/_-])(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:[\/_.-]|$)/;
+
+export function extractDateFromEventUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  let pathname: string;
+  try { pathname = new URL(url).pathname; } catch { return null; }
+  const slash = URL_SLASH_DATE.exec(pathname);
+  if (slash) return `${slash[1]}-${slash[2]!.padStart(2, "0")}-${slash[3]!.padStart(2, "0")}`;
+  const iso = URL_ISO_DATE.exec(pathname);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  return null;
+}
+
+const NON_PERFORMER_TITLE = /\b(?:open mic|retro gaming|gaming|quiz|trivia|poetry|spoken word|comedy|stand-?up|karaoke|bingo|club night|disco|workshop|masterclass|jam\b|guitar club|book club|film|cinema|screening|market|fair|brunch|lunch|dinner|menu|matinee|private hire|christmas special|new year'?s|party|fundraiser|networking|meet ?up|tribute|sessions?|showcase|night\b|festival\b)\b/i;
+const comparableTitle = (value: string) => value.toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
+
+/**
+ * Safeguarded performer extraction from a venue event title when structured `performers[]` is empty.
+ * Rejects community/non-music/format titles, venue-prefixed titles, and ambiguous single-word titles
+ * so only plausible multi-word act names or explicit multi-act bills (`+` / `with`) are proposed as
+ * unverified advertised performers.
+ */
+export function inferPerformersFromEventTitle(title: string, venueLabel: string | null): string[] {
+  const cleaned = title.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length < 3 || cleaned.length > 120) return [];
+  if (NON_PERFORMER_TITLE.test(cleaned)) return [];
+  const venueKey = venueLabel ? comparableTitle(venueLabel) : "";
+  if (venueKey && comparableTitle(cleaned).startsWith(venueKey)) return [];
+  const segments = cleaned.split(/\s*(?:\+|&amp;|\bwith\b|\bsupport(?:ed)? by\b|\bfeat\.?\b)\s*/i)
+    .map((s) => s.replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "").trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (const seg of segments) {
+    if (seg.length < 3 || seg.length > 60) continue;
+    if (NON_PERFORMER_TITLE.test(seg)) continue;
+    if (venueKey && comparableTitle(seg) === venueKey) continue;
+    const words = seg.split(/\s+/);
+    // Require 2–6 words for a standalone title (avoids ambiguous single-word titles like "Entity" or "Independance"),
+    // or 1–6 words when explicitly separated in a multi-act bill ("A + B").
+    if (segments.length === 1 && (words.length < 2 || words.length > 6)) continue;
+    if (segments.length > 1 && words.length > 6) continue;
+    if (!/^[A-Z0-9]/.test(seg) || !/[a-zA-Z]{2}/.test(seg)) continue;
+    out.push(seg);
+  }
+  return out.slice(0, 6);
+}
+
 function localDateOf(candidate: EventCandidate, timezone: string | null): string | null {
-  if (!candidate.startAt) return null;
+  if (!candidate.startAt) return extractDateFromEventUrl(candidate.sourceEventUrl);
   const instant = new Date(candidate.startAt);
-  if (Number.isNaN(instant.getTime())) return null;
+  if (Number.isNaN(instant.getTime())) return extractDateFromEventUrl(candidate.sourceEventUrl);
   if (candidate.timePrecision === "DATE_ONLY") return candidate.startAt.slice(0, 10);
   try {
     // The local calendar date at the venue, so a 23:30 show is not filed under the next UTC day.
@@ -33,8 +81,12 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
     // A venue's own site inherits the venue; an artist's own site inherits the performer
     // (nexus.source-entity-classification.v1 inheritance directives). Nothing else is inherited.
     const venueLabel = candidate.venueText ?? (venueSite ? subject?.label ?? null : null);
-    const performers: PerformerRef[] = candidate.performers.length
-      ? candidate.performers.slice(0, 20).map((name) => ({ name: name.slice(0, 200), provider: null, providerId: null, officialUrl: null, genres: [] }))
+    const inferredFromTitle = !candidate.performers.length && venueSite
+      ? inferPerformersFromEventTitle(candidate.title, venueLabel)
+      : [];
+    const performerNames = candidate.performers.length ? candidate.performers : inferredFromTitle;
+    const performers: PerformerRef[] = performerNames.length
+      ? performerNames.slice(0, 20).map((name) => ({ name: name.slice(0, 200), provider: null, providerId: null, officialUrl: null, genres: [] }))
       : artistSite && subject?.label ? [{ name: subject.label, provider: null, providerId: null, officialUrl: subject.sourceUrl, genres: [] }] : [];
     if (artistSite && subject?.label && performers[0] && performers[0].name === subject.label) performers[0].officialUrl = subject.sourceUrl;
     events.push({

@@ -189,8 +189,14 @@ export async function registerEvents(params: {
       }
     }
 
+    const comparableName = (value: string) => value.toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
     for (const organiser of event.organisers) {
       if (slug(organiser.name).length < 3) continue;
+      // Do not spawn a duplicate URL-less ORGANISATION job when a venue lists itself as its own organiser.
+      if (comparableName(organiser.name) === comparableName(venue.label)) {
+        await relate(venueKey, "VENUE", venue.label, "PROMOTES", eventKey, "EVENT", event.title, event.evidenceRef, event.sourceKind);
+        continue;
+      }
       const organiserKey = await route({
         key: organiser.providerId ? `ext:${(organiser.provider ?? "provider").toLowerCase()}:promoter:${organiser.providerId.toLowerCase()}` : `name:organisation:${slug(organiser.name)}:any`,
         entityType: "ORGANISATION", label: organiser.name, locality: null,
