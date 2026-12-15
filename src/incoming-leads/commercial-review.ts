@@ -5,7 +5,7 @@ export type Change = {
   id:string; actor_id:string; action:string; created_at:string;
   previous_values?:AttentionLead; new_values?:AttentionLead & {note?:string};
 };
-export const results = ["Next step agreed","Awaiting evidence","Decision needed","No further action","Qualified conversation reported","Referral requested","Objection recorded","Proposal reviewed","Loss reason recorded"] as const;
+export const results = ["Next step agreed","Awaiting evidence","Decision needed","No further action","Qualified conversation reported","Referral requested","Objection recorded","Proposal reviewed","Loss reason recorded","Segment unclear","Offer review requested","False positive","Improvement proposed","No change observed"] as const;
 const prefix = "Work review · ";
 export function reviewNote(plan:string, decision:string, evidence:string) {
   return prefix+plan+" · "+decision+" · "+evidence.trim();
@@ -133,6 +133,7 @@ export function routeWork(lead:AttentionLead & {account_id?:string|null}, work:R
     if(last.decision==="Decision needed" || last.decision==="Referral requested")
       return decision("Human Commercial Owner","Refer the documented decision to Don and record his disposition.",last.evidence,true);
     if(last.decision==="Awaiting evidence") return decision("Commercial Researcher","Reconcile missing evidence before qualification.",last.evidence,true);
+    if(["False positive","Improvement proposed","No change observed"].includes(last.decision)) return decision("RevOps & Learning","Compare the prediction with the result. Retain the evidence for human review.",last.evidence,true);
     if(last.decision==="No further action" || last.decision==="Loss reason recorded")
       return decision("RevOps & Learning","Review closure and retain the learning. Do not restart engagement.",last.evidence,true);
     if(last.decision==="Objection recorded") return decision("Marketing Planner","Prepare an internal response brief for review.",last.evidence,true);

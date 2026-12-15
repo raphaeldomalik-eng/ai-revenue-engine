@@ -1,6 +1,7 @@
 "use client";
-import { useState } from "react";
-import { commercialReview, routeWork, type Signals, results, reviewNote, type Change } from "../../../src/incoming-leads/commercial-review";
+import { guidance,roleNames,type workforce } from "../../../src/incoming-leads/workforce";
+import { useState,useEffect } from "react";
+import { commercialReview, type Signals, results, reviewNote, type Change } from "../../../src/incoming-leads/commercial-review";
 import type { AttentionLead } from "../../../src/incoming-leads/attention";
 
 export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,userId,members,disabled,save}:{
@@ -8,7 +9,7 @@ export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,us
   disabled:boolean;save:(action:string,value:Record<string,unknown>)=>Promise<void>;
 }) {
   const work=commercialReview(lead,changes);
-  const route=routeWork(lead,work,signals);
+  const route=guidance(lead,work,signals);
   const [evidence,setEvidence]=useState("");
   const [decision,setDecision]=useState("");
   const label=(id?:string|null)=>!id?"Unassigned":id===userId?"You":members.find(m=>m.user_id===id)?.display_name||"Teammate "+id.slice(0,8);
@@ -18,7 +19,10 @@ export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,us
     <strong>{route.role} · {work.status}</strong>
     <p>{route.guard?route.action:work.goal+" "+work.why}</p>
     <p style={{overflowWrap:"anywhere"}}>Supporting evidence · {route.proof}</p>
-    {route.reference && <p>Research · {route.reference} <small>{route.researchId}</small></p>}
+    <p>{route.basis} · {route.date?new Date(route.date).toLocaleDateString():"Date unknown"} · Evidence confidence {route.confidence}</p>
+    <p>Why this matters · {route.dependency}. Expected result · {route.expected}.</p>
+    {route.unknowns.length>0 && <p>Unknowns · {route.unknowns.join(" · ")}</p>}
+    {route.reference && <p>Retained claim · {route.reference} <small>{route.researchId}</small></p>}
     {signals.responseState==="disabled" && lead.product_opportunity_id && <p>Response history unavailable in this view.</p>}
     {signals.responseState==="checked" && !route.referral && <p>No reviewed referral linked to this opportunity.</p>}
     {!route.guard && <p>Recommended next step — {route.action}</p>}
@@ -47,7 +51,7 @@ export function CommercialReview({signals,prepare,prepareHandoff,lead,changes,us
         <textarea value={evidence} maxLength={700} onChange={e=>setEvidence(e.target.value)} /></label>
       <button type="button" className="operator-button" disabled={!evidence.trim()||(!accept&&!decision)}
         onClick={()=>void save("ADD_NOTE",{note:reviewNote(work.planId!,accept?"Accepted":decision,
-          evidence.trim()+" · "+route.role+" · "+route.proof.slice(0,180))})}>
+          evidence.trim()+" · "+route.role+" · Expected "+route.expected+" · "+route.proof.slice(0,180))})}>
         {accept?"Accept responsibility":"Record outcome"}</button>
       <p>Review notes preserve the current stage and due date. Update the plan separately. No message is sent.</p>
     </fieldset>}
@@ -72,7 +76,7 @@ export function DirectProgress() {
       setStatus("");
     } catch { setStatus("Complete direct enquiry figures unavailable."); }
   }
-  return <section className="incoming-detail-card" aria-label="Direct sales enquiries">
+  return <><WorkQueue/><section className="incoming-detail-card" aria-label="Direct sales enquiries">
     <button type="button" className="operator-button secondary" disabled={status==="Loading"} onClick={()=>void read()}>
       {report?"Refresh direct enquiry review":"Review demo and sales enquiries"}</button>
     <span role="status">{status}</span>
@@ -83,6 +87,52 @@ export function DirectProgress() {
       {report.decisions.length>0 && <><strong>Next decisions · up to five</strong>
         <ol>{report.decisions.map(d=><li key={d.leadId}><a className="table-action" href={"/operator/incoming-leads/"+encodeURIComponent(d.leadId)}>{d.organisation} · {d.name}</a>
           <p>{d.why} {d.nextStep}</p></li>)}</ol></>}
+    </>}
+  </section></>;
+}
+
+type Queue=ReturnType<typeof workforce>&{userId:string;members:{user_id:string;display_name?:string}[]};
+function WorkQueue(){
+  const [data,setData]=useState<Queue>();
+  const [status,setStatus]=useState("");
+  const [role,setRole]=useState("");
+  const [state,setState]=useState("");
+  const [mine,setMine]=useState(false);
+  useEffect(()=>{
+    const invalidate=()=>{setData(undefined);setStatus("Work changed. Refresh responsibilities.");};
+    window.addEventListener("incoming-lead-updated",invalidate);
+    return ()=>window.removeEventListener("incoming-lead-updated",invalidate);
+  },[]);
+  async function read(){
+    setStatus("Loading");setData(undefined);
+    try {
+      const response=await fetch("/api/incoming-leads?view=workforce",{cache:"no-store"});
+      if(response.status===403)return setStatus("Access denied.");
+      if(!response.ok)throw Error();
+      const report=await response.json();
+      if(!Array.isArray(report.cases))throw Error();
+      setData(report);setStatus("");
+    }catch{setStatus("Complete work history unavailable. Refresh before deciding.");}
+  }
+  const selected=data?.cases.filter(c=>(!mine||c.owner===data.userId)&&(!role||c.role===role)&&
+    (!state||c.state===state||(state==="Completed actions"&&c.outcomes>0)||(state==="Overdue"&&c.overdue)));
+  return <section className="incoming-detail-card" aria-label="Workforce responsibilities">
+    <button className="operator-button secondary" type="button" disabled={status==="Loading"} onClick={()=>void read()}>
+      {data?"Refresh responsibilities":"Review workforce responsibilities"}</button>
+    <span role="status">{status}</span>
+    {data && selected && <>
+      <p>All non-test incoming leads through {new Date(data.asOf).toLocaleString()} · {data.cases.length} cases · {data.accepted} of {data.plans} current plans accepted · {data.received} of {data.handoffs} current handoffs accepted · {data.outcomes} recorded outcomes across all plans</p>
+      <label>Responsibility<select value={role} onChange={e=>setRole(e.target.value)}><option value="">All responsibilities</option>{roleNames.map(r=><option key={r}>{r}</option>)}</select></label>
+      <label>Work status<select value={state} onChange={e=>setState(e.target.value)}><option value="">All work</option>
+        {["Blocked","Pending","Overdue","Awaiting acceptance","Accepted","Outcome recorded","Completed actions","Closed"].map(v=><option key={v}>{v}</option>)}</select></label>
+      <label><input type="checkbox" checked={mine} onChange={e=>setMine(e.target.checked)}/> My work</label>
+      <p role="status">{selected.length} matching cases · overdue work and outstanding decisions first</p>
+      <ol>{selected.map(c=><li key={c.id}>
+        <a className="table-action" href={"/operator/incoming-leads/"+encodeURIComponent(c.id)}>{c.name}</a> · {c.state} {c.handoff?"· Handoff":""}
+        <p>{c.assigned?"Planned":"Suggested"} · {c.role} · {c.owner?data.members.find(m=>m.user_id===c.owner)?.display_name||"Assigned reviewer":"Unassigned"} · {c.due?new Date(c.due).toLocaleString():"No open date"}</p>
+        <p>{c.hold||c.source?.replaceAll("_"," ")||"Source unknown"} · {c.next}</p>
+        {c.last && <p>Last outcome · {c.last}</p>}
+      </li>)}</ol>
     </>}
   </section>;
 }

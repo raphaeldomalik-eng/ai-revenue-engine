@@ -1,3 +1,4 @@
+import { workforce } from "../../../src/incoming-leads/workforce";
 import { qualificationEvidence } from "../../../src/incoming-leads/qualification";
 import { directProgress, reviewedReferrals } from "../../../src/incoming-leads/commercial-review";
 import { NextResponse } from "next/server";
@@ -49,6 +50,18 @@ export async function GET(request: Request) {
   if (access.error) return access.error;
   const url = new URL(request.url);
   if (url.searchParams.get("view") === "meta") return NextResponse.json({ access: access.access });
+  if(url.searchParams.get("view")==="workforce"){
+    const headers={"Cache-Control":"private, no-store"};
+    const [leads,history,directory]=await Promise.all([
+      client.from("incoming_leads").select("id,organisation_name,display_name,owner_id,stage,lead_classification,account_id,identity_review_state,highest_intent_source_category,latest_source_category,next_action,follow_up_at,hold_reason,hold_review_at,hold_review_condition,product_opportunity_id,created_at",{count:"exact"}).eq("is_test",false).limit(1000),
+      client.from("incoming_lead_changes").select("id,incoming_lead_id,actor_id,action,previous_values,new_values,created_at",{count:"exact"}).order("created_at").order("id").limit(1000),
+      readMembers(client)
+    ]);
+    if(leads.error||history.error||directory.error||!leads.data||!history.data||leads.count!==leads.data.length||history.count!==history.data.length)
+      return NextResponse.json({message:"Complete responsibilities unavailable."},{status:503,headers});
+    const report=workforce(leads.data,history.data);
+    return NextResponse.json({...report,userId:access.userId,members:directory.data??[]},{headers});
+  }
   if (url.searchParams.get("view")==="direct-progress") {
     const result=await client.from("incoming_leads")
       .select("id,display_name,organisation_name,owner_id,stage,lead_classification,current_intent,next_action,follow_up_at,hold_reason,product_opportunity_id,conversion_reference,highest_intent_source_category,latest_source_category,communication_policy",{count:"exact"})
