@@ -16,6 +16,7 @@ import {
   type ExtractionResult, type IndustryMention, type IndustryRole, type PartyRef,
 } from "./contracts.ts";
 import type { SourceSubject } from "./extract.ts";
+import type { ListeningIdentifier } from "./listening.ts";
 import type { IndustryStore } from "./store.ts";
 
 export type IndustryContext = {
@@ -32,6 +33,7 @@ export type IndustryContext = {
 export type IndustrySummary = {
   mentions: number;
   truncated: number;
+  listening?: ListeningIdentifier[];
   entities: { created: number; matched: number; conflicts: number };
   relationships: { created: number; matched: number; evidenceReused: number; conflicts: number; ended: number };
   followUps: { spawned: number; held: number; reused: number; cycles: number; rootLimit: number; deadSources: number; weakNotFollowed: number; recordOnly: number };
@@ -61,6 +63,7 @@ export async function processIndustryExtraction(params: {
   const { store, industry, extraction, context } = params;
   const summary: IndustrySummary = {
     mentions: extraction.mentions.length, truncated: extraction.truncated,
+    ...(extraction.source.listening ? { listening: extraction.source.listening } : {}),
     entities: { created: 0, matched: 0, conflicts: 0 },
     relationships: { created: 0, matched: 0, evidenceReused: 0, conflicts: 0, ended: 0 },
     followUps: { spawned: 0, held: 0, reused: 0, cycles: 0, rootLimit: 0, deadSources: 0, weakNotFollowed: 0, recordOnly: 0 },

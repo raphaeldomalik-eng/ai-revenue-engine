@@ -178,8 +178,11 @@ export function researchJobResult(jobKey: string, tree: JobTree) {
   const notExecuted = root && ["STOPPED", "HELD", "CANCELLED"].includes(root.state) && !visits.length;
   const state = !tree.items.length ? "NO_ACTION" : open ? (visits.length || tree.items.some((w) => w.state === "LEASED") ? "RUNNING" : "ACCEPTED")
     : root?.state === "DEAD" ? "FAILED" : notExecuted ? "STOPPED" : "COMPLETED";
+  // What the job's own subject links from its own pages; a follow-up's links belong to a different subject.
+  const listening = (root?.result_summary?.industry as Record<string, unknown> | undefined)?.listening;
   return {
     contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey, state,
+    ...(Array.isArray(listening) && listening.length ? { listeningIdentifiers: listening } : {}),
     reason: !tree.items.length ? tree.observation?.next_action_reason ?? null
       : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root?.last_error_code ?? null,
     aireRequestRef: root ? `aire_pipeline_work_item:${root.id}` : tree.observation ? `aire_pipeline_observation:${tree.observation.next_action}` : null,
