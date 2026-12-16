@@ -21,7 +21,7 @@ export function extractDateFromEventUrl(url: string | null | undefined): string 
   return null;
 }
 
-const NON_PERFORMER_TITLE = /\b(?:open mic|retro gaming|gaming|quiz|trivia|poetry|spoken word|comedy|stand-?up|karaoke|bingo|club night|disco|workshop|masterclass|jam\b|guitar club|book club|film|cinema|screening|market|fair|brunch|lunch|dinner|menu|matinee|private hire|christmas special|new year'?s|party|fundraiser|networking|meet ?up|tribute|sessions?|showcase|night\b|festival\b)\b/i;
+const NON_PERFORMER_TITLE = /\b(?:open mic|retro gaming|gaming|quiz|trivia|poetry|spoken word|comedy|stand-?up|karaoke|bingo|club night|disco|workshop|masterclass|jam\b|guitar club|book club|film|cinema|screening|market|fair|brunch|lunch|dinner|menu|matinee|private hire|christmas special|new year'?s|party|fundraiser|reunion|networking|meet ?up|tribute|sessions?|showcase|night\b|festival\b)\b/i;
 const comparableTitle = (value: string) => value.toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
 
 /**
@@ -38,15 +38,32 @@ export function namedPerformers(performers: readonly string[]): string[] {
   return performers.filter((p) => !PERFORMER_PLACEHOLDER.test(p.replace(/\s+/g, " ").trim()));
 }
 
+// A music night or season billed "<series> with <act>" ("Monday Jam Session with Ken Woods"): only the act is named.
+const MUSIC_SERIES = /(?:\bjam(?: session)?|\bsessions?|\bnight live|\blive|\bacoustic|\bchristmas|\bnew year'?s?(?: eve)?)$/i;
+const NON_MUSIC_SERIES = /\b(?:open mic|gaming|quiz|trivia|poetry|spoken word|comedy|stand-?up|karaoke|bingo|workshop|masterclass|book|film|cinema|screening|market|yoga)\b/i;
+const GUEST_SUFFIX = /\s*(?:(?:&|\+|\band\b|\bplus\b)\s*(?:(?:very )?special )?(?:guests?|support)|(?:very )?special guests?)(?: (?:tba|tbc))?$/i;
+const UNNAMED = /^(?:guests?|support|friends|band|hosts?|tba|tbc)$/i;
+
+/** "The Act at The Venue Concert Room" bills "The Act": the tail names a room of the venue already known. */
+function withoutVenueSuffix(title: string, venueKey: string): string {
+  const match = /^(.+?)\s+(?:at|@)\s+(.+)$/i.exec(title);
+  return match && venueKey && comparableTitle(match[2]!).startsWith(venueKey) ? match[1]! : title;
+}
+
 export function inferPerformersFromEventTitle(title: string, venueLabel: string | null): string[] {
-  const cleaned = title.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
-  if (!cleaned || cleaned.length < 3 || cleaned.length > 120) return [];
-  if (NON_PERFORMER_TITLE.test(cleaned)) return [];
-  const venueKey = venueLabel ? comparableTitle(venueLabel) : "";
+  const whole = title.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (!whole || whole.length < 3 || whole.length > 120) return [];
+  const venueKey = venueLabel ? comparableTitle(venueLabel.split(",")[0]!) : "";
+  const billed = withoutVenueSuffix(whole, venueKey);
+  const series = /^(.+?)\s+with\s+(.+)$/i.exec(billed);
+  const inSeries = Boolean(series && MUSIC_SERIES.test(series[1]!) && !NON_MUSIC_SERIES.test(series[1]!));
+  const cleaned = inSeries ? series![2]! : billed;
+  if (!inSeries && NON_PERFORMER_TITLE.test(cleaned)) return [];
   if (venueKey && comparableTitle(cleaned).startsWith(venueKey)) return [];
   const segments = cleaned.split(/\s*(?:\+|&amp;|\bwith\b|\bsupport(?:ed)? by\b|\bfeat\.?\b)\s*/i)
-    .map((s) => s.replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "").trim())
-    .filter(Boolean);
+    .map((s) => s.replace(GUEST_SUFFIX, "").replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "").replace(/^the\s/, "The ").trim())
+    .filter((s) => s && !UNNAMED.test(s));
+  const explicit = inSeries || segments.length > 1;
   const out: string[] = [];
   for (const seg of segments) {
     if (seg.length < 3 || seg.length > 60) continue;
@@ -54,9 +71,8 @@ export function inferPerformersFromEventTitle(title: string, venueLabel: string 
     if (venueKey && comparableTitle(seg) === venueKey) continue;
     const words = seg.split(/\s+/);
     // Require 2–6 words for a standalone title (avoids ambiguous single-word titles like "Entity" or "Independance"),
-    // or 1–6 words when explicitly separated in a multi-act bill ("A + B").
-    if (segments.length === 1 && (words.length < 2 || words.length > 6)) continue;
-    if (segments.length > 1 && words.length > 6) continue;
+    // or 1–6 words when the bill names the act explicitly ("A + B", "<series> with A").
+    if (words.length > 6 || (!explicit && words.length < 2)) continue;
     if (!/^[A-Z0-9]/.test(seg) || !/[a-zA-Z]{2}/.test(seg)) continue;
     out.push(seg);
   }
