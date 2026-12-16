@@ -2,7 +2,7 @@
 // only through SECURITY DEFINER functions, over Supabase RPC in Production and SQL in PGlite.
 import type { PipelineRpc } from "../pipeline/store.ts";
 
-export type RecordEventResult = { outcome: "CREATED" | "MATCHED" | "EVIDENCE_REUSED"; eventId: string; reviewState?: string; conflicts?: Array<Record<string, unknown>> };
+export type RecordEventResult = { outcome: "CREATED" | "MATCHED" | "EVIDENCE_REUSED" | "LINEUP_REFRESHED"; eventId: string; reviewState?: string; conflicts?: Array<Record<string, unknown>> };
 
 export class DiscoveryStore {
   private readonly rpc: PipelineRpc;

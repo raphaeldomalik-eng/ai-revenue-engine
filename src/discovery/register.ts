@@ -155,10 +155,10 @@ export async function registerEvents(params: {
       observedAt: event.observedAt,
     });
     if (recorded.outcome === "CREATED") summary.created += 1;
-    else if (recorded.outcome === "MATCHED") summary.matched += 1;
+    else if (recorded.outcome === "MATCHED" || recorded.outcome === "LINEUP_REFRESHED") summary.matched += 1;
     else summary.evidenceReused += 1;
     if (recorded.conflicts?.length) summary.conflicts += 1;
-    // Repeat evidence adds nothing new to the graph.
+    // Repeat evidence adds nothing new to the graph, unless it now names a corrected line-up.
     if (recorded.outcome === "EVIDENCE_REUSED") continue;
 
     const eventKey = `event:${recorded.eventId}`;

@@ -194,6 +194,24 @@ test("provider and first-party evidence for the same gig resolve to one event; r
   assert.ok(readiness.every((r) => r.publicationAuthorised === false && r.writesToProduct === false));
 });
 
+test("a known listing read again with better act extraction refreshes its line-up", async () => {
+  const { db, discovery } = await serviceDb();
+  const base = { keys: ["occ:lantern-hall:2027-02-01:jam"], title: "Jam Session with The Example Trio", localDate: "2027-02-01", venueSubjectKey: "domain:lantern.example", venueLabel: "Lantern Hall", market: "GB", performers: ["Jam Session", "The Example Trio"], sourceKind: "FIRST_PARTY", provider: "PUBLIC_WEB", evidenceRef: "site#jam", fingerprint: "fixture-lineup-0001", observedAt: "2026-12-15T10:00:00Z" };
+  const lineUp = async (): Promise<string[]> => (await rows(db, "select performers from aire_discovery_event"))[0]!.performers;
+  assert.equal((await discovery.recordEvent(base)).outcome, "CREATED");
+  assert.equal((await discovery.recordEvent(base)).outcome, "EVIDENCE_REUSED");
+  assert.equal((await discovery.recordEvent({ ...base, performers: ["The Example Trio"] })).outcome, "LINEUP_REFRESHED");
+  assert.deepEqual(await lineUp(), ["The Example Trio"], "the night's name is no longer recorded as an act");
+  assert.equal((await discovery.recordEvent({ ...base, performers: [] })).outcome, "EVIDENCE_REUSED");
+  assert.deepEqual(await lineUp(), ["The Example Trio"], "an empty read never removes acts");
+
+  // With a second piece of evidence, a repeat read may no longer replace what both support.
+  assert.equal((await discovery.recordEvent({ ...base, fingerprint: "fixture-lineup-0002", performers: ["Second Act"] })).outcome, "MATCHED");
+  assert.equal((await discovery.recordEvent({ ...base, performers: ["Other Name"] })).outcome, "EVIDENCE_REUSED");
+  assert.deepEqual([...(await lineUp())].sort(), ["Second Act", "The Example Trio"]);
+  assert.equal((await rows(db, "select evidence_count from aire_discovery_event"))[0]!.evidence_count, 2);
+});
+
 test("conflicting sources are flagged for review instead of overwritten", async () => {
   const { discovery } = await serviceDb();
   const base = { keys: ["occ:lantern-hall:2027-01-22:millgate-tones"], title: "Millgate Tones", localDate: "2027-01-22", startAt: "2027-01-22T19:30:00Z", status: "SCHEDULED", venueSubjectKey: "ext:ticketmaster:zfix-v-lantern", venueLabel: "Lantern Hall", market: "GB", performers: ["Millgate Tones"], sourceKind: "PROVIDER", provider: "TICKETMASTER", evidenceRef: "provider:ticketmaster:event:x", fingerprint: "fixture-fingerprint-0001", observedAt: "2026-12-04T10:00:00Z" };
