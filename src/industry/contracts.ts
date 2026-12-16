@@ -3,6 +3,7 @@
 // canonical identity and relationship authority; nothing here is a new Nexus contract.
 import { createHash } from "node:crypto";
 import { domainKeyFor, subjectSlug } from "../pipeline/identity.ts";
+import type { ListeningIdentifier } from "./listening.ts";
 
 export const INDUSTRY_KINDS = ["PERSON", "ORGANISATION", "CREATIVE_ENTITY", "VENUE"] as const;
 export type IndustryKind = (typeof INDUSTRY_KINDS)[number];
@@ -57,6 +58,9 @@ export type SourceProfile = {
   roles: IndustryRole[];
   genres: string[];
   evidenceRef: string | null;
+  // Listening profiles an artist links from its own pages (src/industry/listening.ts). Absent on retained results
+  // extracted before this field existed.
+  listening?: ListeningIdentifier[];
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };

@@ -15,6 +15,7 @@ import {
   looksLikeOrganisation, MAX_MENTIONS_PER_RESULT, MAX_ROSTER_ENTRIES, sha,
   type Assertion, type ExtractionResult, type IndustryKind, type IndustryMention, type IndustryRole, type PartyRef, type Relation, type Strength,
 } from "./contracts.ts";
+import { listeningIdentifiersFrom } from "./listening.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
 export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null };
@@ -449,7 +450,11 @@ export function extractIndustryMentions(params: {
 
   if (sourceKind === "VENUE") sourceRoles.add("VENUE");
   if (sourceKind === "CREATIVE_ENTITY") sourceRoles.add("ARTIST");
-  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence }, mentions, truncated };
+  const ownPages = sourceKind === "CREATIVE_ENTITY"
+    ? params.documents.slice(0, 30).filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost).map((d) => ({ url: d.url, body: d.body ?? "" }))
+    : [];
+  const listening = listeningIdentifiersFrom(ownPages);
+  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) }, mentions, truncated };
 }
 
 export function domainOf(url: string | null) { return domainKeyFor(url); }
