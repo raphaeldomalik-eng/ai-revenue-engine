@@ -145,6 +145,14 @@ export async function registerEvents(params: {
       longitude: venue.longitude,
       scopeKey: context.scopeKey,
       performers: event.performers.map((performer) => performer.name),
+      // Event contract v2: position is the order the source lists acts in; the billing role stays UNKNOWN because
+      // no source states headliner or support in a structured way. Coordinates keep where they came from.
+      performerDetails: event.performers.map((performer, position) => ({
+        name: performer.name, position, billingRole: "UNKNOWN", participation: "ADVERTISED",
+        provider: performer.provider, providerId: performer.providerId,
+      })),
+      promoters: event.organisers.filter((organiser) => organiser.name).map((organiser) => ({ name: organiser.name, provider: organiser.provider, providerId: organiser.providerId })),
+      coordinatesBasis: venue.latitude === null || venue.longitude === null ? null : venue.provider ? "PROVIDER_VENUE" : "VENUE_PAGE",
       ticketUrl: event.ticketUrl,
       sourceKind: event.sourceKind,
       provider: event.provider,

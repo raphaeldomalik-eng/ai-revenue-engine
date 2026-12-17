@@ -212,6 +212,31 @@ test("a known listing read again with better act extraction refreshes its line-u
   assert.equal((await rows(db, "select evidence_count from aire_discovery_event"))[0]!.evidence_count, 2);
 });
 
+test("event contract v2: billing position, promoters, coordinate basis and cancellation travel with the occurrence; unknown stays unknown", async () => {
+  const { db, discovery } = await serviceDb();
+  const catalogue = async () => ((await sqlRpc((sql, params) => db.query(sql, params) as any)("aire_industry_nexus_catalogue", { p: { section: "EVENTS" } })) as { items: any[] }).items;
+  const provider = { keys: ["occ:lantern-hall:2027-03-01:millgate"], title: "Millgate Tones", localDate: "2027-03-01", status: "SCHEDULED", venueSubjectKey: "ext:ticketmaster:zfix-v-lantern", venueLabel: "Lantern Hall", market: "GB", latitude: 51.45, longitude: -2.59, coordinatesBasis: "PROVIDER_VENUE", performers: ["Millgate Tones", "Support Act"], performerDetails: [{ name: "Millgate Tones", position: 0, billingRole: "UNKNOWN", participation: "ADVERTISED" }, { name: "Support Act", position: 1, billingRole: "UNKNOWN", participation: "ADVERTISED" }], promoters: [{ name: "Example Presents", provider: "TICKETMASTER", providerId: "p1" }], sourceKind: "PROVIDER", provider: "TICKETMASTER", evidenceRef: "provider:ticketmaster:event:v2", fingerprint: "fixture-v2-0000001", observedAt: "2026-12-04T10:00:00Z" };
+  assert.equal((await discovery.recordEvent(provider)).outcome, "CREATED");
+  const [first] = await catalogue();
+  assert.deepEqual(first.performerDetails.map((p: any) => [p.name, p.position, p.billingRole]), [["Millgate Tones", 0, "UNKNOWN"], ["Support Act", 1, "UNKNOWN"]]);
+  assert.deepEqual(first.promoters, [{ name: "Example Presents", provider: "TICKETMASTER", providerId: "p1" }]);
+  assert.deepEqual(first.coordinates, { latitude: 51.45, longitude: -2.59, basis: "PROVIDER_VENUE" });
+  assert.equal(first.cancellation.state, "SCHEDULED");
+
+  // A later source says the night is cancelled: the state is reported with the evidence, and the disagreement is flagged.
+  await discovery.recordEvent({ ...provider, status: "CANCELLED", sourceKind: "FIRST_PARTY", provider: "PUBLIC_WEB", evidenceRef: "site#v2", fingerprint: "fixture-v2-0000002", observedAt: "2026-12-10T10:00:00Z" });
+  const [later] = await catalogue();
+  assert.deepEqual([...later.cancellation.evidenceStatuses].sort(), ["CANCELLED", "SCHEDULED"]);
+  assert.equal(later.reviewState, "CONFLICT");
+  assert.equal(later.promoters.length, 1, "a repeated promoter is not duplicated");
+
+  // No coordinates and no promoter: reported as unknown, not guessed.
+  await discovery.recordEvent({ keys: ["occ:other:2027-03-02:solo"], title: "Solo Night", localDate: "2027-03-02", venueLabel: "Other Room", market: "GB", performers: [], sourceKind: "FIRST_PARTY", provider: "PUBLIC_WEB", evidenceRef: "site#solo", fingerprint: "fixture-v2-0000003", observedAt: "2026-12-11T10:00:00Z" });
+  const solo = (await catalogue()).find((item) => item.title === "Solo Night");
+  assert.equal(solo.coordinates, null);
+  assert.deepEqual([solo.promoters, solo.performerDetails], [[], []]);
+});
+
 test("conflicting sources are flagged for review instead of overwritten", async () => {
   const { discovery } = await serviceDb();
   const base = { keys: ["occ:lantern-hall:2027-01-22:millgate-tones"], title: "Millgate Tones", localDate: "2027-01-22", startAt: "2027-01-22T19:30:00Z", status: "SCHEDULED", venueSubjectKey: "ext:ticketmaster:zfix-v-lantern", venueLabel: "Lantern Hall", market: "GB", performers: ["Millgate Tones"], sourceKind: "PROVIDER", provider: "TICKETMASTER", evidenceRef: "provider:ticketmaster:event:x", fingerprint: "fixture-fingerprint-0001", observedAt: "2026-12-04T10:00:00Z" };
