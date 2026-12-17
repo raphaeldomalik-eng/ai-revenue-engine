@@ -53,6 +53,10 @@ export type ChartmetricIsolationMode = (typeof CHARTMETRIC_ISOLATION_MODES)[numb
 /** Chartmetric `career_stage` values accepted by the artist list filter. */
 export const CHARTMETRIC_CAREER_STAGES = ["undiscovered", "developing", "mid-level", "mainstream", "superstar", "legendary"] as const;
 export const CHARTMETRIC_DISCOVERY_SORTS = ["sp_monthly_listeners", "sp_followers", "cm_artist_rank"] as const;
+/** Chartmetric `career_trend` values (documented on the artist list filter). Trend score is a filter only; the provider has no trend-score sort. */
+export const CHARTMETRIC_CAREER_TRENDS = ["decline", "gradual decline", "steady", "growth", "explosive growth"] as const;
+/** `<period>.<stat>` sort columns, e.g. `monthly_diff_percent.sp_monthly_listeners`. Only the stats the programme uses are allowed. */
+export const CHARTMETRIC_DISCOVERY_PERIOD_SORT_RE = /^(latest|weekly_diff|weekly_diff_percent|monthly_diff|monthly_diff_percent|bimonthly_diff|bimonthly_diff_percent)\.(sp_monthly_listeners|sp_followers)$/;
 
 /**
  * Spending programmes. Each has its own allowance, so neither can draw on the other's credits:
@@ -179,6 +183,8 @@ export interface ChartmetricBrokerRequest {
     tagId?: string;
     subTagId?: string;
     careerStage?: string;
+    careerTrend?: string;
+    careerTrendScoreRange?: readonly [number, number];
     firstReleaseDaysAgo?: number;
     countryCode?: string;
     spMonthlyListenersRange?: readonly [number, number];
@@ -641,6 +647,21 @@ function resolveOperationEndpoint(
       queryParams.career_stage = careerStage;
       normalizedParams.careerStage = careerStage;
     }
+    if (rawParams.careerTrend != null) {
+      const careerTrend = requireEnum(rawParams.careerTrend, CHARTMETRIC_CAREER_TRENDS, "CHARTMETRIC_CAREER_TREND_INVALID");
+      queryParams.career_trend = careerTrend;
+      normalizedParams.careerTrend = careerTrend;
+    }
+    if (rawParams.careerTrendScoreRange != null) {
+      const range = rawParams.careerTrendScoreRange;
+      if (!Array.isArray(range) || range.length !== 2) fail("CHARTMETRIC_CAREER_TREND_SCORE_INVALID", "careerTrendScoreRange must be [min, max].");
+      const [lo, hi] = [Number(range[0]), Number(range[1])];
+      if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 0 || hi > 100 || hi < lo) {
+        fail("CHARTMETRIC_CAREER_TREND_SCORE_INVALID", "careerTrendScoreRange must be integers 0 to 100, min <= max.");
+      }
+      queryParams["career_trend_score[]"] = [String(lo), String(hi)];
+      normalizedParams.careerTrendScoreRange = [lo, hi];
+    }
     if (rawParams.firstReleaseDaysAgo != null) {
       const days = Number(rawParams.firstReleaseDaysAgo);
       if (!Number.isInteger(days) || days < 1 || days > 3650) {
@@ -650,7 +671,9 @@ function resolveOperationEndpoint(
       normalizedParams.firstReleaseDaysAgo = days;
     }
     if (rawParams.sortColumn != null) {
-      const sortColumn = requireEnum(rawParams.sortColumn, CHARTMETRIC_DISCOVERY_SORTS, "CHARTMETRIC_DISCOVERY_SORT_INVALID");
+      const sortColumn = typeof rawParams.sortColumn === "string" && CHARTMETRIC_DISCOVERY_PERIOD_SORT_RE.test(rawParams.sortColumn)
+        ? rawParams.sortColumn
+        : requireEnum(rawParams.sortColumn, CHARTMETRIC_DISCOVERY_SORTS, "CHARTMETRIC_DISCOVERY_SORT_INVALID");
       queryParams.sortColumn = sortColumn;
       queryParams.sortOrderDesc = rawParams.sortOrderDesc === true ? "true" : "false";
       normalizedParams.sortColumn = sortColumn;
