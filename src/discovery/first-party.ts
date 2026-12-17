@@ -42,33 +42,53 @@ export function namedPerformers(performers: readonly string[]): string[] {
 const MUSIC_SERIES = /(?:\bjam(?: session)?|\bsessions?|\bnight live|\blive|\bacoustic|\bchristmas|\bnew year'?s?(?: eve)?)$/i;
 const NON_MUSIC_SERIES = /\b(?:open mic|gaming|quiz|trivia|poetry|spoken word|comedy|stand-?up|karaoke|bingo|workshop|masterclass|book|film|cinema|screening|market|yoga)\b/i;
 const GUEST_SUFFIX = /\s*(?:(?:&|\+|\band\b|\bplus\b)\s*(?:(?:very )?special )?(?:guests?|support)|(?:very )?special guests?)(?: (?:tba|tbc))?$/i;
-const UNNAMED = /^(?:guests?|support|friends|band|hosts?|tba|tbc)$/i;
+const UNNAMED = /^(?:guests?|support|friends|band|hosts?|live (?:music|entertainment)|tba|tbc)$/i;
+
+// "The Earl Haig Club", "The Earl Haig Club Bar" and "The Earl Haig" are one house.
+const ROOM_WORDS = /(?:\s+(?:memorial|social|club|bar|lounge|room|rooms|hall|venue|theatre|arms|inn|pub|concert))+$/i;
+const venueStem = (name: string) => comparableTitle(name.trim().replace(ROOM_WORDS, ""));
+
+// "Man (Wales)": a country qualifier after a name is how listings tell two acts apart, so it marks an act.
+const ACT_QUALIFIER = /\((?:wales|scotland|england|ireland|uk|usa|us|canada|australia)\)\s*$/i;
+// "The Jedis, Christmas Eve" bills "The Jedis" on a date; the date is not part of the name.
+const OCCASION_SUFFIX = /[\s,;:–—-]+(?:on\s+)?(?:christmas(?: eve| day)?|boxing day|new year'?s(?: eve| day)?|halloween)$/i;
 
 /** "The Act at The Venue Concert Room" bills "The Act": the tail names a room of the venue already known. */
-function withoutVenueSuffix(title: string, venueKey: string): string {
+function withoutVenueSuffix(title: string, venueNames: readonly string[]): string {
   const match = /^(.+?)\s+(?:at|@)\s+(.+)$/i.exec(title);
-  return match && venueKey && comparableTitle(match[2]!).startsWith(venueKey) ? match[1]! : title;
+  if (!match) return title;
+  const [, act, tail] = match;
+  const stem = venueStem(tail!.split(",")[0]!);
+  return venueNames.some((name) => comparableTitle(tail!).startsWith(comparableTitle(name)) || stem === venueStem(name)) ? act! : title;
 }
 
-export function inferPerformersFromEventTitle(title: string, venueLabel: string | null): string[] {
+/**
+ * `siteName` is the name of the venue whose own calendar this is. It is needed because a listing may give the
+ * venue as a street address, which never matches the "at <venue>" wording in its title.
+ */
+export function inferPerformersFromEventTitle(title: string, venueLabel: string | null, siteName: string | null = null): string[] {
+  const qualified = ACT_QUALIFIER.test(title.trim());
   const whole = title.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
   if (!whole || whole.length < 3 || whole.length > 120) return [];
-  const venueKey = venueLabel ? comparableTitle(venueLabel.split(",")[0]!) : "";
-  const billed = withoutVenueSuffix(whole, venueKey);
+  const venueNames = [venueLabel, siteName].map((name) => name?.split(",")[0]?.trim() ?? "").filter((name) => comparableTitle(name));
+  const venueKeys = venueNames.map(comparableTitle);
+  const billed = withoutVenueSuffix(whole, venueNames);
   const series = /^(.+?)\s+with\s+(.+)$/i.exec(billed);
   const inSeries = Boolean(series && MUSIC_SERIES.test(series[1]!) && !NON_MUSIC_SERIES.test(series[1]!));
   const cleaned = inSeries ? series![2]! : billed;
   if (!inSeries && NON_PERFORMER_TITLE.test(cleaned)) return [];
-  if (venueKey && comparableTitle(cleaned).startsWith(venueKey)) return [];
+  if (venueKeys.some((key) => comparableTitle(cleaned).startsWith(key))) return [];
   const segments = cleaned.split(/\s*(?:\+|&amp;|\bwith\b|\bsupport(?:ed)? by\b|\bfeat\.?\b)\s*/i)
-    .map((s) => s.replace(GUEST_SUFFIX, "").replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "").replace(/^the\s/, "The ").trim())
+    // A closing full stop is sentence punctuation unless the name is initials ("R.E.M.").
+    .map((s) => s.replace(GUEST_SUFFIX, "").replace(/(?<=[a-z])\.+$/, "").replace(OCCASION_SUFFIX, "")
+      .replace(/^[\s,;:–—-]+|[\s,;:–—-]+$/g, "").replace(/^the\s/, "The ").trim())
     .filter((s) => s && !UNNAMED.test(s));
-  const explicit = inSeries || segments.length > 1;
+  const explicit = inSeries || qualified || segments.length > 1;
   const out: string[] = [];
   for (const seg of segments) {
     if (seg.length < 3 || seg.length > 60) continue;
     if (NON_PERFORMER_TITLE.test(seg)) continue;
-    if (venueKey && comparableTitle(seg) === venueKey) continue;
+    if (venueKeys.includes(comparableTitle(seg))) continue;
     const words = seg.split(/\s+/);
     // Require 2–6 words for a standalone title (avoids ambiguous single-word titles like "Entity" or "Independance"),
     // or 1–6 words when the bill names the act explicitly ("A + B", "<series> with A").
@@ -107,7 +127,7 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
     const venueLabel = candidate.venueText ?? (venueSite ? subject?.label ?? null : null);
     const listed = namedPerformers(candidate.performers);
     const inferredFromTitle = !listed.length && venueSite
-      ? inferPerformersFromEventTitle(candidate.title, venueLabel)
+      ? inferPerformersFromEventTitle(candidate.title, venueLabel, subject?.label ?? null)
       : [];
     const performerNames = listed.length ? listed : inferredFromTitle;
     const performers: PerformerRef[] = performerNames.length
