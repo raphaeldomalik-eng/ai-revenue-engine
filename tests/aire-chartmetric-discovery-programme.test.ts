@@ -138,6 +138,12 @@ test("the database functions: month allowance capped at 40, history kept, new ve
   const opened = await open();
   assert.deepEqual([opened.status, opened.maxCredits], ["OPENED", 40]);
   assert.equal((await open()).status, "EXISTS", "opening again changes nothing");
+  // Credits already spent this month by an earlier Music Discovery allowance (the pilot) come off the 40.
+  await db.exec(`update public.aire_chartmetric_allowance set enabled = false where allowance_id = 'music-discovery-${period}'; delete from public.aire_chartmetric_allowance where allowance_id = 'music-discovery-${period}'; insert into public.aire_chartmetric_allowance (allowance_id, enabled, max_credits, credits_consumed, valid_from, valid_until) values ('pilot', false, 57, 57, date_trunc('month', now()), date_trunc('month', now()) + interval '1 month')`);
+  assert.equal((await open()).status, "MONTH_BUDGET_SPENT", "a month whose 40 credits are already spent opens nothing");
+  await db.exec(`update public.aire_chartmetric_allowance set credits_consumed = 30, max_credits = 30 where allowance_id = 'pilot'`);
+  const partial = await open();
+  assert.deepEqual([partial.status, partial.maxCredits], ["OPENED", 10]);
   await assert.rejects(db.query(`select public.aire_chartmetric_open_discovery_month('2020-01')`), /NOT_CURRENT/);
   const record = async (runKey: string, ids: number[]) => (await db.query<{ r: any }>(`select public.aire_chartmetric_record_discovery_page($1::jsonb) as r`, [JSON.stringify({
     runKey, queryId: "developing_weekly:punk", kind: "DEVELOPING_WEEKLY", observedAt: new Date().toISOString(), rows: ids.map((id) => ({ cm_artist: id, name: `A${id}` })),

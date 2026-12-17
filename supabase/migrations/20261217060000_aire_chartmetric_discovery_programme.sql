@@ -67,6 +67,7 @@ declare
   v_end timestamptz;
   v_id text := 'music-discovery-' || p_period;
   v_row public.aire_chartmetric_allowance;
+  v_spent integer;
 begin
   if auth.role() is distinct from 'service_role' then
     raise exception 'CHARTMETRIC_SERVICE_ROLE_REQUIRED';
@@ -93,9 +94,16 @@ begin
     return jsonb_build_object('status', 'OTHER_ALLOWANCE_ACTIVE', 'allowanceId', null, 'maxCredits', 0, 'creditsConsumed', 0);
   end if;
 
+  -- The 40-credit ceiling is for the whole calendar month, so credits any earlier Music Discovery allowance already spent
+  -- in this month (the December pilot, for one) come off it. A month that is already spent opens nothing.
+  select coalesce(sum(credits_consumed + credits_reserved), 0) into v_spent from public.aire_chartmetric_allowance
+   where programme = 'MUSIC_DISCOVERY' and valid_from >= v_start and valid_from < v_end;
+  if v_spent >= 40 then
+    return jsonb_build_object('status', 'MONTH_BUDGET_SPENT', 'allowanceId', null, 'maxCredits', 0, 'creditsConsumed', v_spent);
+  end if;
   insert into public.aire_chartmetric_allowance (allowance_id, enabled, max_credits, programme, valid_from, valid_until, updated_by)
-  values (v_id, true, 40, 'MUSIC_DISCOVERY', v_start, v_end, 'discovery-programme');
-  return jsonb_build_object('status', 'OPENED', 'allowanceId', v_id, 'maxCredits', 40, 'creditsConsumed', 0);
+  values (v_id, true, 40 - v_spent, 'MUSIC_DISCOVERY', v_start, v_end, 'discovery-programme');
+  return jsonb_build_object('status', 'OPENED', 'allowanceId', v_id, 'maxCredits', 40 - v_spent, 'creditsConsumed', 0);
 end;
 $$;
 

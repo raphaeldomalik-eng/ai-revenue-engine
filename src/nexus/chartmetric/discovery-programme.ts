@@ -110,7 +110,7 @@ export interface DiscoveryPageObservation {
 
 export interface DiscoveryProgrammeStore {
   /** Opens (idempotently) the allowance for the calendar month: at most 40 credits, valid for that month only. */
-  openMonth(period: string): Promise<{ allowanceId: string; maxCredits: number; creditsConsumed: number; status: "OPENED" | "EXISTS" | "OTHER_ALLOWANCE_ACTIVE" }>;
+  openMonth(period: string): Promise<{ allowanceId: string; maxCredits: number; creditsConsumed: number; status: "OPENED" | "EXISTS" | "OTHER_ALLOWANCE_ACTIVE" | "MONTH_BUDGET_SPENT" }>;
   /** Queries of this calendar month already paid for. */
   monthlyDone(period: string): Promise<boolean>;
   /** Records artists seen on one page; returns how many were never seen before and how many were seen again. */
@@ -174,7 +174,7 @@ export async function runDiscoveryProgramme(
 
   const month = await options.programme.openMonth(period);
   receipt.allowance = { allowanceId: month.allowanceId, maxCredits: month.maxCredits, creditsBefore: month.creditsConsumed };
-  if (month.status === "OTHER_ALLOWANCE_ACTIVE" || month.maxCredits > DISCOVERY_PROGRAMME_HARD_CAP) {
+  if (month.status === "OTHER_ALLOWANCE_ACTIVE" || month.status === "MONTH_BUDGET_SPENT" || month.maxCredits <= 0 || month.maxCredits > DISCOVERY_PROGRAMME_HARD_CAP) {
     receipt.stoppedBecause = "NO_ALLOWANCE";
     await options.programme.recordRun(receipt);
     return receipt;
