@@ -34,6 +34,10 @@ export const DISCOVERY_PROGRAMME_GENRES = [
   ["alternative", "501132"],
 ] as const;
 
+/** Minimum pages per calendar month for each profile (Music Intelligence allocation, Prestige-Intelligence #162). One credit is one page. */
+export const DISCOVERY_PROFILE_FLOORS = { E: 4, G: 4, D_LOW: 2, D_MAIN: 2, F: 2 } as const;
+export type DiscoveryFloorProfile = keyof typeof DISCOVERY_PROFILE_FLOORS;
+
 export type DiscoveryProfile = "E" | "G";
 export type DiscoveryProgrammeKind = "EXPLOSIVE_GROWTH" | "GROWTH";
 const PROFILE: Record<DiscoveryProfile, { kind: DiscoveryProgrammeKind; careerTrend: "explosive growth" | "growth" }> = {
@@ -123,6 +127,8 @@ export interface DiscoveryProgrammeReceipt {
   cached: number;
   newArtists: number;
   repeatArtists: number;
+  /** Pages bought by this run for each floor profile, and every profile still under its monthly floor (a coverage gap). */
+  coverage: { pagesByProfile: Record<DiscoveryFloorProfile, number>; gaps: Array<{ profile: DiscoveryFloorProfile; floor: number; pages: number }> };
   executions: Array<{ queryId: string; profile: DiscoveryProfile; genre: string; status: string; reasonCode: string | null; creditsCharged: number; rows: number; total: number | null; newArtists: number; repeatArtists: number }>;
 }
 
@@ -163,6 +169,7 @@ export async function runDiscoveryProgramme(
     cached: 0,
     newArtists: 0,
     repeatArtists: 0,
+    coverage: { pagesByProfile: { E: 0, G: 0, D_LOW: 0, D_MAIN: 0, F: 0 }, gaps: [] },
     executions: [],
   };
 
@@ -222,6 +229,10 @@ export async function runDiscoveryProgramme(
     }
   }
 
+  for (const e of receipt.executions) if (e.status === "COMPLETED" || e.status === "CACHED") receipt.coverage.pagesByProfile[e.profile] += 1;
+  receipt.coverage.gaps = (Object.keys(DISCOVERY_PROFILE_FLOORS) as DiscoveryFloorProfile[])
+    .map((profile) => ({ profile, floor: DISCOVERY_PROFILE_FLOORS[profile], pages: receipt.coverage.pagesByProfile[profile] }))
+    .filter((c) => c.pages < c.floor);
   await options.programme.recordRun(receipt);
   return receipt;
 }

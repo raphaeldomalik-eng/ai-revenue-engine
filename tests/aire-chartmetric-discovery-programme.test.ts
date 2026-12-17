@@ -86,6 +86,8 @@ test("a run spends its 10 pages once; running it again buys nothing and counts n
   assert.equal(first.newArtists + first.repeatArtists, 10 * 200);
   assert.ok(sent.every((q) => q.career_trend === "explosive growth" || q.career_trend === "growth"), "the provider receives career_trend");
   assert.ok(sent.every((q) => q.sortColumn === "monthly_diff_percent.sp_monthly_listeners" && q.sortOrderDesc === "true" && q.code2 === "GB" && q.limit === "200"));
+  assert.deepEqual(first.coverage.pagesByProfile, { E: 5, G: 5, D_LOW: 0, D_MAIN: 0, F: 0 });
+  assert.deepEqual(first.coverage.gaps.map((g) => g.profile), ["D_LOW", "D_MAIN", "F"], "E and G meet their floors of 4; the unvisited profiles are reported as gaps");
   assert.equal(tagged.length, 10);
   assert.ok(tagged.every((t: any) => ["E", "G"].includes(t.profile) && t.genre && t.offset === 0 && t.at === "2027-01-04T06:00:00.000Z"));
   const again = await runDiscoveryProgramme(base);
