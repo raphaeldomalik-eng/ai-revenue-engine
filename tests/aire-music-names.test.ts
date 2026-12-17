@@ -32,6 +32,8 @@ test("page-title wording is never recorded as a source's name", () => {
   assert.equal(sourceName("Home - Cocomo", url), "Cocomo");
   assert.equal(sourceName("Home | The Bamboo", url), "The Bamboo");
   assert.equal(sourceName("Welcome to Lesedi", url), "Lesedi");
+  assert.equal(sourceName("Welcome — we are happy to have you here.", url), "oldmarketassembly.co.uk");
+  assert.equal(sourceName("Welcome to our Local Lapa.", url), "oldmarketassembly.co.uk");
   assert.equal(sourceName("Old Market Assembly", url), "Old Market Assembly");
   assert.equal(sourceName("The Christmas Steps", url), "The Christmas Steps");
   assert.equal(sourceName("Tom-Tom Club - Bristol", url), "Tom-Tom Club - Bristol");
