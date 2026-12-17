@@ -15,7 +15,7 @@ import {
   MAX_FOLLOW_UPS_PER_ROOT, industryKindFor, partyKeys, pipelineEntityType, sha,
   type ExtractionResult, type IndustryMention, type IndustryRole, type PartyRef,
 } from "./contracts.ts";
-import type { SourceSubject } from "./extract.ts";
+import { sourceName, type SourceSubject } from "./extract.ts";
 import type { ListeningIdentifier } from "./listening.ts";
 import type { IndustryStore } from "./store.ts";
 
@@ -68,7 +68,8 @@ export async function processIndustryExtraction(params: {
     relationships: { created: 0, matched: 0, evidenceReused: 0, conflicts: 0, ended: 0 },
     followUps: { spawned: 0, held: 0, reused: 0, cycles: 0, rootLimit: 0, deadSources: 0, weakNotFollowed: 0, recordOnly: 0 },
   };
-  const source = context.source;
+  // Page-title wording never becomes the recorded name of a source.
+  const source = { ...context.source, label: sourceName(context.source.label, context.source.sourceUrl) };
   const tally = (result: { outcome: string; conflicts: unknown[] }) => {
     if (result.outcome === "CREATED") summary.entities.created += 1; else summary.entities.matched += 1;
     if (result.conflicts.length) summary.entities.conflicts += 1;

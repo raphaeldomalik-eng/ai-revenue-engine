@@ -73,6 +73,23 @@ function listedName(raw: string, sourceLabel: string): string | null {
   return comparable(name) === comparable(sourceLabel) ? null : name;
 }
 
+// A source is often labelled with its home page title ("Home - Cocomo", "Welcome to", "Christmas").
+const PAGE_WORDS = /^(?:(?:home ?)+(?:page)?|welcome(?: back| visitor)?|about(?: us)?|contact(?: us)?|menus?|events?(?: details| management| specialists)?|what['’]?s on|food(?: (?:&|and) drinks?)?|venue hire|hire our venue|private hire|wedding venue|christmas|gigs|live music|tickets|news|gallery|bookings?)$/i;
+const trimTitle = (value: string) => value.replace(/^[\s|,:;.…–—-]+|[\s|,:;.…–—-]+$/g, "");
+
+/**
+ * The name to record for a crawled source. Page-title wording is removed; where nothing else is left the
+ * website's host stands in, which identifies the source without inventing a name for it.
+ */
+export function sourceName(label: string | null, sourceUrl: string): string | null {
+  const title = label?.trim();
+  if (!title) return null;
+  const parts = title.split(/\s*[|–—]\s*|\s+-(?:\s+|$)/).map(trimTitle).filter(Boolean);
+  const named = parts.map((part) => trimTitle(part.replace(/^welcome to\b/i, ""))).filter((part) => part && !PAGE_WORDS.test(part));
+  if (named.length === parts.length && named.every((part, i) => part === parts[i])) return title;
+  return named[0] ?? hostOf(sourceUrl) ?? title;
+}
+
 type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 
 // Promoter listings can be long (a national promoter's tour calendar); they are bounded separately
