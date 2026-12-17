@@ -218,3 +218,8 @@ It stops at 35 pages; the Music Discovery allowance caps spend at 40 credits.
 
 The cron entry's yearly schedule exists only to provide the "Run" action. With the pilot switch off it
 does nothing. No recurring collection is authorised.
+
+## 11. Recurring Music Discovery programme (17 December 2026)
+
+Owner approval: basic bulk discovery only, about 35 credits and never more than 40 in a calendar month. `GET /api/cron/chartmetric-discovery-programme` runs weekly (Monday 06:00 UTC) behind `AIRE_CHARTMETRIC_DISCOVERY_PROGRAMME_ENABLED=true`, the live switch and the credential. `aire_chartmetric_open_discovery_month` opens one allowance of at most 40 credits for the UTC month (never beside another active Music Discovery allowance); the broker reserves credits atomically against it. Weekly: 3 genre pages of developing artists and 2 of first-release-in-365-days; monthly: one page per genre of undiscovered artists. Ten genres have a verified Chartmetric sub-genre id; Britpop is not queried until verified. Pages are idempotent per week or month. Every artist returned is kept in `aire_chartmetric_discovery_observation` (first seen, last seen, times seen), each page records new versus repeat counts, and each run stores its receipt in `aire_chartmetric_discovery_run`. Artist-level lookups, audience data and platform ids are outside this approval.
+
