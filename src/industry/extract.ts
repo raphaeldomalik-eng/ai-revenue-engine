@@ -85,7 +85,8 @@ export function sourceName(label: string | null, sourceUrl: string): string | nu
   const title = label?.trim();
   if (!title) return null;
   const parts = title.split(/\s*[|–—]\s*|\s+-(?:\s+|$)/).map(trimTitle).filter(Boolean);
-  const named = parts.map((part) => trimTitle(part.replace(/^welcome to\b/i, ""))).filter((part) => part && !PAGE_WORDS.test(part));
+  // A name starts with a capital or a digit; lower case after "Welcome" is a greeting, not a name.
+  const named = parts.map((part) => trimTitle(part.replace(/^welcome to\b/i, ""))).filter((part) => /^[\p{Lu}\p{N}]/u.test(part) && !PAGE_WORDS.test(part));
   if (named.length === parts.length && named.every((part, i) => part === parts[i])) return title;
   return named[0] ?? hostOf(sourceUrl) ?? title;
 }
