@@ -138,3 +138,11 @@ test("step D plans only the two brand details and audiences (six credits) and st
   assert.throws(() => planBrandFeasibility({ step: "D", brandIds: "10" }));
   assert.deepEqual(planBrandFeasibility({ step: "L" }).map((c) => c.operation), ["BRAND_LIST"]);
 });
+
+test("step E runs the two audiences first, then the two details at the default page of ten (six credits)", () => {
+  const e = planBrandFeasibility({ step: "E", brandIds: "10,20" });
+  assert.deepEqual(e.map((c) => c.operation), ["BRAND_AUDIENCE", "BRAND_AUDIENCE", "BRAND_DETAIL", "BRAND_DETAIL"]);
+  assert.equal(e.reduce((n, c) => n + c.expectedCredits, 0), 6);
+  assert.equal(e[2]!.params.limit, 10);
+  assert.throws(() => planBrandFeasibility({ step: "E", brandIds: "10,10" }));
+});
