@@ -1,0 +1,240 @@
+import { createHash } from "node:crypto";
+import { CHARTMETRIC_BROKER_CONTRACTS, type ChartmetricBrokerRequest, type ChartmetricOperation } from "./contracts.ts";
+import { executeChartmetricBrokerRequest, type ChartmetricBrokerOptions } from "./broker.ts";
+
+/**
+ * One-off Brands & Sponsorship Intelligence feasibility test (MI-21, owner approval 18 December 2026; Prestige-Nexus#137).
+ *
+ * Seven Brand V2 calls at an expected nine credits, against a dedicated allowance of at most ten credits (one credit of
+ * headroom for any billable overhead). It is unrelated to the weekly MI-16 allowance and never touches it. Two steps:
+ *   A  (2 credits)  GET /api/brand/v2/list; GET /api/brand/v2/list/by/category (GB, limit 100, offset 0)
+ *   BC (7 credits)  GET /api/brand/v2/list/by/subcategory (named from the step A facets); then for two named brand ids
+ *                   GET /api/brand/v2/{id} and GET /api/brand/v2/{id}/audience (Premium, 2 credits each)
+ * The operator selects the subcategory and the two brands from the actual step A response, so no brand is chosen from
+ * documentation examples. Cached responses are never used: a run asks for a one-hour cache age with cached reads off and
+ * stops at the first request that is not a fresh, charged live call. Fixed idempotency keys make a repeat a replay that
+ * buys nothing. The receipt carries counts, parameters and credit accounting; the provider payloads stay in the broker's
+ * shared internal cache (rights: internal research and derived outputs only, no public display or redistribution).
+ */
+export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
+export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
+export const BRAND_FEASIBILITY_COUNTRY = "GB";
+
+export type BrandFeasibilityStep = "A" | "BC";
+
+export interface BrandFeasibilityCall {
+  id: string;
+  operation: ChartmetricOperation;
+  expectedCredits: number;
+  params: ChartmetricBrokerRequest["params"];
+}
+
+export interface BrandFeasibilityInputs {
+  step: string;
+  subcategory?: string;
+  brandIds?: string;
+}
+
+export class BrandFeasibilityPlanError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+  }
+}
+
+export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasibilityCall[] {
+  if (input.step === "A") {
+    return [
+      { id: "brand:list", operation: "BRAND_LIST", expectedCredits: 1, params: {} },
+      {
+        id: "brand:list-by-category:GB",
+        operation: "BRAND_LIST_BY_CATEGORY",
+        expectedCredits: 1,
+        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, limit: 100, offset: 0 },
+      },
+    ];
+  }
+  if (input.step === "BC") {
+    const subcategory = input.subcategory?.trim();
+    if (!subcategory) throw new BrandFeasibilityPlanError("BRAND_SUBCATEGORY_NOT_NAMED");
+    const ids = (input.brandIds ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    if (ids.length !== 2 || new Set(ids).size !== 2 || !ids.every((id) => /^[0-9]{1,10}$/.test(id))) {
+      throw new BrandFeasibilityPlanError("BRAND_IDS_MUST_BE_TWO_DISTINCT_V2_IDS");
+    }
+    return [
+      {
+        id: `brand:list-by-subcategory:GB:${subcategory}`,
+        operation: "BRAND_LIST_BY_SUBCATEGORY",
+        expectedCredits: 1,
+        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, subcategory, limit: 100, offset: 0 },
+      },
+      ...ids.flatMap((brandId): BrandFeasibilityCall[] => [
+        {
+          id: `brand:detail:${brandId}`,
+          operation: "BRAND_DETAIL",
+          expectedCredits: 1,
+          params: { brandId, platform: "instagram", limit: 100, offset: 0, sortColumn: "audienceSimilarity", sortOrderDesc: true },
+        },
+        { id: `brand:audience:${brandId}`, operation: "BRAND_AUDIENCE", expectedCredits: 2, params: { brandId, platform: "instagram" } },
+      ]),
+    ];
+  }
+  throw new BrandFeasibilityPlanError("BRAND_STEP_INVALID");
+}
+
+export interface BrandFeasibilityAllowance {
+  allowanceId: string;
+  enabled: boolean;
+  maxCredits: number;
+  creditsConsumed: number;
+  creditsReserved: number;
+}
+
+export interface BrandFeasibilityExecution {
+  callId: string;
+  operation: ChartmetricOperation;
+  params: ChartmetricBrokerRequest["params"];
+  status: string;
+  reasonCode: string | null;
+  creditsCharged: number;
+  authHttpCalls: number;
+  servedFromRetained: boolean;
+  freshLiveObservation: boolean;
+  observedAt: string | null;
+  cacheKeySha256: string;
+  /** Shape only: top-level keys, row counts and provider totals. Never brand or artist records. */
+  shape: Record<string, unknown>;
+}
+
+export interface BrandFeasibilityReceipt {
+  feasibilityId: string;
+  step: string;
+  startedAt: string;
+  allowance: BrandFeasibilityAllowance | null;
+  stoppedBecause: "COMPLETE" | "NO_ALLOWANCE" | "REQUEST_NOT_COMPLETED" | "PLAN_INVALID";
+  planError: string | null;
+  creditsCharged: number;
+  authHttpCalls: number;
+  executions: BrandFeasibilityExecution[];
+}
+
+const uuid = (seed: string): string => {
+  const hex = createHash("sha256").update(seed).digest("hex").slice(0, 32).split("");
+  hex[12] = "4";
+  hex[16] = "8";
+  const s = hex.join("");
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** Describes a provider payload without copying any record from it. */
+export function describeBrandPayload(payload: unknown): Record<string, unknown> {
+  const obj = isRecord(payload) ? payload.obj : undefined;
+  if (Array.isArray(obj)) return { kind: "array", rows: obj.length, rowKeys: isRecord(obj[0]) ? Object.keys(obj[0]) : [] };
+  if (!isRecord(obj)) return { kind: obj === null ? "null" : typeof obj };
+  const shape: Record<string, unknown> = { kind: "object", keys: Object.keys(obj) };
+  if (Array.isArray(obj.data)) {
+    shape.rows = obj.data.length;
+    shape.rowKeys = isRecord(obj.data[0]) ? Object.keys(obj.data[0]) : [];
+  }
+  if (typeof obj.total === "number") shape.total = obj.total;
+  if (isRecord(obj.facets)) {
+    shape.facetCounts = Object.fromEntries(Object.entries(obj.facets).map(([key, value]) => [key, Array.isArray(value) ? value.length : null]));
+  }
+  if (Array.isArray(obj.artists)) {
+    shape.artists = obj.artists.length;
+    shape.artistKeys = isRecord(obj.artists[0]) ? Object.keys(obj.artists[0]) : [];
+  }
+  if (typeof obj.artist_count === "number") shape.artistCount = obj.artist_count;
+  return shape;
+}
+
+export async function runBrandFeasibility(
+  options: ChartmetricBrokerOptions & {
+    allowanceId: string;
+    inputs: BrandFeasibilityInputs;
+    readAllowance: () => Promise<BrandFeasibilityAllowance | null>;
+  },
+): Promise<BrandFeasibilityReceipt> {
+  const now = new Date(options.now?.() ?? Date.now());
+  const receipt: BrandFeasibilityReceipt = {
+    feasibilityId: BRAND_FEASIBILITY_ID,
+    step: options.inputs.step,
+    startedAt: now.toISOString(),
+    allowance: null,
+    stoppedBecause: "COMPLETE",
+    planError: null,
+    creditsCharged: 0,
+    authHttpCalls: 0,
+    executions: [],
+  };
+
+  let plan: BrandFeasibilityCall[];
+  try {
+    plan = planBrandFeasibility(options.inputs);
+  } catch (error) {
+    receipt.stoppedBecause = "PLAN_INVALID";
+    receipt.planError = error instanceof BrandFeasibilityPlanError ? error.code : "BRAND_PLAN_FAILED";
+    return receipt;
+  }
+
+  const allowance = await options.readAllowance();
+  receipt.allowance = allowance;
+  if (
+    !allowance ||
+    !allowance.enabled ||
+    allowance.allowanceId !== options.allowanceId ||
+    allowance.maxCredits > BRAND_FEASIBILITY_MAX_CREDITS
+  ) {
+    receipt.stoppedBecause = "NO_ALLOWANCE";
+    return receipt;
+  }
+
+  for (const call of plan) {
+    const seed = `aire-chartmetric-brand:${BRAND_FEASIBILITY_ID}:${call.id}`;
+    const result = await executeChartmetricBrokerRequest(
+      {
+        contractVersion: CHARTMETRIC_BROKER_CONTRACTS.REQUEST,
+        requestId: uuid(`${seed}:${now.toISOString()}:request`),
+        idempotencyKey: uuid(`${seed}:idempotency`),
+        correlationId: uuid(`${seed}:correlation`),
+        originatingProduct: "ai_revenue_engine",
+        intendedUse: "INTERNAL_RESEARCH_ANALYSIS",
+        licenceConfirmed: true,
+        tenantScope: { isolationMode: "SHARED_INTERNAL", tenantId: null },
+        operation: call.operation,
+        params: call.params,
+        cachePolicy: { maxAgeHours: 1, allowCachedReadWhenLiveDisabled: false },
+        gates: { discoveryTariffApproved: true, premiumEntitlementConfirmed: call.operation === "BRAND_AUDIENCE" },
+        requestedBy: { actorType: "SYSTEM", actorId: "aire:chartmetric-brand-feasibility" },
+        createdAt: now.toISOString(),
+      },
+      options,
+    );
+    const completed = result.status === "COMPLETED" && result.usage.creditsCharged > 0;
+    receipt.creditsCharged += result.usage.creditsCharged;
+    receipt.authHttpCalls += result.usage.authHttpCalls;
+    receipt.executions.push({
+      callId: call.id,
+      operation: call.operation,
+      params: call.params,
+      status: result.status,
+      reasonCode: result.reasonCode,
+      creditsCharged: result.usage.creditsCharged,
+      authHttpCalls: result.usage.authHttpCalls,
+      servedFromRetained: result.status === "CACHED",
+      freshLiveObservation: completed,
+      observedAt: result.observedAt,
+      cacheKeySha256: result.cacheKeySha256,
+      shape: describeBrandPayload(result.payload),
+    });
+    if (!completed) {
+      receipt.stoppedBecause = "REQUEST_NOT_COMPLETED";
+      break;
+    }
+  }
+  return receipt;
+}

@@ -84,6 +84,11 @@ export const CHARTMETRIC_OPERATIONS = [
   "ARTIST_CHARTS",
   "ARTIST_SIMILAR",
   "TRACK_DETAIL",
+  "BRAND_LIST",
+  "BRAND_LIST_BY_CATEGORY",
+  "BRAND_LIST_BY_SUBCATEGORY",
+  "BRAND_DETAIL",
+  "BRAND_AUDIENCE",
 ] as const;
 export type ChartmetricOperation = (typeof CHARTMETRIC_OPERATIONS)[number];
 
@@ -182,6 +187,9 @@ export interface ChartmetricBrokerRequest {
     field?: string;
     tagId?: string;
     subTagId?: string;
+    brandId?: string;
+    category?: string;
+    subcategory?: string;
     careerStage?: string;
     careerTrend?: string;
     careerTrendScoreRange?: readonly [number, number];
@@ -484,7 +492,7 @@ export function validateChartmetricBrokerRequest(input: unknown): {
   const operation = requireEnum(v.operation, CHARTMETRIC_OPERATIONS, "CHARTMETRIC_OPERATION_INVALID");
   const rawParams = v.params == null ? {} : requireObject(v.params, "CHARTMETRIC_PARAMS_INVALID");
 
-  if (operation === "DISCOVERY_ARTIST_FILTER" && chartmetricProgrammeFor(originatingProduct) === "ARTIST_OS") {
+  if ((operation === "DISCOVERY_ARTIST_FILTER" || operation.startsWith("BRAND_")) && chartmetricProgrammeFor(originatingProduct) === "ARTIST_OS") {
     fail("CHARTMETRIC_DISCOVERY_PROGRAMME_FORBIDDEN", "Artist OS analytics may not run Music Discovery queries.", 403);
   }
 
@@ -707,6 +715,89 @@ function resolveOperationEndpoint(
         estimatedCredits: 1,
         estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD,
         defaultTtlHours: 168,
+      },
+    };
+  }
+
+  if (operation.startsWith("BRAND_")) {
+    // Brands & Sponsorship Intelligence feasibility (MI-21, Prestige-Nexus#137). Brand V2 only; V1 ids are not interchangeable.
+    // Shared research only, behind the same tariff gate as discovery. Audience is a Premium route (2 credits).
+    if (!gates.discoveryTariffApproved) {
+      fail("CHARTMETRIC_BRAND_TARIFF_UNVERIFIED", "Brand operations require explicit discoveryTariffApproved=true.", 403);
+    }
+    const base = { estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD, defaultTtlHours: 24 * 30 };
+    const brandText = (name: "category" | "subcategory") =>
+      requireText(rawParams[name], `CHARTMETRIC_BRAND_${name.toUpperCase()}_INVALID`, 200);
+    const brandLimit = (fallback: number) => {
+      const value = Number(rawParams.limit ?? fallback);
+      if (!Number.isInteger(value) || value < 1 || value > 100) fail("CHARTMETRIC_BRAND_LIMIT_INVALID", "limit must be 1..100.");
+      return value;
+    };
+    const brandOffset = () => {
+      const value = Number(rawParams.offset ?? 0);
+      if (!Number.isInteger(value) || value < 0 || value > 10_000) fail("CHARTMETRIC_BRAND_OFFSET_INVALID", "offset must be 0..10000.");
+      return value;
+    };
+    const brandSort = (allowed: readonly string[], fallback: string) => {
+      const sortColumn = rawParams.sortColumn == null ? fallback : requireEnum(rawParams.sortColumn, allowed, "CHARTMETRIC_BRAND_SORT_INVALID");
+      return { sortColumn, sortOrderDesc: rawParams.sortOrderDesc !== false };
+    };
+    const brandPlatform = () =>
+      rawParams.platform == null ? "instagram" : requireEnum(rawParams.platform, ["instagram", "tiktok", "youtube"] as const, "CHARTMETRIC_BRAND_PLATFORM_INVALID");
+    if (operation === "BRAND_LIST") {
+      return { normalizedParams: {}, endpoint: { path: "/api/brand/v2/list", queryParams: {}, estimatedCredits: 1, ...base } };
+    }
+    if (operation === "BRAND_LIST_BY_CATEGORY" || operation === "BRAND_LIST_BY_SUBCATEGORY") {
+      const countryCode = requireText(rawParams.countryCode, "CHARTMETRIC_COUNTRY_CODE_INVALID", 2).toUpperCase();
+      if (!/^[A-Z]{2}$/.test(countryCode)) fail("CHARTMETRIC_COUNTRY_CODE_INVALID", "countryCode must be ISO-2.");
+      const limit = brandLimit(100);
+      const offset = brandOffset();
+      const { sortColumn, sortOrderDesc } = brandSort(["name", "artistCount", "instagramFollowers", "tiktokFollowers"], "instagramFollowers");
+      const queryParams: Record<string, string | readonly string[]> = {
+        "countries[]": [countryCode],
+        limit: String(limit),
+        offset: String(offset),
+        sortColumn,
+        sortOrderDesc: String(sortOrderDesc),
+      };
+      const normalizedParams: ChartmetricBrokerRequest["params"] = { countryCode, limit, offset, sortColumn, sortOrderDesc };
+      if (operation === "BRAND_LIST_BY_SUBCATEGORY") {
+        normalizedParams.subcategory = queryParams.subcategory = brandText("subcategory");
+      } else if (rawParams.category != null) {
+        normalizedParams.category = queryParams.category = brandText("category");
+      }
+      return {
+        normalizedParams,
+        endpoint: {
+          path: operation === "BRAND_LIST_BY_SUBCATEGORY" ? "/api/brand/v2/list/by/subcategory" : "/api/brand/v2/list/by/category",
+          queryParams,
+          estimatedCredits: 1,
+          ...base,
+        },
+      };
+    }
+    const brandId = requireText(rawParams.brandId, "CHARTMETRIC_BRAND_ID_INVALID", 10);
+    if (!/^[0-9]{1,10}$/.test(brandId) || Number(brandId) > 2_147_483_647) fail("CHARTMETRIC_BRAND_ID_INVALID", "brandId must be a V2 integer id.");
+    const platform = brandPlatform();
+    if (operation === "BRAND_AUDIENCE") {
+      if (!gates.premiumEntitlementConfirmed) {
+        fail("CHARTMETRIC_PREMIUM_ENTITLEMENT_UNVERIFIED", "Brand audience is a Premium route and requires entitlement confirmation.", 403);
+      }
+      return {
+        normalizedParams: { brandId, platform },
+        endpoint: { path: `/api/brand/v2/${brandId}/audience`, queryParams: { platform }, estimatedCredits: 2, ...base, estimatedCostMicroUsd: CHARTMETRIC_CREDIT_COST_MICRO_USD * 2 },
+      };
+    }
+    const limit = brandLimit(10);
+    const offset = brandOffset();
+    const { sortColumn, sortOrderDesc } = brandSort(["followers", "name", "audienceSimilarity"], "followers");
+    return {
+      normalizedParams: { brandId, platform, limit, offset, sortColumn, sortOrderDesc },
+      endpoint: {
+        path: `/api/brand/v2/${brandId}`,
+        queryParams: { platform, limit: String(limit), offset: String(offset), sortColumn, sortOrderDesc: String(sortOrderDesc) },
+        estimatedCredits: 1,
+        ...base,
       },
     };
   }
