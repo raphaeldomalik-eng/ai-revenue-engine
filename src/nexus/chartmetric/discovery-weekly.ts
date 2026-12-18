@@ -216,7 +216,8 @@ export async function runWeeklyAcquisition(
     receipt.cells.push({ cell: c.id, plannedPages: c.plannedPages, targetPages: target, pagesObtained: s.obtained, total: s.total, gap: missing });
     if (missing > 0) receipt.gaps.push({ cell: c.id, missingPages: missing, reason: s.blocked ?? (receipt.coveragePhaseComplete ? "NOT_REACHED" : "COVERAGE_PHASE_INCOMPLETE") });
   }
-  await options.weekly.recordRun(receipt);
+  // A pure replay bought and observed nothing; it must not overwrite the summary of the run that did.
+  if (!(receipt.requests === 0 && receipt.resumedPages > 0)) await options.weekly.recordRun(receipt);
   return receipt;
 }
 
@@ -236,6 +237,51 @@ export function supabaseWeeklyStore(client: {
       return Boolean(data);
     },
     observe: (page) => call("aire_chartmetric_record_discovery_page", { p: page }),
-    recordRun: async (summary) => { await call("aire_chartmetric_record_discovery_run", { p: { ...summary, weekStart: summary.weekStart } }); },
+    recordRun: async (summary) => {
+      await call("aire_chartmetric_record_discovery_run", { p: { ...summary, weekStart: summary.weekStart } });
+      // Read summary for Prestige Intelligence, derived from the stored pages and rows (never from provider payloads).
+      const all = async (table: string, columns: string, match: Record<string, string>, neq?: [string, string]) => {
+        const out: Array<Record<string, any>> = [];
+        for (let from = 0; ; from += 1000) {
+          let q = client.from(table).select(columns).order("query_id", { ascending: true });
+          if (table === "aire_chartmetric_discovery_row") q = q.order("cm_artist", { ascending: true }).order("run_key", { ascending: true });
+          q = q.range(from, from + 999);
+          for (const [k, v] of Object.entries(match)) q = q.eq(k, v);
+          if (neq) q = q.neq(neq[0], neq[1]);
+          const { data, error } = await q;
+          if (error) throw new Error("weekly.summary: read failed");
+          out.push(...(data ?? []));
+          if (!data || data.length < 1000) return out;
+        }
+      };
+      const rows = await all("aire_chartmetric_discovery_row", "cm_artist, observed_at, query_id", { run_key: summary.runKey });
+      const pages = await all("aire_chartmetric_discovery_page", "query_id, profile, genre_slug, row_offset, row_count", { run_key: summary.runKey });
+      const earlier = new Set((await all("aire_chartmetric_discovery_row", "cm_artist, query_id", {}, ["run_key", summary.runKey])).map((r) => String(r.cm_artist)));
+      const unique = [...new Set(rows.map((r) => String(r.cm_artist)))];
+      const cells = new Map<string, { profile: string; genre_slug: string; pagesUsed: number; last: number; lastRows: number }>();
+      for (const p of pages) {
+        const k = `${p.genre_slug}|${p.profile}`;
+        const c = cells.get(k) ?? { profile: p.profile, genre_slug: p.genre_slug, pagesUsed: 0, last: -1, lastRows: 0 };
+        c.pagesUsed += 1;
+        if (p.row_offset > c.last) { c.last = p.row_offset; c.lastRows = p.row_count; }
+        cells.set(k, c);
+      }
+      const times = rows.map((r) => String(r.observed_at)).sort();
+      const { data: current } = await client.from("aire_chartmetric_discovery_run").select("receipt").eq("run_key", summary.runKey).maybeSingle();
+      const merged = {
+        ...((current?.receipt ?? {}) as Record<string, unknown>),
+        readSummary: {
+          rowsTotal: rows.length, uniqueArtists: unique.length, pages: pages.length,
+          coverageCells: [...cells.values()].sort((a, b) => (a.genre_slug + a.profile).localeCompare(b.genre_slug + b.profile)).map((c) => ({ profile: c.profile, genre_slug: c.genre_slug, pagesUsed: c.pagesUsed, exhausted: c.lastRows < 200 })),
+          observedFrom: times[0] ?? null, observedTo: times[times.length - 1] ?? null,
+        },
+        returningIds: unique.filter((id) => earlier.has(id)),
+        returningBasis: "ids seen in earlier weekly runs",
+      };
+      await client.from("aire_chartmetric_discovery_run").update({ receipt: merged }).eq("run_key", summary.runKey);
+    },
   };
 }
+
+
+
