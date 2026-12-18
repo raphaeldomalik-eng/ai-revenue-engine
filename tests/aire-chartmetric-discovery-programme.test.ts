@@ -32,6 +32,9 @@ test("Week 1 is Group A with profiles E and G: 10 pages, 11 credits with the tok
   assert.ok(plan.every((q) => q.params.countryCode === "GB" && q.params.sortColumn === "monthly_diff_percent.sp_monthly_listeners" && q.params.sortOrderDesc));
   assert.ok(plan.filter((q) => q.profile === "E").every((q) => q.params.careerTrend === "explosive growth"));
   assert.ok(plan.filter((q) => q.profile === "G").every((q) => q.params.careerTrend === "growth"));
+  const alt = plan.filter((q) => q.genre === "alternative");
+  assert.ok(alt.length === 2 && alt.every((q) => q.params.tagId === "501132" && q.params.subTagId === undefined), "Alternative is the parent genre: tagId, never subTagId");
+  assert.ok(plan.filter((q) => q.genre !== "alternative").every((q) => q.params.tagId === undefined && q.params.subTagId));
   assert.equal(planDiscoveryRun({ plan: "pi-week-1", creditsAvailable: 6 }).length, 5, "cut to the credits left, keeping the token reserve");
   assert.equal(planDiscoveryRun({ plan: "pi-week-1", creditsAvailable: 1 }).length, 0);
   assert.equal(isDiscoveryProgrammePlan("pi-week-2"), false);

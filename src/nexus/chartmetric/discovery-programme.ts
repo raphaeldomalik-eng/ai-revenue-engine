@@ -20,18 +20,22 @@ export const DISCOVERY_PROGRAMME_HARD_CAP = 40;
 /** The provider documents no token charge, and the broker ledger records none; each run conservatively reserves one credit for it. */
 export const DISCOVERY_PROGRAMME_TOKEN_EXCHANGE_RESERVE = 1;
 
-/** Genres with a verified Chartmetric sub-genre id. Britpop is deliberately absent until its classification is verified. */
+/**
+ * Genres with a verified Chartmetric genre id and the filter it belongs to. "alternative" (501132) is a parent genre, so
+ * it is sent as `tagId`; the rest are sub-genres sent as `subTagId`. Britpop is deliberately absent: the provider's
+ * genre taxonomy has no Britpop entry.
+ */
 export const DISCOVERY_PROGRAMME_GENRES = [
-  ["indie-rock", "501169"],
-  ["punk", "501168"],
-  ["post-punk", "507772"],
-  ["alternative-rock", "501167"],
-  ["pop-punk", "501706"],
-  ["indie-pop", "501160"],
-  ["emo", "501460"],
-  ["shoegaze", "501763"],
-  ["grunge", "501173"],
-  ["alternative", "501132"],
+  ["indie-rock", "501169", "subTagId"],
+  ["punk", "501168", "subTagId"],
+  ["post-punk", "507772", "subTagId"],
+  ["alternative-rock", "501167", "subTagId"],
+  ["pop-punk", "501706", "subTagId"],
+  ["indie-pop", "501160", "subTagId"],
+  ["emo", "501460", "subTagId"],
+  ["shoegaze", "501763", "subTagId"],
+  ["grunge", "501173", "subTagId"],
+  ["alternative", "501132", "tagId"],
 ] as const;
 
 /** Minimum pages per calendar month for each profile (Music Intelligence allocation, Prestige-Intelligence #162). One credit is one page. */
@@ -53,7 +57,8 @@ export interface DiscoveryProgrammeQuery {
   offset: number;
   params: {
     countryCode: "GB";
-    subTagId: string;
+    subTagId?: string;
+    tagId?: string;
     careerTrend: "explosive growth" | "growth";
     sortColumn: "monthly_diff_percent.sp_monthly_listeners";
     sortOrderDesc: true;
@@ -71,7 +76,7 @@ export const isDiscoveryProgrammePlan = (value: unknown): value is DiscoveryProg
 
 export const periodOf = (date: Date): string => date.toISOString().slice(0, 7);
 
-const genreQuery = (profile: DiscoveryProfile, [genre, subTagId]: readonly [string, string]): DiscoveryProgrammeQuery => ({
+const genreQuery = (profile: DiscoveryProfile, [genre, genreId, filter]: readonly [string, string, "subTagId" | "tagId"]): DiscoveryProgrammeQuery => ({
   id: `${profile.toLowerCase()}:${genre}`,
   kind: PROFILE[profile].kind,
   profile,
@@ -79,7 +84,7 @@ const genreQuery = (profile: DiscoveryProfile, [genre, subTagId]: readonly [stri
   offset: 0,
   params: {
     countryCode: "GB",
-    subTagId,
+    [filter]: genreId,
     careerTrend: PROFILE[profile].careerTrend,
     sortColumn: "monthly_diff_percent.sp_monthly_listeners",
     sortOrderDesc: true,
