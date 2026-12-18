@@ -15,16 +15,17 @@ async function one(sql: string) {
   return (await db.query<Record<string, unknown>>(sql)).rows[0];
 }
 
-async function thread(purpose = "SALES", contact: string | null = contactId) {
+async function thread(purpose = "SALES", contact: string | null = contactId, historical = false) {
   const sequenceId = randomUUID(), messageId = randomUUID(), providerId = randomUUID(), pending = randomUUID();
   const who = contact ? "'"+contact+"'" : "null";
   await db.exec(`
     insert into outreach_sequences(id,account_id,contact_id,created_by,purpose,outreach_goal,overall_strategy)
       values ('${sequenceId}','${accountId}',${who},'${owner}','${purpose}','fixture','fixture');
     insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,
-      status,provider,provider_message_id)
-    values ('${messageId}','${sequenceId}','${accountId}',${who},0,'first@example.invalid','s','b','r','SENT','sendgrid','${providerId}'),
-      ('${pending}','${sequenceId}','${accountId}',${who},1,'first@example.invalid','s','b','r','SCHEDULED',null,null);
+      status,provider,provider_message_id,dispatch_started_at)
+    values ('${messageId}','${sequenceId}','${accountId}',${who},0,'first@example.invalid','s','b','r','SENT','sendgrid','${providerId}',
+        ${historical ? "null" : "now()"}),
+      ('${pending}','${sequenceId}','${accountId}',${who},1,'first@example.invalid','s','b','r','SCHEDULED',null,null,null);
   `);
   return { recipient:"first@example.invalid", sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
     eventId: randomUUID(), observedAt: new Date().toISOString() };
@@ -184,6 +185,25 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal(r.id,(await receipt(await submit(e,"sendgrid"))).id);
     assert.equal(await status(row.pending),"CANCELLED");
     assert.equal(await count("outreach_suppressions"),1);
+  });
+
+  await t.test("historical unattributed sends are never associated, qualified or acted on, and stay unchanged",async () => {
+    const row = await thread("SALES", contactId, true);
+    const before = await one(`select md5(m::text) h from outreach_messages m where id='${row.messageId}'`);
+    const stops = await count("outreach_suppressions");
+    for (const [type, source] of [["reply","mailbox"],["delivered","sendgrid"],["bounce","sendgrid"]] as const) {
+      const r = await receipt(await submit({...row,eventId:randomUUID(),type,text:"Please send pricing"},source));
+      assert.equal(r.kind,"unmatched");
+      assert.equal(r.next_action,"VERIFY_BINDING");
+      assert.equal(r.message_id,null);
+      assert.equal(r.intent,"UNKNOWN");
+    }
+    assert.equal(await status(row.pending),"SCHEDULED");
+    assert.equal(await count("outreach_suppressions"),stops);
+    assert.deepEqual(await one(`select md5(m::text) h from outreach_messages m where id='${row.messageId}'`),before);
+    assert.equal(await status(row.messageId),"SENT");
+    const modern = await thread();
+    assert.equal((await receipt(await submit({...modern,type:"reply",text:"Please send pricing"}))).next_action,"REFER_TO_DON");
   });
 
   await t.test("recipient binding, active claim stop and intent",async () => {

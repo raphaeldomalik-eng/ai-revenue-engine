@@ -106,7 +106,7 @@ begin
   select * into s from public.outreach_sequences where id=m.sequence_id for update;
   matched := coalesce(s.account_id=m.account_id and m.contact_id is not distinct from s.contact_id
     and m.channel='EMAIL' and m.status in ('SENT','SENDING','FAILED') and m.provider='sendgrid'
-    and s.purpose is not null and nullif(trim(m.provider_message_id),'') is not null
+    and s.purpose is not null and m.dispatch_started_at is not null and nullif(trim(m.provider_message_id),'') is not null
     and encode(sha256(convert_to(lower(trim(m.recipient_email)),'UTF8')),'hex')=p->>'recipientHash'
     and ((src='sendgrid' and (m.provider_message_id=p->>'providerId'
           or starts_with(p->>'providerId',m.provider_message_id||'.')))
