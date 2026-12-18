@@ -20,6 +20,8 @@ import { executeChartmetricBrokerRequest, type ChartmetricBrokerOptions } from "
  */
 export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
 export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
+/** Owner-approved one-off UK brand directory (18 Dec): page-run steps may run on an allowance of at most 21 credits. */
+export const BRAND_DIRECTORY_MAX_CREDITS = 21;
 export const BRAND_FEASIBILITY_COUNTRY = "GB";
 
 export type BrandFeasibilityStep = "A" | "BC" | "L" | "D" | "E" | "F" | "G";
@@ -249,7 +251,7 @@ export async function runBrandFeasibility(
     !allowance ||
     !allowance.enabled ||
     allowance.allowanceId !== options.allowanceId ||
-    allowance.maxCredits > BRAND_FEASIBILITY_MAX_CREDITS
+    allowance.maxCredits > (/^P:/.test(options.inputs.step) ? BRAND_DIRECTORY_MAX_CREDITS : BRAND_FEASIBILITY_MAX_CREDITS)
   ) {
     receipt.stoppedBecause = "NO_ALLOWANCE";
     return receipt;
