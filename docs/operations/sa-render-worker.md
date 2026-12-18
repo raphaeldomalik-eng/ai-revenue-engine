@@ -118,6 +118,33 @@ shell. Records written before this change are static and replay as before.
    restored copy with zero page requests (the run fails if either check fails);
 5. updates `pi_processing.sync_checkpoints('sa_evidence_archive_index')`.
 
+**Measured capacity (18 Dec 2026, pi-intel-jhb01: 4 vCPU, 16 GB RAM, 139 GB free disk).** Run under the UK-100 guard
+(no cohort active, no retry timer within 240 s), with the benchmark at `nice 19`, idle IO class and a 1-CPU quota, in
+scratch roots that were deleted afterwards. These are single measurements on one host, not a load test at cohort size.
+
+| Measure | Result | Basis |
+|---|---|---|
+| Cold rendered crawl (robots, static shell, Chrome render, archive write) | 2.5–4.0 s each, mean 3.2 s | 6 renders of a neutral reference page; the 1.5 s per-origin politeness delay is included |
+| Chrome memory for one render | 427 MB total RSS peak; the Node process adds about 165 MB | sampled every 0.4 s during 3 renders |
+| CPU per rendered page | about 1.4 s | 4.3 s CPU for 3 renders, including Node start-up |
+| Research-job requests on the lane | median 1.2 s, maximum 12.5 s (3 completed jobs) | the MI-18 acceptance jobs; `/healthz` counters reset on restart |
+| Archive write | 306 pages/s (17.9 MB/s) | 2,000 synthetic pages averaging 60 KB, a third of them rendered |
+| Archive replay read | 908 pages/s | same set, from a fresh archive instance |
+| Archive verify | 1,056 pages/s | every object re-hashed |
+| Backup (tgz) and restore plus re-hash | 3.1 s and 2.9 s for 2,000 pages (43 MB) | scratch restore |
+| Stored size per page | 18.6 KB real, 21.9 KB synthetic | real: 2 archived pages went from 172,819 bytes to 37,213 (4.6:1); synthetic is 2.7:1 and pessimistic |
+| Pages within the 10 GiB quota | about 490,000 (synthetic) to 577,000 (real ratio) | quota divided by stored size per page |
+
+What this means:
+- The lane serves one research job at a time (a second request gets 503), so lane throughput is job time. At the
+  12.5 s worst case that is about 290 jobs an hour, and about 3,000 an hour at the 1.2 s median.
+- A render needs under 0.5 GB, so the service limit (`MemoryMax 4G`) is not the constraint. The disk is not either:
+  the archive holds about 500,000 pages and the nightly backup and restore of 100,000 pages takes a few minutes.
+- The binding limits are the one-job lane, the per-origin politeness delay, and the UK-100 timers that share the
+  renderer. A first broader rollout should cap the lane near 100 jobs an hour and watch `/healthz` (`busy503`, `p95Ms`,
+  `evidenceArchive.quotaRefusals`) before raising it.
+- Not yet measured: a sustained run at cohort size. Treat the figures above as a basis for the cap, not a guarantee.
+
 **Rollback:** unset the three variables and restart. Archived files stay until they are pruned, and nothing reads them
 while the archive is off.
 
