@@ -19,10 +19,6 @@
     {
       "path": "/api/cron/chartmetric-discovery-programme",
       "schedule": "0 6 * * 1"
-    },
-    {
-      "path": "/api/cron/chartmetric-brand-test",
-      "schedule": "0 6 1 1 *"
     }
   ],
   "git": {
