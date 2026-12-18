@@ -21,7 +21,7 @@ export function assessWebsiteOpportunity(documents: readonly FetchedDocument[]):
     for (const document of documents.slice(0, 8)) {
       // No rendered, derived, fragmentary, oversized, or unsupported evidence. Do not truncate
       // markup and then treat the truncated portion as proof that metadata was absent.
-      if (document.kind !== "HTML" || document.retrieval === "RENDERED" || document.shellSignals?.length ||
+      if (document.kind !== "HTML" || document.retrieval === "RENDERED" || document.archivedRetrieval === "RENDERED" || document.shellSignals?.length ||
         document.body.length > 1_500_000 || !document.sourceHash || !Number.isFinite(Date.parse(document.observedAt))) continue;
       const url = new URL(document.url);
       if (url.protocol !== "https:") continue;
