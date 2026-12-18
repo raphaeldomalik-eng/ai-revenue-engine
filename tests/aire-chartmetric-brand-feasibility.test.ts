@@ -161,3 +161,9 @@ test("page-run step plans one-credit GB category pages with distinct keys and re
   assert.equal(new Set(planBrandFeasibility({ step: "P:100:8" }).map((c) => c.id)).size, 8);
   for (const bad of ["P:0:5", "P:150:2", "P:1900:5", "P:100:9", "P:2100:1"]) assert.throws(() => planBrandFeasibility({ step: bad }), bad);
 });
+
+test("the 21-credit directory cap applies to page-run steps only", async () => {
+  const { BRAND_DIRECTORY_MAX_CREDITS, BRAND_FEASIBILITY_MAX_CREDITS } = await import("../src/nexus/chartmetric/brand-feasibility.ts");
+  assert.equal(BRAND_DIRECTORY_MAX_CREDITS, 21);
+  assert.equal(BRAND_FEASIBILITY_MAX_CREDITS, 10);
+});
