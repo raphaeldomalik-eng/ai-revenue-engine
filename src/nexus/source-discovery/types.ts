@@ -71,6 +71,8 @@ export type FetchedDocument = {
   /** Deterministic markup derived from embedded hydration data in this same response. */
   derivedMarkup?: string;
   shellSignals?: string[];
+  /** Set only on a document replayed from the SA evidence archive: how the archived body was originally acquired. */
+  archivedRetrieval?: "STATIC" | "RENDERED";
 };
 export type CrawlStats = {
   requestCount: number;
