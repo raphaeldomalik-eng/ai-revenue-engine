@@ -57,7 +57,24 @@ export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasib
       },
     ];
   }
-  if (input.step === "F") {
+  const pageRun = /^P:([0-9]{1,4}):([0-9]{1,2})$/.exec(input.step);
+  if (pageRun) {
+    // Owner-approved one-off UK brand directory (18 Dec): GB category list pages after the retained first page (offsets 100..2000).
+    const start = Number(pageRun[1]);
+    const count = Number(pageRun[2]);
+    if (start < 100 || start > 2000 || start % 100 !== 0 || count < 1 || count > 8 || start + (count - 1) * 100 > 2000) {
+      throw new BrandFeasibilityPlanError("BRAND_PAGE_RUN_OUT_OF_RANGE");
+    }
+    return Array.from({ length: count }, (_, i): BrandFeasibilityCall => {
+      const offset = start + i * 100;
+      return {
+        id: `brand:uk-directory:GB:${offset}`,
+        operation: "BRAND_LIST_BY_CATEGORY",
+        expectedCredits: 1,
+        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, limit: 100, offset },
+      };
+    });
+  }  if (input.step === "F") {
     // Owner-approved facets re-attempt (18 Dec): the step A category call timed out at 20s. New idempotency key, longer timeout.
     return [
       {
