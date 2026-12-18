@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { isChartmetricLiveEnabled, isChartmetricTokenConfigured } from "../../../../src/nexus/chartmetric/broker.ts";
-import { runIndustryFeasibility, type TrackArtistCandidate } from "../../../../src/nexus/chartmetric/industry-feasibility.ts";
+import { runIndustryFeasibility, runIndustryPlaylistProbe, type TrackArtistCandidate } from "../../../../src/nexus/chartmetric/industry-feasibility.ts";
 import { SupabaseChartmetricBrokerStore } from "../../../../src/nexus/chartmetric/store.ts";
 import { createAireChartmetricTransport } from "../../../../src/nexus/chartmetric/transport.ts";
 
@@ -41,7 +41,34 @@ export async function GET(request: Request) {
     return Response.json({ code: "CHARTMETRIC_INDUSTRY_TEST_CONFIGURATION_MISSING" }, { status: 503 });
   }
   const client = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const readAllowance = async () => {
+    const { data, error } = await client
+      .from("aire_chartmetric_allowance")
+      .select("allowance_id, enabled, max_credits, credits_consumed, credits_reserved")
+      .eq("programme", "MUSIC_DISCOVERY")
+      .eq("enabled", true)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      allowanceId: String(data.allowance_id),
+      enabled: Boolean(data.enabled),
+      maxCredits: Number(data.max_credits),
+      creditsConsumed: Number(data.credits_consumed),
+      creditsReserved: Number(data.credits_reserved),
+    };
+  };
   try {
+    if (new URL(request.url).searchParams.get("probe") === "playlist") {
+      const probe = await runIndustryPlaylistProbe({
+        store: new SupabaseChartmetricBrokerStore(client),
+        env: process.env,
+        transport: createAireChartmetricTransport({ refreshToken: process.env.CHARTMETRIC_REFRESH_TOKEN!.trim() }),
+        allowanceId,
+        readAllowance,
+      });
+      console.log(JSON.stringify({ event: "chartmetric_industry_playlist_probe", ...probe }));
+      return Response.json(probe, { status: 200 });
+    }
     const receipt = await runIndustryFeasibility({
       store: new SupabaseChartmetricBrokerStore(client),
       env: process.env,
