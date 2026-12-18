@@ -130,3 +130,11 @@ test("the receipt shape never copies records", () => {
   assert.equal(shape.total, 7);
   assert.ok(!JSON.stringify(shape).includes("Secret Brand"));
 });
+
+test("step D plans only the two brand details and audiences (six credits) and step L only the list", () => {
+  const d = planBrandFeasibility({ step: "D", brandIds: "10,20" });
+  assert.deepEqual(d.map((c) => c.operation), ["BRAND_DETAIL", "BRAND_AUDIENCE", "BRAND_DETAIL", "BRAND_AUDIENCE"]);
+  assert.equal(d.reduce((n, c) => n + c.expectedCredits, 0), 6);
+  assert.throws(() => planBrandFeasibility({ step: "D", brandIds: "10" }));
+  assert.deepEqual(planBrandFeasibility({ step: "L" }).map((c) => c.operation), ["BRAND_LIST"]);
+});

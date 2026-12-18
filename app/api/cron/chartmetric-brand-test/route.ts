@@ -5,7 +5,7 @@ import { SupabaseChartmetricBrokerStore } from "../../../../src/nexus/chartmetri
 import { createAireChartmetricTransport } from "../../../../src/nexus/chartmetric/transport.ts";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 /**
  * One-off Brands & Sponsorship feasibility test (`GET /api/cron/chartmetric-brand-test`, Prestige-Nexus#137, MI-21).
