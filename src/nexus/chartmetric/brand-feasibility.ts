@@ -22,7 +22,7 @@ export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
 export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
 export const BRAND_FEASIBILITY_COUNTRY = "GB";
 
-export type BrandFeasibilityStep = "A" | "BC" | "L" | "D";
+export type BrandFeasibilityStep = "A" | "BC" | "L" | "D" | "E";
 
 export interface BrandFeasibilityCall {
   id: string;
@@ -55,6 +55,22 @@ export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasib
         expectedCredits: 1,
         params: { countryCode: BRAND_FEASIBILITY_COUNTRY, limit: 100, offset: 0 },
       },
+    ];
+  }
+  if (input.step === "E") {
+    // After the step D detail call (limit 100) never settled: audiences first, then details with the provider default page of 10.
+    const ids = (input.brandIds ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    if (ids.length !== 2 || new Set(ids).size !== 2 || !ids.every((id) => /^[0-9]{1,10}$/.test(id))) {
+      throw new BrandFeasibilityPlanError("BRAND_IDS_MUST_BE_TWO_DISTINCT_V2_IDS");
+    }
+    return [
+      ...ids.map((brandId): BrandFeasibilityCall => ({ id: `brand:audience:${brandId}`, operation: "BRAND_AUDIENCE", expectedCredits: 2, params: { brandId, platform: "instagram" } })),
+      ...ids.map((brandId): BrandFeasibilityCall => ({
+        id: `brand:detail-p10:${brandId}`,
+        operation: "BRAND_DETAIL",
+        expectedCredits: 1,
+        params: { brandId, platform: "instagram", limit: 10, offset: 0, sortColumn: "audienceSimilarity", sortOrderDesc: true },
+      })),
     ];
   }
   if (input.step === "BC" || input.step === "D") {
