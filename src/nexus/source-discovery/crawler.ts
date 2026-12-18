@@ -574,6 +574,8 @@ function finish(ctx: Ctx, output: { verifiedUrl: string; finalUrl: string; docum
 /** Thin static shells are first read through embedded hydration data, then (only if still inadequate) rendered. */
 async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, renderedSoFar: { count: number }): Promise<FetchedDocument> {
   if (document.kind !== "HTML") return document;
+  // A replay of an archived rendered body is already the rendered result: no second render, no extra request.
+  if (document.archivedRetrieval === "RENDERED") return document;
   const assessment = assessStaticRetrieval(document.body);
   const derived = hydrationMarkup(assessment);
   const enriched: FetchedDocument = derived ? { ...document, derivedMarkup: derived, shellSignals: assessment.signals } : assessment.shell ? { ...document, shellSignals: assessment.signals } : document;
@@ -600,7 +602,14 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
       resolveHost: ctx.resolveHost, isAllowedOrigin: (origin) => ctx.site.isAllowedOrigin(origin), isAllowedDocument: (url) => ctx.site.isAllowedUrl(url), robotsAllows: (url) => robotsAllows(robotsText, url, ctx.userAgent),
     });
     ctx.obs.renderedPages += 1;
-    return { ...document, url: rendered.finalUrl, body: rendered.html, bytes: Buffer.byteLength(rendered.html, "utf8"), sourceHash: hashText(rendered.html), retrieval: "RENDERED", shellSignals: assessment.signals, derivedMarkup: derived || undefined };
+    const renderedDocument: FetchedDocument = { ...document, url: rendered.finalUrl, body: rendered.html, bytes: Buffer.byteLength(rendered.html, "utf8"), sourceHash: hashText(rendered.html), retrieval: "RENDERED", shellSignals: assessment.signals, derivedMarkup: derived || undefined };
+    // Retain the rendered result under the requested URL so an interrupted handoff replays it without re-rendering.
+    // Only when the render stayed on the requested URL, and with no validators: a stale rendered page is fully
+    // re-fetched and re-rendered, never revalidated against the static shell's ETag.
+    if (ctx.input.documentCache && rendered.finalUrl === document.url) {
+      try { await ctx.input.documentCache.set({ ...renderedDocument, etag: null, lastModified: null, archivedRetrieval: "RENDERED" }); } catch { /* retention never fails a crawl */ }
+    }
+    return renderedDocument;
   } catch (error) {
     if (error instanceof TerminalUrlHistoryFailure) throw error;
     ctx.stats.warnings.push(`Rendered fallback for ${document.url} failed safely: ${refusalMessage(error, "unknown error")}`);

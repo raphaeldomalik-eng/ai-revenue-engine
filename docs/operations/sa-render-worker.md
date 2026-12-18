@@ -95,15 +95,27 @@ provider or Chartmetric content, and nothing in it is published.
 - `manifest/<day>.jsonl`: an append-only log.
 
 **Replay.** A retry inside a job's freshness window, for example after a crash before the UK write, serves pages from
-the archive (`retrieval: CACHE_FRESH`) instead of fetching them again. Rendered (Playwright) pages are not archived yet.
+the archive (`retrieval: CACHE_FRESH`) instead of fetching them again.
 
-**Maintenance.** `scripts/evidence-archive.ts verify|prune <root> [days]` prints counts only.
+**Rendered pages.** A page that needed Playwright rendering is archived as rendered (`retrieval: RENDERED` in its URL
+record and manifest line), under the requested URL, only when the render stayed on that URL. A replay returns the
+rendered body with `archivedRetrieval: RENDERED`, so it is neither re-fetched nor re-rendered. A rendered record carries
+no ETag or Last-Modified: once it is stale the page is fetched and rendered again, never revalidated against the static
+shell. Records written before this change are static and replay as before.
+
+**Maintenance.** `scripts/evidence-archive.ts` prints counts only, never page content:
+- `verify <root>` re-hashes every object (exit 1 on any failure);
+- `prune <root> <days>` removes expired records and unreferenced objects;
+- `list <root>` counts URL records by acquisition mode;
+- `replay <root> <url|latest> [maxAgeHours]` is the recovery proof: it crawls the page from the archive alone, answers
+  robots.txt locally and refuses every page request. Exit 0 means the job is recoverable with `pageRequests: 0`.
 
 **Host operations** are run by the PI owner's `pi-evidence-archive.timer` (daily 02:40, after `pi-pg-backup`). Each run:
 1. prunes expired pages;
 2. indexes the manifest into `prestige_intelligence_sa.pi_processing.evidence_archive_manifest`;
 3. writes a tgz backup with its sha256 to `/var/backups/pi-intel/evidence`, keeping 14 days;
-4. restores the backup into a scratch root and re-hashes every object;
+4. restores the backup into a scratch root, re-hashes every object and replays the newest archived page from the
+   restored copy with zero page requests (the run fails if either check fails);
 5. updates `pi_processing.sync_checkpoints('sa_evidence_archive_index')`.
 
 **Rollback:** unset the three variables and restart. Archived files stay until they are pruned, and nothing reads them
@@ -230,7 +242,7 @@ database row, does no network call and returns no secret, URL or configuration v
  "host":{"loadavg1":0.42,"cpuCount":4,"freeMemMb":5120,"totalMemMb":16008,"diskFreeMb":40213},
  "requests":{"total":120,"ok":104,"busy503":9,"errors":2,"lastDurationMs":6120,"p50Ms":5400,"p95Ms":41000},
  "evidenceArchive":{"enabled":true,"objects":2,"bytesStored":37213,"quotaBytes":10737418240,"retentionDays":30,
-  "hits":3,"misses":1,"writes":0,"deduplicated":0,"expired":0,"integrityFailures":0,"quotaRefusals":0,"writeFailures":0}}
+  "hits":3,"misses":1,"writes":0,"renderedWrites":0,"deduplicated":0,"expired":0,"integrityFailures":0,"quotaRefusals":0,"writeFailures":0}}
 ```
 
 `evidenceArchive` counters reset on restart, except `objects` and `bytesStored`, which are recounted from disk at
