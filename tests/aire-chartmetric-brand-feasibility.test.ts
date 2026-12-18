@@ -38,12 +38,13 @@ const transport = (sent: Array<{ path: string; params: Record<string, unknown> }
 const run = (inputs: { step: string; subcategory?: string; brandIds?: string }, sent: Array<{ path: string; params: Record<string, unknown> }>, store = new InMemoryChartmetricBrokerStore(allowance())) =>
   runBrandFeasibility({ store, env: live, transport: transport(sent), now: at, allowanceId: "brand-allowance", inputs, readAllowance: async () => allowance() });
 
-test("the plan is seven calls at nine expected credits, Brand V2 only", () => {
+test("the plan is six calls at eight expected credits, leaving two for token exchanges, Brand V2 only", () => {
   const a = planBrandFeasibility({ step: "A" });
   const bc = planBrandFeasibility({ step: "BC", subcategory: "Streetwear", brandIds: "10, 20" });
   const all = [...a, ...bc];
-  assert.equal(all.length, 7);
-  assert.equal(all.reduce((n, c) => n + c.expectedCredits, 0), 9);
+  assert.equal(all.length, 6);
+  assert.equal(all.reduce((n, c) => n + c.expectedCredits, 0), 8);
+  assert.equal(planBrandFeasibility({ step: "L" }).length, 1);
   assert.ok(BRAND_FEASIBILITY_MAX_CREDITS >= 10);
   assert.throws(() => planBrandFeasibility({ step: "BC", brandIds: "10,20" }));
   assert.throws(() => planBrandFeasibility({ step: "BC", subcategory: "x", brandIds: "10" }));
@@ -80,22 +81,22 @@ test("requests resolve to documented V2 paths and parameters with the right cred
   assert.equal(sent.length, 0);
 });
 
-test("a full run charges nine credits, within the ten-credit allowance, and replays buy nothing", async () => {
+test("a full run charges eight credits, within the ten-credit allowance, and replays buy nothing", async () => {
   const store = new InMemoryChartmetricBrokerStore(allowance());
   const sent: Array<{ path: string; params: Record<string, unknown> }> = [];
   const a = await run({ step: "A" }, sent, store);
   const bc = await run({ step: "BC", subcategory: "Streetwear", brandIds: "10,20" }, sent, store);
   assert.equal(a.stoppedBecause, "COMPLETE");
   assert.equal(bc.stoppedBecause, "COMPLETE");
-  assert.equal(a.creditsCharged + bc.creditsCharged, 9);
+  assert.equal(a.creditsCharged + bc.creditsCharged, 8);
   assert.deepEqual(sent.map((s) => s.path), [
-    "/api/brand/v2/list", "/api/brand/v2/list/by/category", "/api/brand/v2/list/by/subcategory",
+    "/api/brand/v2/list/by/category", "/api/brand/v2/list/by/subcategory",
     "/api/brand/v2/10", "/api/brand/v2/10/audience", "/api/brand/v2/20", "/api/brand/v2/20/audience",
   ]);
   const again = await run({ step: "A" }, sent, store);
   assert.equal(again.creditsCharged, 0);
   assert.equal(again.stoppedBecause, "REQUEST_NOT_COMPLETED");
-  assert.equal(sent.length, 7);
+  assert.equal(sent.length, 6);
 });
 
 test("the allowance caps spend and a bad allowance, plan or live switch buys nothing", async () => {

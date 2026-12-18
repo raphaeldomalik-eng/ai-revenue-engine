@@ -5,9 +5,11 @@ import { executeChartmetricBrokerRequest, type ChartmetricBrokerOptions } from "
 /**
  * One-off Brands & Sponsorship Intelligence feasibility test (MI-21, owner approval 18 December 2026; Prestige-Nexus#137).
  *
- * Seven Brand V2 calls at an expected nine credits, against a dedicated allowance of at most ten credits (one credit of
- * headroom for any billable overhead). It is unrelated to the weekly MI-16 allowance and never touches it. Two steps:
- *   A  (2 credits)  GET /api/brand/v2/list; GET /api/brand/v2/list/by/category (GB, limit 100, offset 0)
+ * Six Brand V2 calls at an expected eight credits, against a dedicated allowance of at most ten credits. The token exchange is
+ * not a ledger line and the two steps run in two invocations, so two exchanges are reserved conservatively at one credit each:
+ * 8 + 2 = 10, the owner ceiling inclusive of any chargeable exchange. The generic `/brand/v2/list` call (one credit) is
+ * deliberately not planned, because the GB category list already carries the facets; it exists as step L and is not run. It is unrelated to the weekly MI-16 allowance and never touches it. Two steps:
+ *   A  (1 credit)   GET /api/brand/v2/list/by/category (GB, limit 100, offset 0)
  *   BC (7 credits)  GET /api/brand/v2/list/by/subcategory (named from the step A facets); then for two named brand ids
  *                   GET /api/brand/v2/{id} and GET /api/brand/v2/{id}/audience (Premium, 2 credits each)
  * The operator selects the subcategory and the two brands from the actual step A response, so no brand is chosen from
@@ -20,7 +22,7 @@ export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
 export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
 export const BRAND_FEASIBILITY_COUNTRY = "GB";
 
-export type BrandFeasibilityStep = "A" | "BC";
+export type BrandFeasibilityStep = "A" | "BC" | "L";
 
 export interface BrandFeasibilityCall {
   id: string;
@@ -44,9 +46,9 @@ export class BrandFeasibilityPlanError extends Error {
 }
 
 export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasibilityCall[] {
+  if (input.step === "L") return [{ id: "brand:list", operation: "BRAND_LIST", expectedCredits: 1, params: {} }];
   if (input.step === "A") {
     return [
-      { id: "brand:list", operation: "BRAND_LIST", expectedCredits: 1, params: {} },
       {
         id: "brand:list-by-category:GB",
         operation: "BRAND_LIST_BY_CATEGORY",
