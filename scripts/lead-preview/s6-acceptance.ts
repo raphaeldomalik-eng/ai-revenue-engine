@@ -16,7 +16,8 @@ const sequence=randomUUID(), sent=randomUUID(), claim=randomUUID();
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const event = {issuer:"mailbox",accountId:account,contactId:contact,sequenceId:sequence,messageId:sent,
   recipientHash:hash("first@example.invalid"),providerId:"fixture",purpose:"SALES",evidence:"synthetic-source",
-  observedAt:new Date().toISOString(),eventId:"fixture",digest:hash("fixture"),kind:"interested"};
+  observedAt:new Date().toISOString(),eventId:"fixture",digest:hash("fixture"),kind:"interested",
+  provenance:{signed:true,senderAuthenticated:true,threadBound:true}};
 await a.connect();
 await b.connect();
 try {
