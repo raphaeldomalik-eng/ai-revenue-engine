@@ -47,6 +47,11 @@ for each row execute function private.serialize_outreach_stop();
 create function private.check_outreach_claim() returns trigger language plpgsql security definer
 set search_path = pg_catalog, public as $$
 begin
+  -- The dispatch marker is evidence that a send went through this handoff. It can only be set once, by the
+  -- claim in flight; no existing or terminal row can acquire, change or lose it afterwards.
+  if tg_op='UPDATE' and new.dispatch_started_at is distinct from old.dispatch_started_at
+    and not (old.status='SENDING' and new.status='SENDING' and old.dispatch_started_at is null)
+  then raise exception 'OUTREACH_DISPATCH_MARKER_IMMUTABLE'; end if;
   if new.status <> 'SENDING' then return new; end if;
   if old.status='SENDING' and old.dispatch_started_at is null and new.dispatch_started_at is not null then
     new.dispatch_started_at:=clock_timestamp();

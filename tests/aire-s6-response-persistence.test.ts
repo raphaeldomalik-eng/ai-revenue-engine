@@ -206,6 +206,35 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal((await receipt(await submit({...modern,type:"reply",text:"Please send pricing"}))).next_action,"REFER_TO_DON");
   });
 
+  await t.test("the dispatch marker cannot be added, changed or removed on an existing record",async () => {
+    const immutable = (sql: string) => assert.rejects(db.exec(sql),/OUTREACH_DISPATCH_MARKER_IMMUTABLE/);
+    for (const terminal of ["SENT","FAILED","CANCELLED"]) {
+      const old = await thread("SALES", contactId, true, "old-"+terminal.toLowerCase()+"@example.invalid");
+      await db.exec(`update outreach_messages set status='${terminal}' where id='${old.messageId}'`);
+      const before = await one(`select md5(m::text) h from outreach_messages m where id='${old.messageId}'`);
+      await immutable(`update outreach_messages set dispatch_started_at=now() where id='${old.messageId}'`);
+      await immutable(`update outreach_messages set dispatch_started_at=now(),status='SENT' where id='${old.messageId}'`);
+      assert.deepEqual(await one(`select md5(m::text) h from outreach_messages m where id='${old.messageId}'`),before);
+      // A retrospectively marked record still cannot be attributed.
+      const stop = await receipt(await submit({...old,type:"reply",text:"Please send pricing"}));
+      assert.deepEqual([stop.kind,stop.message_id],["unmatched",null]);
+    }
+    const modern = await thread("SALES", contactId, false, "marker@example.invalid");
+    await immutable(`update outreach_messages set dispatch_started_at=null where id='${modern.messageId}'`);
+    await immutable(`update outreach_messages set dispatch_started_at=now()+interval '1 day' where id='${modern.messageId}'`);
+    // Pending work cannot be given a marker ahead of its claim, and the legitimate claim still sets it exactly once.
+    const claimed = await thread("SALES", contactId, false, "claim-marker@example.invalid");
+    await immutable(`update outreach_messages set dispatch_started_at=now() where id='${claimed.pending}'`);
+    await db.exec(`update outreach_messages set status='SENDING' where id='${claimed.pending}'`);
+    await db.exec(`update outreach_messages set dispatch_started_at=now() where id='${claimed.pending}'`);
+    assert.ok((await one(`select dispatch_started_at d from outreach_messages where id='${claimed.pending}'`)).d);
+    await immutable(`update outreach_messages set dispatch_started_at=now() where id='${claimed.pending}'`);
+    // Unrelated edits to a historical record remain possible and do not qualify it.
+    const plain = await thread("SALES", contactId, true, "plain@example.invalid");
+    await db.exec(`update outreach_messages set updated_at=now() where id='${plain.messageId}'`);
+    assert.equal((await one(`select dispatch_started_at d from outreach_messages where id='${plain.messageId}'`)).d,null);
+  });
+
   await t.test("an authenticated stop that cannot be attributed holds that address with no commercial effect",async () => {
     const claim = (id: string) => db.exec(`update outreach_messages set status='SENDING' where id='${id}'`);
     const resolve = async (id: string, decision: string) => {
