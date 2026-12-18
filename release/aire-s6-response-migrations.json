@@ -27,7 +27,7 @@
     ]
   },
   "source": {
-    "approvedCommit": "a25fd8835562102e0bddff7b174867762166dd53",
+    "approvedCommit": "0d11d45954b3517cc1ff230b1fece08c973cec11",
     "migrationDir": "supabase/migrations"
   },
   "limits": {
@@ -66,8 +66,8 @@
       "ordinal": 1,
       "file": "20261214184000_outreach_response_receipts.sql",
       "ledgerName": "outreach_response_receipts",
-      "bytes": 20920,
-      "sha256": "95b4cc574b80738bd285be487b33c2e2e8abbd91a98441a03daa0175b4390724",
+      "bytes": 20958,
+      "sha256": "a95b0ff64ea2a5747afe87c2e896353cea2061e5135a5331c717f421a46f4442",
       "verify": [
         {
           "description": "Response evidence stays behind row-level security, the authenticated role has no table write, and the three stop/claim/uncertainty triggers are active",
