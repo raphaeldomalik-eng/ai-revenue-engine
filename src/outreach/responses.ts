@@ -67,15 +67,22 @@ export async function receiveResponse(request: Request, settings: Settings,
     for (const event of input) {
       if (!event || typeof event.event!=="string") return bad();
       const kind = kinds.get(event.event);
-      if (!kind || !event.aire_message_id) continue;
-      if (typeof event.aire_message_id!=="string" || !uuid.test(event.aire_message_id) || !address(event.email)
-        || typeof event.sg_event_id!=="string" || !event.sg_event_id.trim() || typeof event.sg_message_id!=="string"
-        || !event.sg_message_id.trim() || !Number.isSafeInteger(event.timestamp) || event.timestamp<1
+      if (!kind) continue;
+      // Commercial attribution needs the AIRE marker. Safety does not: an authenticated stop or complaint is kept
+      // without a message link so that it can still hold further contact with that address.
+      const marked = Boolean(event.aire_message_id);
+      if (!marked && kind!=="unsubscribe" && kind!=="complaint") continue;
+      if ((marked && (typeof event.aire_message_id!=="string" || !uuid.test(event.aire_message_id))) || !address(event.email)
+        || typeof event.sg_event_id!=="string" || !event.sg_event_id.trim()
+        || (marked ? typeof event.sg_message_id!=="string" || !event.sg_message_id.trim()
+          : event.sg_message_id!==undefined && (typeof event.sg_message_id!=="string" || event.sg_message_id.length>200))
+        || !Number.isSafeInteger(event.timestamp) || event.timestamp<1
         || event.timestamp>Date.now()/1000+300) return bad();
       const eventId = hash(event.sg_event_id);
-      const receipt = { issuer:source, messageId:event.aire_message_id, eventId, evidence:eventId,
-        providerId:event.sg_message_id, observedAt:new Date(event.timestamp*1000).toISOString(), kind,
-        recipientHash:hash(event.email.trim().toLowerCase()) };
+      const receipt = { issuer:source, messageId:marked ? event.aire_message_id : null, eventId, evidence:eventId,
+        providerId:typeof event.sg_message_id==="string" && event.sg_message_id.trim() ? event.sg_message_id : null,
+        observedAt:new Date(event.timestamp*1000).toISOString(), kind,
+        recipientHash:hash(event.email.trim().toLowerCase()), provenance:{ signed:true, marker:marked } };
       try {
         const id = await persist({...receipt,digest:hash(JSON.stringify(receipt))});
         if (!id) throw new Error("NO_RECEIPT");
@@ -92,9 +99,12 @@ export async function receiveResponse(request: Request, settings: Settings,
     || typeof observedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(observedAt)
     || !Number.isFinite(Date.parse(observedAt)) || Date.parse(observedAt) > Date.now() + 300000) return bad();
   if (type !== "reply" || typeof text !== "string" || !text.trim() || !address(input.recipient)) return bad();
+  // The adapter must assert that the sender passed authentication and the reply is bound to the original thread.
+  if (input.senderAuth !== "pass" || input.threadBound !== true) return bad();
   const kind = classify(text);
   const receipt = { issuer: source, recipientHash:hash(input.recipient.trim().toLowerCase()), messageId, accountId, sequenceId, contactId, purpose, eventId, evidence,
-    providerId, observedAt: new Date(observedAt).toISOString(), kind };
+    providerId, observedAt: new Date(observedAt).toISOString(), kind,
+    provenance:{ signed:true, senderAuthenticated:true, threadBound:true } };
   const digest = createHash("sha256").update(JSON.stringify([receipt, text ?? null])).digest("hex");
   try {
     const id = await persist({ ...receipt, digest });

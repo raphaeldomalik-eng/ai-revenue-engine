@@ -15,8 +15,13 @@ create table public.outreach_responses (
   received_at timestamptz not null default now(),
   reviewed_by uuid references public.revenue_members(user_id), reviewed_at timestamptz,
   decision text, feedback text, opportunity_id uuid references public.product_opportunities(id),
+  -- The authenticated signal as received, kept even when the receipt cannot be attributed to an AIRE send,
+  -- and a one-way hash of the recipient so an unattributed stop can hold further contact.
+  signal text, recipient_hash text check (recipient_hash ~ '^[a-f0-9]{64}$'),
   unique (issuer,event_key,digest)
 );
+create index outreach_response_stop_hold on public.outreach_responses(recipient_hash)
+  where kind='unmatched' and signal in ('unsubscribe','complaint','refusal');
 create index outreach_response_work on public.outreach_responses(due_at) where reviewed_at is null;
 create index outreach_response_history on public.outreach_responses(message_id, observed_at);
 alter table public.outreach_responses enable row level security;
@@ -59,6 +64,11 @@ begin
        and s.status='ACTIVE' and s.purpose='SALES')
     or exists(select 1 from public.outreach_suppressions f where f.active and f.account_id=new.account_id
       and (f.contact_id is null or f.contact_id=new.contact_id))
+    -- An authenticated stop that could not be attributed still blocks this address until a reviewer dismisses it.
+    or exists(select 1 from public.outreach_responses h where h.kind='unmatched'
+      and h.signal in ('unsubscribe','complaint','refusal')
+      and h.recipient_hash=encode(sha256(convert_to(lower(trim(new.recipient_email)),'UTF8')),'hex')
+      and (h.reviewed_at is null or h.decision='VERIFIED'))
     or exists(select 1 from public.outreach_responses r join public.outreach_messages prev on prev.id=r.message_id
       where prev.account_id=new.account_id and r.purpose='SALES'
         and lower(trim(prev.recipient_email))=lower(trim(new.recipient_email))
@@ -90,12 +100,17 @@ declare
   conflict boolean;
   matched boolean;
   due timestamptz := now();
+  sig text := p->>'kind';
+  rhash text := p->>'recipientHash';
+  prov jsonb := coalesce(p->'provenance','{}'::jsonb);
 begin
   if src is null or ek is null or length(ek) not between 1 and 150 or fingerprint is null
     or fingerprint !~ '^[a-f0-9]{64}$' or k is null or ref is null or length(ref) not between 1 and 150
     or not ((src='sendgrid' and k in ('delivered','bounce','unsubscribe','unknown','complaint'))
       or (src='mailbox' and k in ('refusal','unsubscribe','interested','referral','away','ambiguous','objection','information')))
   then raise exception 'INVALID_RECEIPT'; end if;
+  if rhash is not null and rhash !~ '^[a-f0-9]{64}$' then raise exception 'INVALID_RECEIPT'; end if;
+  if k in ('unsubscribe','refusal','complaint') and rhash is null then raise exception 'INVALID_RECEIPT'; end if;
   perform pg_advisory_xact_lock(hashtextextended(src||':'||ek,7));
   select id into rid from public.outreach_responses where issuer=src and event_key=ek and digest=fingerprint;
   if found then return rid; end if;
@@ -107,15 +122,16 @@ begin
   matched := coalesce(s.account_id=m.account_id and m.contact_id is not distinct from s.contact_id
     and m.channel='EMAIL' and m.status in ('SENT','SENDING','FAILED') and m.provider='sendgrid'
     and s.purpose is not null and m.dispatch_started_at is not null and nullif(trim(m.provider_message_id),'') is not null
-    and encode(sha256(convert_to(lower(trim(m.recipient_email)),'UTF8')),'hex')=p->>'recipientHash'
-    and ((src='sendgrid' and (m.provider_message_id=p->>'providerId'
+    and encode(sha256(convert_to(lower(trim(m.recipient_email)),'UTF8')),'hex')=rhash
+    and ((src='sendgrid' and prov->>'signed'='true' and prov->>'marker'='true' and (m.provider_message_id=p->>'providerId'
           or starts_with(p->>'providerId',m.provider_message_id||'.')))
-      or (src='mailbox' and m.provider_message_id=p->>'providerId' and m.account_id=(p->>'accountId')::uuid
+      or (src='mailbox' and prov->>'signed'='true' and prov->>'senderAuthenticated'='true' and prov->>'threadBound'='true'
+        and m.provider_message_id=p->>'providerId' and m.account_id=(p->>'accountId')::uuid
         and s.id=(p->>'sequenceId')::uuid and m.contact_id is not distinct from (p->>'contactId')::uuid
         and s.purpose=p->>'purpose')),false);
   if not matched then
     k := 'unmatched';
-    action := 'VERIFY_BINDING';
+    action := case when sig in ('unsubscribe','refusal','complaint') then 'VERIFY_STOP_BINDING' else 'VERIFY_BINDING' end;
   else
     select user_id into owner from public.revenue_members where user_id=s.created_by and active and member_role in ('operator','admin');
     if conflict then k:='conflict'; end if;
@@ -165,9 +181,9 @@ begin
     end if;
   end if;
   insert into public.outreach_responses(issuer,event_key,digest,message_id,purpose,evidence_ref,kind,intent,
-    next_action,owner_id,due_at,observed_at)
+    next_action,owner_id,due_at,observed_at,signal,recipient_hash)
     values(src,ek,fingerprint,case when matched then m.id end,case when matched then s.purpose else 'UNKNOWN' end,ref,k,classification,
-      action,owner,due,(p->>'observedAt')::timestamptz) returning id into rid;
+      action,owner,due,(p->>'observedAt')::timestamptz,sig,rhash) returning id into rid;
   if matched then
     insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
       values(m.account_id,m.contact_id,'OUTREACH_RESPONSE',action,
@@ -244,11 +260,13 @@ begin
   if r.owner_id=p_owner and r.due_at=p_due then return; end if;
   update public.outreach_responses set owner_id=p_owner,due_at=p_due,
     accepted_at=case when r.owner_id=p_owner then r.accepted_at end where id=p_id;
-  insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
-    values((select account_id from public.outreach_messages where id=r.message_id),
-      (select contact_id from public.outreach_messages where id=r.message_id),
-      'OUTREACH_RESPONSE_ASSIGNMENT','Review assigned',jsonb_build_object('responseId',r.id,
-      'actor',auth.uid(),'oldOwner',r.owner_id,'owner',p_owner,'oldDue',r.due_at,'due',p_due));
+  if r.message_id is not null then
+    insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
+      values((select account_id from public.outreach_messages where id=r.message_id),
+        (select contact_id from public.outreach_messages where id=r.message_id),
+        'OUTREACH_RESPONSE_ASSIGNMENT','Review assigned',jsonb_build_object('responseId',r.id,
+        'actor',auth.uid(),'oldOwner',r.owner_id,'owner',p_owner,'oldDue',r.due_at,'due',p_due));
+  end if;
 end $$;
 revoke all on function public.assign_outreach_response(uuid,uuid,timestamptz) from public,anon;
 grant execute on function public.assign_outreach_response(uuid,uuid,timestamptz) to authenticated;
@@ -265,11 +283,13 @@ begin
   if not found or r.reviewed_at is not null or r.due_at is null then raise exception 'NOT_ASSIGNED'; end if;
   if r.accepted_at is not null then return; end if;
   update public.outreach_responses set accepted_at=now() where id=p_id;
-  insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
-    values((select account_id from public.outreach_messages where id=r.message_id),
-      (select contact_id from public.outreach_messages where id=r.message_id),
-      'OUTREACH_RESPONSE_ACCEPTED','Review responsibility accepted',
-      jsonb_build_object('responseId',p_id,'owner',auth.uid()));
+  if r.message_id is not null then
+    insert into public.activities(account_id,contact_id,activity_type,summary,metadata)
+      values((select account_id from public.outreach_messages where id=r.message_id),
+        (select contact_id from public.outreach_messages where id=r.message_id),
+        'OUTREACH_RESPONSE_ACCEPTED','Review responsibility accepted',
+        jsonb_build_object('responseId',p_id,'owner',auth.uid()));
+  end if;
 end $$;
 revoke all on function public.accept_outreach_response(uuid) from public,anon;
 grant execute on function public.accept_outreach_response(uuid) to authenticated;

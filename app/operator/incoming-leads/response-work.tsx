@@ -13,6 +13,7 @@ type Work = {
 const actions:Record<string,string> = {
   VERIFY_BINDING:"Check the recipient and original message before linking this response.",
   VERIFY_STOP:"Confirm contact has stopped and check pending follow-ups.",
+  VERIFY_STOP_BINDING:"A signed stop could not be linked to an AIRE send. This address is held from further contact. Dismiss only if the stop is not genuine.",
   RECONCILE_WITH_PROVIDER:"Check the provider record before any further contact. Do not retry.",
   VERIFY_ADDRESS:"Check the address and confirm the bounce.",
   REFER_TO_DON:"Assess buying interest and refer the right opportunity to Don.",

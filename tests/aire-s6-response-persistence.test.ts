@@ -1,7 +1,7 @@
 import { foundation } from "./fixtures/s6-foundation.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign, createHmac, randomUUID } from "node:crypto";
+import { generateKeyPairSync, sign, createHmac, createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { receiveResponse } from "../src/outreach/responses.ts";
@@ -15,7 +15,7 @@ async function one(sql: string) {
   return (await db.query<Record<string, unknown>>(sql)).rows[0];
 }
 
-async function thread(purpose = "SALES", contact: string | null = contactId, historical = false) {
+async function thread(purpose = "SALES", contact: string | null = contactId, historical = false, email = "first@example.invalid") {
   const sequenceId = randomUUID(), messageId = randomUUID(), providerId = randomUUID(), pending = randomUUID();
   const who = contact ? "'"+contact+"'" : "null";
   await db.exec(`
@@ -23,19 +23,19 @@ async function thread(purpose = "SALES", contact: string | null = contactId, his
       values ('${sequenceId}','${accountId}',${who},'${owner}','${purpose}','fixture','fixture');
     insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,
       status,provider,provider_message_id,dispatch_started_at)
-    values ('${messageId}','${sequenceId}','${accountId}',${who},0,'first@example.invalid','s','b','r','SENT','sendgrid','${providerId}',
+    values ('${messageId}','${sequenceId}','${accountId}',${who},0,'${email}','s','b','r','SENT','sendgrid','${providerId}',
         ${historical ? "null" : "now()"}),
-      ('${pending}','${sequenceId}','${accountId}',${who},1,'first@example.invalid','s','b','r','SCHEDULED',null,null,null);
+      ('${pending}','${sequenceId}','${accountId}',${who},1,'${email}','s','b','r','SCHEDULED',null,null,null);
   `);
-  return { recipient:"first@example.invalid", sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
+  return { recipient:email, sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
     eventId: randomUUID(), observedAt: new Date().toISOString() };
 }
 
 async function submit(event: Record<string, unknown>, source: "sendgrid" | "mailbox" = "mailbox",
-  options: { age?: number; key?: string; off?: boolean } = {}) {
-  const body = JSON.stringify(source==="mailbox" ? event : [{
+  options: { age?: number; key?: string; off?: boolean; unmarked?: boolean; unauthenticated?: boolean } = {}) {
+  const body = JSON.stringify(source==="mailbox" ? (options.unauthenticated ? event : {senderAuth:"pass",threadBound:true,...event}) : [{
     event:event.type==="unknown"?"deferred":event.type, email:event.recipient, sg_event_id:event.eventId,
-    sg_message_id:String(event.providerId)+".filter", aire_message_id:event.messageId,
+    sg_message_id:String(event.providerId)+".filter", ...(options.unmarked ? {} : {aire_message_id:event.messageId}),
     timestamp:Math.floor(Date.parse(String(event.observedAt))/1000)
   }]);
   const time = String(Math.floor(Date.now()/1000) - (options.age ?? 0));
@@ -206,6 +206,85 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     assert.equal((await receipt(await submit({...modern,type:"reply",text:"Please send pricing"}))).next_action,"REFER_TO_DON");
   });
 
+  await t.test("an authenticated stop that cannot be attributed holds that address with no commercial effect",async () => {
+    const claim = (id: string) => db.exec(`update outreach_messages set status='SENDING' where id='${id}'`);
+    const resolve = async (id: string, decision: string) => {
+      await db.exec(`select assign_outreach_response('${id}','${owner}',now()+interval '1 hour')`);
+      await db.exec(`select accept_outreach_response('${id}')`);
+      await db.exec(`select review_outreach_response('${id}','${decision}','Checked against the original mailbox',null)`);
+    };
+    const suppressions = await count("outreach_suppressions");
+    const row = await thread("SALES", contactId, true, "held@example.invalid");
+    const before = await one(`select md5(m::text) h from outreach_messages m where id='${row.messageId}'`);
+    // The historical send has no AIRE marker, so the signed provider stop arrives without one.
+    const stop = await receipt(await submit({...row,type:"unsubscribe"},"sendgrid",{unmarked:true}));
+    assert.deepEqual([stop.kind,stop.signal,stop.next_action,stop.message_id,stop.intent],
+      ["unmatched","unsubscribe","VERIFY_STOP_BINDING",null,"UNKNOWN"]);
+    assert.equal(stop.recipient_hash,createHash("sha256").update("held@example.invalid").digest("hex"));
+    assert.equal(await status(row.pending),"SCHEDULED");
+    assert.equal(await count("outreach_suppressions"),suppressions);
+    assert.deepEqual(await one(`select md5(m::text) h from outreach_messages m where id='${row.messageId}'`),before);
+    // Any later send to that address, in any case or spacing and by any sequence, is refused; others are not.
+    const later = await thread("SALES", contactId, false, "Held@Example.invalid ");
+    await assert.rejects(claim(later.pending),/OUTREACH_CLAIM_HELD/);
+    await assert.rejects(claim(row.pending),/OUTREACH_CLAIM_HELD/);
+    await claim((await thread("SALES", contactId, false, "free@example.invalid")).pending);
+    // Only an operator who dismisses it as not genuine lifts the hold.
+    await resolve(stop.id as string,"DISMISSED");
+    await claim(later.pending);
+
+    // A verified stop keeps the address held, including a mailbox refusal for another historical send.
+    const kept = await thread("SALES", contactId, true, "kept@example.invalid");
+    const refusal = await receipt(await submit({...kept,type:"reply",text:"Please unsubscribe me"}));
+    assert.deepEqual([refusal.kind,refusal.signal,refusal.next_action],["unmatched","unsubscribe","VERIFY_STOP_BINDING"]);
+    await resolve(refusal.id as string,"VERIFIED");
+    await assert.rejects(claim((await thread("SALES", contactId, false, "kept@example.invalid")).pending),/OUTREACH_CLAIM_HELD/);
+    // A repeated delivery is idempotent.
+    assert.equal((await receipt(await submit({...row,type:"unsubscribe"},"sendgrid",{unmarked:true}))).id,stop.id);
+  });
+
+  await t.test("unauthenticated or unmarked non-stop signals create nothing, and a stop still needs a valid signature",async () => {
+    const row = await thread("SALES", contactId, true, "quiet@example.invalid");
+    const n = await count("outreach_responses");
+    assert.equal((await submit({...row,type:"unsubscribe"},"sendgrid",{unmarked:true,key:"tamper"})).status,401);
+    assert.equal((await submit({...row,type:"unsubscribe"},"sendgrid",{unmarked:true,age:400})).status,401);
+    const ignored = await submit({...row,type:"delivered"},"sendgrid",{unmarked:true});
+    assert.equal(ignored.status,200);
+    assert.equal((await ignored.json()).count,0);
+    assert.equal((await submit({...row,type:"reply",text:"unsubscribe me"},"mailbox",{unauthenticated:true})).status,400);
+    assert.equal((await submit({...row,type:"reply",text:"unsubscribe me",senderAuth:"fail"})).status,400);
+    assert.equal((await submit({...row,type:"reply",text:"unsubscribe me",threadBound:false})).status,400);
+    assert.equal(await count("outreach_responses"),n);
+    await db.exec(`update outreach_messages set status='SENDING' where id='${row.pending}'`);
+  });
+
+  await t.test("attribution needs the authenticated provenance, not merely a dispatch timestamp",async () => {
+    const row = await thread("SALES", contactId, false, "prov@example.invalid");
+    const payload = (extra: Record<string, unknown>) => JSON.stringify({ issuer:"sendgrid", messageId:row.messageId,
+      eventId:randomUUID(), evidence:"e1", digest:createHash("sha256").update(randomUUID()).digest("hex"), kind:"delivered",
+      providerId:row.providerId+".f", recipientHash:createHash("sha256").update("prov@example.invalid").digest("hex"),
+      observedAt:new Date().toISOString(), ...extra });
+    const direct = async (extra: Record<string, unknown>) => {
+      const { id } = await one(`select public.record_outreach_response('${payload(extra)}'::jsonb) id`);
+      return one(`select * from outreach_responses where id='${id}'`);
+    };
+    for (const provenance of [undefined, {}, {signed:true}, {marker:true}, {signed:true,marker:false}, {signed:false,marker:true}]) {
+      const r = await direct({provenance});
+      assert.equal(r.kind,"unmatched");
+      assert.equal(r.message_id,null);
+    }
+    assert.equal((await direct({provenance:{signed:true,marker:true}})).message_id,row.messageId);
+    const mail = (provenance: Record<string, unknown>) => ({ issuer:"mailbox", kind:"interested", accountId, sequenceId:row.sequenceId,
+      contactId, purpose:"SALES", providerId:row.providerId, provenance });
+    for (const provenance of [{signed:true}, {signed:true,senderAuthenticated:true}, {signed:true,threadBound:true},
+      {signed:true,senderAuthenticated:false,threadBound:true}, {marker:true,signed:true}]) {
+      const r = await direct(mail(provenance));
+      assert.equal(r.kind,"unmatched");
+      assert.equal(r.message_id,null);
+    }
+    assert.equal((await direct(mail({signed:true,senderAuthenticated:true,threadBound:true}))).kind,"interested");
+  });
+
   await t.test("recipient binding, active claim stop and intent",async () => {
     const row = await thread("SALES",null);
     await db.exec(`update outreach_messages set recipient_email='race@example.invalid' where sequence_id='${row.sequenceId}';
@@ -220,7 +299,7 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
       const r = await receipt(await submit({...await thread(),type:"reply",text}));
       assert.equal(r.kind,kind);
     }
-    const done = await one("select * from outreach_response_work(100,0,true,true)");
+    const done = await one("select * from outreach_response_work(100,0,true,true) where feedback = 'Operator verified'");
     assert.equal(done.opportunity_id,opportunity);
     assert.equal(done.feedback,"Operator verified");
   });
