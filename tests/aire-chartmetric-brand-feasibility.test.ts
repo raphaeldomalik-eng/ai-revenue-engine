@@ -146,3 +146,10 @@ test("step E runs the two audiences first, then the two details at the default p
   assert.equal(e[2]!.params.limit, 10);
   assert.throws(() => planBrandFeasibility({ step: "E", brandIds: "10,10" }));
 });
+
+test("steps F and G are single one-credit category and subcategory calls with their own keys", () => {
+  assert.deepEqual(planBrandFeasibility({ step: "F" }).map((c) => [c.operation, c.expectedCredits]), [["BRAND_LIST_BY_CATEGORY", 1]]);
+  assert.notEqual(planBrandFeasibility({ step: "F" })[0]!.id, planBrandFeasibility({ step: "A" })[0]!.id);
+  assert.deepEqual(planBrandFeasibility({ step: "G", subcategory: "Boots" }).map((c) => [c.operation, c.expectedCredits]), [["BRAND_LIST_BY_SUBCATEGORY", 1]]);
+  assert.throws(() => planBrandFeasibility({ step: "G" }));
+});
