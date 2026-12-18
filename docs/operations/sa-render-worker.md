@@ -62,6 +62,53 @@ Both routes need exactly the same required variables. Do not set `VERCEL_ENV`. D
 `NEXUS_SOURCE_DISCOVERY_ENABLED`, `NEXUS_EXECUTOR_ENABLED` or any search-provider key (Brave, Serper, Google Places);
 this service only serves directory-execute and directory-verify.
 
+## Music research lane and SA evidence archive (Prestige-Nexus#137, MI-18)
+
+The same service also serves the signed music research lane, `POST /api/nexus/research-job`, from composite builds of
+this repository. The lane is **off unless** `AIRE_NEXUS_RESEARCH_JOB_ENABLED=true` and `AIRE_PIPELINE_WORKER_ENABLED=true`.
+
+- **Activation is temporary.** Under the owner's circular mandate it is enabled only for a bounded, approved run, then
+  removed again. Each activation and removal is a guarded restart, and an env backup goes to
+  `/var/backups/aire-render-env-<ts>` first.
+- **The restart guard:**
+  - no `nexus-sa-cohort@*` unit is active;
+  - `/healthz` shows `busy:false`;
+  - no `nexus-sa-retry@*` timer is due within 150 s.
+
+When the lane is on, the crawler's `DocumentCache` can be backed by a **raw page-evidence archive** kept in South Africa.
+The archive is turned on with these variables:
+
+| Name | Notes |
+| --- | --- |
+| `AIRE_EVIDENCE_ARCHIVE_DIR` | Archive root, e.g. `/var/lib/aire-render/evidence`. It must sit under the unit's `ReadWritePaths`, mode 0700. When unset, the archive is off and `/healthz` reports `evidenceArchive:{enabled:false}`. |
+| `AIRE_EVIDENCE_ARCHIVE_QUOTA_MB` | Optional, default `10240`, range 1–102400. Once the quota is reached, new pages are not archived and the crawl is unaffected. |
+| `AIRE_EVIDENCE_ARCHIVE_RETENTION_DAYS` | Optional, default `30`, range 1–365. Expired pages are not served. |
+
+**Scope.** The archive is used only by the research-job lane; directory-execute and directory-verify never use it. It
+holds only public first-party pages the crawler is already allowed to fetch (robots.txt honoured). It never holds
+provider or Chartmetric content, and nothing in it is published.
+
+**Storage layout:**
+- `objects/<aa>/<sha256>.json.gz`: each page, content-addressed by the sha256 of its payload, which is re-checked on
+  every read.
+- `urls/<aa>/<sha256(url)>.json`: the latest record for each URL.
+- `manifest/<day>.jsonl`: an append-only log.
+
+**Replay.** A retry inside a job's freshness window, for example after a crash before the UK write, serves pages from
+the archive (`retrieval: CACHE_FRESH`) instead of fetching them again. Rendered (Playwright) pages are not archived yet.
+
+**Maintenance.** `scripts/evidence-archive.ts verify|prune <root> [days]` prints counts only.
+
+**Host operations** are run by the PI owner's `pi-evidence-archive.timer` (daily 02:40, after `pi-pg-backup`). Each run:
+1. prunes expired pages;
+2. indexes the manifest into `prestige_intelligence_sa.pi_processing.evidence_archive_manifest`;
+3. writes a tgz backup with its sha256 to `/var/backups/pi-intel/evidence`, keeping 14 days;
+4. restores the backup into a scratch root and re-hashes every object;
+5. updates `pi_processing.sync_checkpoints('sa_evidence_archive_index')`.
+
+**Rollback:** unset the three variables and restart. Archived files stay until they are pruned, and nothing reads them
+while the archive is off.
+
 ## Install (as an admin on the VM)
 
 ```bash
@@ -181,8 +228,13 @@ database row, does no network call and returns no secret, URL or configuration v
  "browser":{"launched":true,"restarts":0},
  "process":{"rssMb":214,"heapMb":61},
  "host":{"loadavg1":0.42,"cpuCount":4,"freeMemMb":5120,"totalMemMb":16008,"diskFreeMb":40213},
- "requests":{"total":120,"ok":104,"busy503":9,"errors":2,"lastDurationMs":6120,"p50Ms":5400,"p95Ms":41000}}
+ "requests":{"total":120,"ok":104,"busy503":9,"errors":2,"lastDurationMs":6120,"p50Ms":5400,"p95Ms":41000},
+ "evidenceArchive":{"enabled":true,"objects":2,"bytesStored":37213,"quotaBytes":10737418240,"retentionDays":30,
+  "hits":3,"misses":1,"writes":0,"deduplicated":0,"expired":0,"integrityFailures":0,"quotaRefusals":0,"writeFailures":0}}
 ```
+
+`evidenceArchive` counters reset on restart, except `objects` and `bytesStored`, which are recounted from disk at
+start-up. Alert when `integrityFailures`, `writeFailures` or `quotaRefusals` rise.
 
 `diskFreeMb` is for `/var/lib/aire-render` (the working directory if that does not exist, `null` if unreadable).
 `requests` counts calls to the two served routes since process start: `ok` = 2xx, `busy503` = slot busy, `errors` = 5xx
