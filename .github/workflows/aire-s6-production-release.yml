@@ -1,0 +1,148 @@
+name: AIRE S6 protected read-only database plan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aire-production-reviewed-database-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'raphaeldomalik-eng/ai-revenue-engine' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == github.repository_owner_id && github.run_attempt == 1
+    environment: Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REVIEWED_SOURCE: 8a6191a1f3259c8b91df94e0607fc7850aa8ae06
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.REVIEWED_SOURCE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the pinned source and migration artifacts
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$REVIEWED_SOURCE" ]]
+          sha256sum --check --strict <<'PINS'
+          e317655227fa1a58e5d13ba31d5de9eee85ef831bb0d6ff5e627190d0243d07c  scripts/release/apply-reviewed-migrations.mjs
+          44ce69878851257a6baf0f1249db84dfe98425759f3ab09b540493fc08f6f06b  release/aire-s6-response-migrations.json
+          3ffba278e1c46c2590684061c757c11d9bebf0d945b8c0cdeaade5fd4139257d  supabase/migrations/20261214184000_outreach_response_receipts.sql
+          4e02ad284eb3fb7aae42fd8ff7ff365ece767da08a41150525978b9c954b76e1  release/rollback/aire-s6-response-disable.sql
+          PINS
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Run the exact reviewed read-only migration plan
+        shell: bash
+        env:
+          RELEASE_DATABASE_URL: ${{ secrets.RELEASE_DATABASE_URL }}
+          RELEASE_DATABASE_CA_PEM: ${{ secrets.RELEASE_DATABASE_CA_PEM }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash, X509Certificate } from 'node:crypto';
+          import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import pg from 'pg';
+          import { connectionFor, parseArgs, run } from './scripts/release/apply-reviewed-migrations.mjs';
+
+          const ref = 'cdcfmnlmshnustrqficy';
+          const login = 'aire_migrator';
+          const caDigest = '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa';
+          const manifestPath = 'release/aire-s6-response-migrations.json';
+          const env = { ...process.env };
+          const stopCodes = new Set([
+            'CHECKSUM_MISMATCH', 'IDENTITY_MISMATCH', 'LIMIT_VIOLATION', 'NO_CONNECTION',
+            'READ_ONLY_REQUIRED', 'REFUSED', 'STOPPED', 'TLS_REQUIRED', 'VERIFY_FAILED',
+          ]);
+          let stage = 'BINDING_REJECTED';
+          let tmp;
+          try {
+            const url = new URL(env.RELEASE_DATABASE_URL);
+            const user = decodeURIComponent(url.username);
+            const direct = url.hostname === `db.${ref}.supabase.co` && user === login;
+            const pooled = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(url.hostname) && user === `${login}.${ref}`;
+            if ((!direct && !pooled) || !url.password || (url.port && url.port !== '5432')) {
+              throw new Error('Incorrect AIRE database binding');
+            }
+            const certificate = new X509Certificate(env.RELEASE_DATABASE_CA_PEM);
+            if (createHash('sha256').update(certificate.raw).digest('hex') !== caDigest) {
+              throw new Error('Incorrect AIRE TLS certificate');
+            }
+            tmp = mkdtempSync(join(env.RUNNER_TEMP, 'aire-s6-'));
+            env.PGSSLROOTCERT = join(tmp, 'root.pem');
+            env.RELEASE_TLS_HOSTNAME_CHECK = 'on';
+            delete env.RELEASE_DATABASE_CA_PEM;
+            writeFileSync(env.PGSSLROOTCERT, certificate.toString(), { mode: 0o600 });
+
+            // SELECT alone can conceal SENDING rows under RLS. Prove visibility before planning.
+            stage = 'DATABASE_SCOPE_REJECTED';
+            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const { config } = connectionFor(env.RELEASE_DATABASE_URL, manifest, env);
+            const client = new pg.Client(config);
+            try {
+              await client.connect();
+              const stream = client.connection.stream;
+              if (!stream.encrypted || !stream.authorized) throw new Error('TLS verification failed');
+              await client.query('begin read only');
+              await client.query("set local statement_timeout = '5s'");
+              const { rows: [scope] } = await client.query(`
+                select current_user = $1 and session_user = $1 and r.rolcanlogin
+                  and not (r.rolsuper or r.rolbypassrls or r.rolcreaterole or r.rolcreatedb or r.rolreplication)
+                  and not exists (select from pg_auth_members where member = r.oid) as scoped,
+                  not exists (select from pg_attribute where not attisdropped and attnum > 0
+                    and (attrelid, attname) in (('public.outreach_sequences'::regclass, 'purpose'),
+                      ('public.outreach_suppressions'::regclass, 'purpose'),
+                      ('public.outreach_messages'::regclass, 'dispatch_started_at'))) as columns_absent,
+                  not (has_schema_privilege('public', 'CREATE') or has_schema_privilege('private', 'CREATE'))
+                    and not exists (select from pg_class where relowner = r.oid and oid in (
+                      'public.outreach_sequences'::regclass, 'public.outreach_suppressions'::regclass,
+                      'public.outreach_messages'::regclass)) as no_migration_authority,
+                  has_column_privilege('public.outreach_messages', 'status', 'SELECT')
+                    and not has_table_privilege('public.outreach_messages', 'SELECT')
+                    and row_security_active('public.outreach_messages')
+                    and exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
+                      and polpermissive and polcmd = 'r' and polroles = array[r.oid]
+                      and pg_get_expr(polqual, polrelid) = '(status = ''SENDING''::text)')
+                    and not exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
+                      and not polpermissive and polcmd in ('r', '*') and (r.oid = any(polroles) or 0 = any(polroles)))
+                    as visible_dispatches,
+                  (select has_schema_privilege(n.oid, 'USAGE')
+                      and has_column_privilege(c.oid, 'version', 'SELECT')
+                      and has_column_privilege(c.oid, 'name', 'SELECT')
+                      and has_column_privilege(c.oid, 'idempotency_key', 'SELECT')
+                    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                    where n.nspname = 'supabase_migrations' and c.relname = 'schema_migrations') as readable_ledger
+                from pg_roles r where r.rolname = current_user
+              `, [login]);
+              if (!scope?.scoped || !scope.no_migration_authority || !scope.columns_absent ||
+                  !scope.visible_dispatches || !scope.readable_ledger) {
+                throw new Error('Database capability does not match the read-only plan');
+              }
+            } finally {
+              await client.end();
+            }
+
+            stage = 'RUNNER_FAILED';
+            const result = await run({
+              ...parseArgs(['--manifest', manifestPath, '--plan']),
+              env,
+              out: () => {},
+            });
+            if (result.state !== 'PLANNED') throw new Error('Unexpected read-only plan outcome');
+            console.log(`PLANNED ${result.digest}`);
+          } catch (error) {
+            console.error(stopCodes.has(error.code) ? error.code : stage);
+            process.exitCode = 1;
+          } finally {
+            if (tmp) rmSync(tmp, { recursive: true, force: true });
+          }
+          JS
