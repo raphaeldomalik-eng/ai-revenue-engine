@@ -132,6 +132,14 @@ begin
   if not matched then
     k := 'unmatched';
     action := case when sig in ('unsubscribe','refusal','complaint') then 'VERIFY_STOP_BINDING' else 'VERIFY_BINDING' end;
+    -- A signed stop that names one of our S6 sends but a different address still stops that send's own sequence.
+    if sig in ('unsubscribe','refusal','complaint') and m.id is not null and m.dispatch_started_at is not null
+      and prov->>'signed'='true' and (prov->>'marker'='true' or prov->>'senderAuthenticated'='true') then
+      update public.outreach_sequences q set status='STOPPED',stop_reason='RESPONSE_UNATTRIBUTED_STOP',updated_at=now()
+        where q.id=m.sequence_id and q.status='ACTIVE';
+      update public.outreach_messages f set status='CANCELLED',updated_at=now()
+        where f.sequence_id=m.sequence_id and f.status in ('APPROVED','SCHEDULED','NEEDS_APPROVAL');
+    end if;
   else
     select user_id into owner from public.revenue_members where user_id=s.created_by and active and member_role in ('operator','admin');
     if conflict then k:='conflict'; end if;

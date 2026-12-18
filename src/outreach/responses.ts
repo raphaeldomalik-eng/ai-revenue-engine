@@ -64,23 +64,24 @@ export async function receiveResponse(request: Request, settings: Settings,
     const kinds = new Map([["delivered","delivered"],["bounce","bounce"],["unsubscribe","unsubscribe"],
       ["group_unsubscribe","unsubscribe"],["spamreport","complaint"],["dropped","unknown"],["deferred","unknown"]]);
     const ids:string[] = [];
+    let unusableStop = false;
     for (const event of input) {
       if (!event || typeof event.event!=="string") return bad();
       const kind = kinds.get(event.event);
       if (!kind) continue;
       // Commercial attribution needs the AIRE marker. Safety does not: an authenticated stop or complaint is kept
-      // without a message link so that it can still hold further contact with that address.
-      const marked = Boolean(event.aire_message_id);
-      if (!marked && kind!=="unsubscribe" && kind!=="complaint") continue;
-      if ((marked && (typeof event.aire_message_id!=="string" || !uuid.test(event.aire_message_id))) || !address(event.email)
-        || typeof event.sg_event_id!=="string" || !event.sg_event_id.trim()
-        || (marked ? typeof event.sg_message_id!=="string" || !event.sg_message_id.trim()
-          : event.sg_message_id!==undefined && (typeof event.sg_message_id!=="string" || event.sg_message_id.length>200))
-        || !Number.isSafeInteger(event.timestamp) || event.timestamp<1
-        || event.timestamp>Date.now()/1000+300) return bad();
-      const eventId = hash(event.sg_event_id);
+      // without a message link so that it can still hold further contact with that address. One odd event must
+      // never stop the others in the batch from being recorded.
+      const stop = kind==="unsubscribe" || kind==="complaint";
+      const usable = address(event.email) && typeof event.sg_event_id==="string" && event.sg_event_id.trim()
+        && Number.isSafeInteger(event.timestamp) && event.timestamp>=1 && event.timestamp<=Date.now()/1000+300;
+      if (!usable) { if (stop) unusableStop = true; continue; }
+      const providerOk = typeof event.sg_message_id==="string" && event.sg_message_id.trim() && event.sg_message_id.length<=200;
+      const marked = Boolean(event.aire_message_id) && typeof event.aire_message_id==="string"
+        && uuid.test(event.aire_message_id) && Boolean(providerOk);
+      if (!marked && !stop) continue;      const eventId = hash(event.sg_event_id);
       const receipt = { issuer:source, messageId:marked ? event.aire_message_id : null, eventId, evidence:eventId,
-        providerId:typeof event.sg_message_id==="string" && event.sg_message_id.trim() ? event.sg_message_id : null,
+        providerId:providerOk ? event.sg_message_id : null,
         observedAt:new Date(event.timestamp*1000).toISOString(), kind,
         recipientHash:hash(event.email.trim().toLowerCase()), provenance:{ signed:true, marker:marked } };
       try {
@@ -89,6 +90,7 @@ export async function receiveResponse(request: Request, settings: Settings,
         ids.push(id);
       } catch { return new Response(null,{status:503}); }
     }
+    if (unusableStop) return bad();
     return Response.json({id:ids[0],count:ids.length});
   }
   const { messageId, accountId, sequenceId, contactId, purpose, eventId, evidence, providerId, observedAt, type, text } = input;

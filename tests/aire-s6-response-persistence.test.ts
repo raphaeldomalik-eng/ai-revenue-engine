@@ -258,6 +258,37 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     await db.exec(`update outreach_messages set status='SENDING' where id='${row.pending}'`);
   });
 
+  await t.test("one malformed event never hides a signed stop, and a stop naming another address stops its own sequence",async () => {
+    const row = await thread("SALES", contactId, true, "batch@example.invalid");
+    const bodyOf = (events: unknown[]) => JSON.stringify(events);
+    const send = async (events: unknown[]) => {
+      const body = bodyOf(events), time = String(Math.floor(Date.now()/1000));
+      return receiveResponse(new Request("https://fixture.invalid",{method:"POST",body,headers:{
+        "x-twilio-email-event-webhook-timestamp":time,
+        "x-twilio-email-event-webhook-signature":sign("sha256",Buffer.from(time+body),pair.privateKey).toString("base64")}}),
+        settings, async p => (await db.query<{id:string}>("select public.record_outreach_response($1::jsonb) id",[JSON.stringify(p)])).rows[0].id);
+    };
+    const ts = Math.floor(Date.now()/1000);
+    const before = await count("outreach_responses");
+    const res = await send([
+      {event:"bounce",aire_message_id:"not-a-uuid",email:"a@example.invalid",sg_event_id:"b1",sg_message_id:"x",timestamp:ts},
+      {event:"unsubscribe",aire_message_id:"abc",email:"batch@example.invalid",sg_event_id:"b2",timestamp:ts},
+      {event:"processed",email:"z@example.invalid"},
+    ]);
+    assert.equal(res.status,200);
+    assert.equal(await count("outreach_responses"),Number(before)+1);
+    const stop = await one("select * from outreach_responses order by received_at desc, id limit 1");
+    assert.deepEqual([stop.kind,stop.signal,stop.message_id],["unmatched","unsubscribe",null]);
+    // Marker hit, but the signed stop names a different address: the held send's own sequence is stopped.
+    const modern = await thread("SALES", contactId, false, "own@example.invalid");
+    const other = await receipt(await submit({...modern,recipient:"alias@example.invalid",type:"unsubscribe"},"sendgrid"));
+    assert.deepEqual([other.kind,other.next_action,other.message_id],["unmatched","VERIFY_STOP_BINDING",null]);
+    assert.equal(await status(modern.pending),"CANCELLED");
+    assert.equal((await one(`select status from outreach_sequences where id='${modern.sequenceId}'`)).status,"STOPPED");
+    // A stop with no usable address is rejected visibly after the others are recorded.
+    assert.equal((await send([{event:"unsubscribe",email:"nope",sg_event_id:"b3",timestamp:ts}])).status,400);
+  });
+
   await t.test("attribution needs the authenticated provenance, not merely a dispatch timestamp",async () => {
     const row = await thread("SALES", contactId, false, "prov@example.invalid");
     const payload = (extra: Record<string, unknown>) => JSON.stringify({ issuer:"sendgrid", messageId:row.messageId,
