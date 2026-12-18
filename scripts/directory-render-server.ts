@@ -21,6 +21,7 @@ import {directoryBudgetAccountingRequired} from '../src/nexus/http.ts';
 import {NEXUS_MAX_BODY_BYTES} from '../src/nexus/transport.ts';
 import type {SourceDiscoveryExecutorOptions} from '../src/nexus/executor.ts';
 import type {RenderAdapter} from '../src/nexus/source-discovery/render.ts';
+import {evidenceArchiveFromEnv,type FileEvidenceArchive} from '../src/nexus/source-discovery/evidence-archive.ts';
 
 export type EnvLike=Readonly<Record<string,string|undefined>>;
 export const DIRECTORY_EXECUTE_PATH='/api/integrations/nexus/directory-execute';
@@ -69,6 +70,8 @@ export type RenderServerOptions={
  handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter)=>Promise<Response>;
  handleResearchJob?:(request:Request,env:EnvLike,renderAdapter:RenderAdapter)=>Promise<Response>;
  diskFreeMb?:()=>number|null;
+ /** MI-18 SA raw-evidence archive for the music research lane only (absent/null = off). Never used by directory-execute/verify. */
+ evidenceArchive?:FileEvidenceArchive|null;
  log?:(line:string)=>void;
 };
 
@@ -134,7 +137,7 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    enabled,secret,
    store:client?new PipelineStore(supabaseRpc(client)):null,
    readTree:client?researchJobReader(client as unknown as ReadClient):null,
-   run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter,renderTourWidgets:true}):null,
+   run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter,renderTourWidgets:true,...(options.evidenceArchive?{documentCache:options.evidenceArchive}:{})}):null,
   });
  });
  const log=options.log??(line=>console.log(line));
@@ -153,7 +156,8 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    browser:{launched:Boolean(browser.launched),restarts:Number(browser.restarts)||0},
    process:{rssMb:mb(memory.rss),heapMb:mb(memory.heapUsed)},
    host:{loadavg1:Math.round(os.loadavg()[0]*100)/100,cpuCount:os.availableParallelism?.()??os.cpus().length,freeMemMb:mb(os.freemem()),totalMemMb:mb(os.totalmem()),diskFreeMb:diskFreeMb()},
-   requests:{...counters,p50Ms:percentile(durations,50),p95Ms:percentile(durations,95)}};
+   requests:{...counters,p50Ms:percentile(durations,50),p95Ms:percentile(durations,95)},
+   evidenceArchive:options.evidenceArchive?options.evidenceArchive.stats():{enabled:false}};
  };
 
  const server=createServer(async(req,res)=>{
@@ -213,9 +217,11 @@ async function main(){
  const port=Number(process.env.AIRE_RENDER_PORT||8787);
  if(!Number.isInteger(port)||port<1||port>65535){console.error(JSON.stringify({event:'startup_refused',missing:['AIRE_RENDER_PORT']}));process.exit(78);}
  const requestTimeoutMs=Number(process.env.AIRE_REQUEST_TIMEOUT_MS?.trim()||DEFAULT_REQUEST_TIMEOUT_MS);
+ let evidenceArchive:FileEvidenceArchive|null=null;
+ try{evidenceArchive=evidenceArchiveFromEnv(process.env);}catch{console.error(JSON.stringify({event:'startup_refused',missing:['AIRE_EVIDENCE_ARCHIVE_*']}));process.exit(78);}
  const {createPlaywrightRenderAdapter,closeSharedBrowser,sharedBrowserStats}=await import('../src/nexus/source-discovery/render-playwright.ts');
  const server=createDirectoryRenderServer({env:process.env,renderAdapter:createPlaywrightRenderAdapter(),requestTimeoutMs,
-  browserStats:sharedBrowserStats,onTimeout:closeSharedBrowser});
+  browserStats:sharedBrowserStats,onTimeout:closeSharedBrowser,evidenceArchive});
  let stopping=false;
  const stop=async(signal:string)=>{
   if(stopping)return;stopping=true;
