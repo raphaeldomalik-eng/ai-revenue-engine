@@ -153,3 +153,11 @@ test("steps F and G are single one-credit category and subcategory calls with th
   assert.deepEqual(planBrandFeasibility({ step: "G", subcategory: "Boots" }).map((c) => [c.operation, c.expectedCredits]), [["BRAND_LIST_BY_SUBCATEGORY", 1]]);
   assert.throws(() => planBrandFeasibility({ step: "G" }));
 });
+
+test("page-run step plans one-credit GB category pages with distinct keys and rejects out-of-range runs", () => {
+  const run = planBrandFeasibility({ step: "P:1600:5" });
+  assert.deepEqual(run.map((c) => c.params.offset), [1600, 1700, 1800, 1900, 2000]);
+  assert.ok(run.every((c) => c.operation === "BRAND_LIST_BY_CATEGORY" && c.expectedCredits === 1 && c.params.countryCode === "GB" && c.params.limit === 100));
+  assert.equal(new Set(planBrandFeasibility({ step: "P:100:8" }).map((c) => c.id)).size, 8);
+  for (const bad of ["P:0:5", "P:150:2", "P:1900:5", "P:100:9", "P:2100:1"]) assert.throws(() => planBrandFeasibility({ step: bad }), bad);
+});
