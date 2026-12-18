@@ -130,22 +130,30 @@ jobs:
                 select current_user = $1 and session_user = $1 and r.rolcanlogin
                   and not (r.rolsuper or r.rolbypassrls or r.rolcreaterole or r.rolcreatedb or r.rolreplication)
                   and not exists (select from pg_auth_members where member = r.oid) as scoped,
-                  (select count(*) = 3 and bool_and(has_table_privilege(oid, 'SELECT'))
-                    from pg_class where oid in ('public.outreach_sequences'::regclass,
-                      'public.outreach_suppressions'::regclass, 'public.outreach_messages'::regclass)) as visible_columns,
+                  not exists (select from pg_attribute where not attisdropped and attnum > 0
+                    and (attrelid, attname) in (('public.outreach_sequences'::regclass, 'purpose'),
+                      ('public.outreach_suppressions'::regclass, 'purpose'),
+                      ('public.outreach_messages'::regclass, 'dispatch_started_at'))) as columns_absent,
                   (select count(*) = 3 and bool_and(relowner = r.oid and not relforcerowsecurity)
                     from pg_class where oid in ('public.outreach_sequences'::regclass,
                       'public.outreach_suppressions'::regclass, 'public.outreach_messages'::regclass)) as owned,
-                  not row_security_active('public.outreach_messages') or (
+                  has_column_privilege('public.outreach_messages', 'status', 'SELECT') and (
+                    not row_security_active('public.outreach_messages') or (
                     exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
-                      and polpermissive and polcmd in ('r', '*') and r.oid = any(polroles)
-                      and pg_get_expr(polqual, polrelid) = 'true')
+                      and polpermissive and polcmd = 'r' and polroles = array[r.oid]
+                      and pg_get_expr(polqual, polrelid) = '(status = ''SENDING''::text)')
                     and not exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
                       and not polpermissive and polcmd in ('r', '*') and (r.oid = any(polroles) or 0 = any(polroles)))
-                  ) as visible_dispatches
+                  )) as visible_dispatches,
+                  (select has_schema_privilege(n.oid, 'USAGE')
+                      and has_column_privilege(c.oid, 'version', 'SELECT')
+                      and has_column_privilege(c.oid, 'name', 'SELECT')
+                      and has_column_privilege(c.oid, 'idempotency_key', 'SELECT')
+                    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                    where n.nspname = 'supabase_migrations' and c.relname = 'schema_migrations') as readable_ledger
                 from pg_roles r where r.rolname = current_user
               `, [login]);
-              if (!scope?.scoped || !scope.visible_columns || !scope.visible_dispatches ||
+              if (!scope?.scoped || !scope.columns_absent || !scope.visible_dispatches || !scope.readable_ledger ||
                   (operation === 'apply' && !scope.owned)) {
                 throw new Error('Database capability does not match the release phase');
               }
