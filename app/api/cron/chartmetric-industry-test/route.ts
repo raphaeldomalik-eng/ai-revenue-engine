@@ -17,8 +17,9 @@ const SOURCE_RUN_KEY = "mi16-weekly:2026-12-14";
  * completeness and credit receipts only, never records.
  */
 export async function GET(request: Request) {
-  const secret = process.env.CRON_SECRET?.trim();
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+  const secrets = [process.env.CRON_SECRET, process.env.AIRE_MUSIC_RUN_TOKEN].map((v) => v?.trim()).filter(Boolean);
+  const bearer = request.headers.get("authorization");
+  if (!secrets.length || !secrets.some((s) => bearer === `Bearer ${s}`)) {
     return Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   }
   if (process.env.AIRE_CHARTMETRIC_INDUSTRY_TEST_ENABLED?.trim().toLowerCase() !== "true") {
