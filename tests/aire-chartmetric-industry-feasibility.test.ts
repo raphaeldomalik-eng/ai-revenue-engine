@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  INDUSTRY_FEASIBILITY_MAX_CREDITS, INDUSTRY_TRACK_RELEASE_FROM, describeIndustryPayload, planIndustryFeasibility, runIndustryFeasibility, selectTrackArtists,
+  INDUSTRY_FEASIBILITY_MAX_CREDITS, INDUSTRY_TRACK_RELEASE_FROM, describeIndustryPayload, planIndustryFeasibility, runIndustryFeasibility, runIndustryPlaylistProbe, selectTrackArtists,
   type TrackArtistCandidate,
 } from "../src/nexus/chartmetric/industry-feasibility.ts";
 import { validateChartmetricBrokerRequest, CHARTMETRIC_BROKER_CONTRACTS } from "../src/nexus/chartmetric/contracts.ts";
@@ -107,6 +107,24 @@ test("the wrong or oversized allowance never runs, and too few retained artists 
   const few = await runIndustryFeasibility({ ...base, store: new InMemoryChartmetricBrokerStore(allowance()), readAllowance: async () => allowance(), readTrackArtists: async () => candidates().slice(0, 5) });
   assert.equal(few.stoppedBecause, "TRACK_ARTISTS_INCOMPLETE");
   assert.equal(sent.length, 0);
+});
+
+test("the playlist probe is one request with the indie flag dropped, one credit, a one-credit allowance only, and a replay buys nothing", async () => {
+  const sent: Array<{ path: string; params: Record<string, unknown> }> = [];
+  const one = allowance({ maxCredits: 1 });
+  const options = { store: new InMemoryChartmetricBrokerStore(one), env: live, transport: transport(sent), now: at, allowanceId: "industry-allowance", readAllowance: async () => one };
+  const p = await runIndustryPlaylistProbe(options);
+  assert.equal(p.stoppedBecause, "COMPLETE");
+  assert.equal(sent.length, 1);
+  assert.equal(p.creditsCharged, 1);
+  assert.equal(sent[0].path, "/api/playlist/spotify/lists");
+  assert.ok(!("indie" in sent[0].params), "indie flag dropped");
+  assert.equal(sent[0].params.editorial, "false");
+  await runIndustryPlaylistProbe(options);
+  assert.equal(sent.length, 1, "replay buys nothing");
+  const bigger = await runIndustryPlaylistProbe({ ...options, store: new InMemoryChartmetricBrokerStore(allowance()), readAllowance: async () => allowance() });
+  assert.equal(bigger.stoppedBecause, "NO_ALLOWANCE");
+  assert.equal(sent.length, 1);
 });
 
 test("a payload is described by counts and completeness, never copied", () => {

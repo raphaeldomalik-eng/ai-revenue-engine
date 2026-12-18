@@ -199,8 +199,57 @@ export async function runIndustryFeasibility(
     return receipt;
   }
 
-  for (const call of planIndustryFeasibility(receipt.trackArtistIds)) {
-    const seed = `aire-chartmetric-industry:${INDUSTRY_FEASIBILITY_ID}:${call.id}`;
+  await executeIndustryCalls(planIndustryFeasibility(receipt.trackArtistIds), INDUSTRY_FEASIBILITY_ID, now, options, receipt);
+  return receipt;
+}
+
+/** The one extra request owner-approved after the first run: the playlist filter returned zero rows, so the unspent credit retries it with `indie` dropped (tag and `editorial=false` kept). */
+export const INDUSTRY_PLAYLIST_PROBE_ID = "industry-playlist-probe-2026-12-18";
+export const INDUSTRY_PLAYLIST_PROBE_MAX_CREDITS = 1;
+
+export function planIndustryPlaylistProbe(): IndustryCall[] {
+  return [
+    {
+      id: "playlist:spotify:GB:indie-rock:probe-no-indie-flag",
+      operation: "INDUSTRY_PLAYLIST_LIST",
+      params: { countryCode: INDUSTRY_FEASIBILITY_COUNTRY, tagIds: [INDUSTRY_PLAYLIST_TAG_ID], indie: false, editorial: false, sortColumn: "followers", sortOrderDesc: true, limit: 100, offset: 0 },
+    },
+  ];
+}
+
+export async function runIndustryPlaylistProbe(
+  options: ChartmetricBrokerOptions & { allowanceId: string; readAllowance: () => Promise<IndustryAllowance | null> },
+): Promise<IndustryReceipt> {
+  const now = new Date(options.now?.() ?? Date.now());
+  const receipt: IndustryReceipt = {
+    feasibilityId: INDUSTRY_PLAYLIST_PROBE_ID,
+    startedAt: now.toISOString(),
+    allowance: null,
+    trackArtistIds: [],
+    stoppedBecause: "COMPLETE",
+    creditsCharged: 0,
+    authHttpCalls: 0,
+    executions: [],
+  };
+  const allowance = await options.readAllowance();
+  receipt.allowance = allowance;
+  if (!allowance || !allowance.enabled || allowance.allowanceId !== options.allowanceId || allowance.maxCredits > INDUSTRY_PLAYLIST_PROBE_MAX_CREDITS) {
+    receipt.stoppedBecause = "NO_ALLOWANCE";
+    return receipt;
+  }
+  await executeIndustryCalls(planIndustryPlaylistProbe(), INDUSTRY_PLAYLIST_PROBE_ID, now, options, receipt);
+  return receipt;
+}
+
+async function executeIndustryCalls(
+  calls: readonly IndustryCall[],
+  feasibilityId: string,
+  now: Date,
+  options: ChartmetricBrokerOptions,
+  receipt: IndustryReceipt,
+): Promise<void> {
+  for (const call of calls) {
+    const seed = `aire-chartmetric-industry:${feasibilityId}:${call.id}`;
     const result = await executeChartmetricBrokerRequest(
       {
         contractVersion: CHARTMETRIC_BROKER_CONTRACTS.REQUEST,
@@ -242,5 +291,4 @@ export async function runIndustryFeasibility(
       break;
     }
   }
-  return receipt;
 }
