@@ -27,7 +27,7 @@
     ]
   },
   "source": {
-    "approvedCommit": "6d33c07c6b83d1283b9a3264cd3c0ea8d163f9d1",
+    "approvedCommit": "a25fd8835562102e0bddff7b174867762166dd53",
     "migrationDir": "supabase/migrations"
   },
   "limits": {
