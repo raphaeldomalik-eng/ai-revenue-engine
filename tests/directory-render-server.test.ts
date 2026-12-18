@@ -96,7 +96,8 @@ test('/healthz has the monitoring shape and no secret-like fields or values',asy
  const response=await fetch(base+HEALTH_PATH);
  assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
  const health=await response.json();
- assert.deepEqual(Object.keys(health).sort(),['browser','busy','host','ok','process','requests','uptimeSec','version']);
+ assert.deepEqual(Object.keys(health).sort(),['browser','busy','evidenceArchive','host','ok','process','requests','uptimeSec','version']);
+ assert.deepEqual(health.evidenceArchive,{enabled:false});// MI-18 archive is off unless configured
  assert.equal(health.ok,true);assert.equal(health.version,'abcdef1234567');assert.equal(health.busy,false);
  assert.deepEqual(health.browser,{launched:true,restarts:3});
  assert.deepEqual(Object.keys(health.process).sort(),['heapMb','rssMb']);
