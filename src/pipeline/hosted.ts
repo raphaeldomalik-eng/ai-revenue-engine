@@ -8,6 +8,7 @@ import { LISTING_EXTRACTION_VERSION, MAX_REPLAY_RESULTS, replayRetainedResult, r
 import { IndustryStore } from "../industry/store.ts";
 import { SupabaseNexusResultStore } from "../nexus/persistence.ts";
 import type { RenderAdapter } from "../nexus/source-discovery/render.ts";
+import type { DocumentCache } from "../nexus/source-discovery/types.ts";
 import { PipelineStore, PipelineStoreError, supabaseRpc } from "./store.ts";
 import { runPipelineWorker } from "./worker.ts";
 
@@ -26,7 +27,7 @@ export async function runHostedBatch(
   workerId: string,
   batchSize: number,
   acceptanceRun?: string | null,
-  options?: { renderAdapter?: RenderAdapter; renderTourWidgets?: boolean },
+  options?: { renderAdapter?: RenderAdapter; renderTourWidgets?: boolean; documentCache?: DocumentCache },
 ) {
   const rpc = supabaseRpc(client);
   const report = await runPipelineWorker({
@@ -35,7 +36,7 @@ export async function runHostedBatch(
     discovery: new DiscoveryStore(rpc),
     industry: new IndustryStore(rpc),
     structuredProviders: structuredProvidersFromEnv(process.env),
-    executorOptions: options?.renderAdapter ? { renderAdapter: options.renderAdapter, renderTourWidgets: options.renderTourWidgets === true } : undefined,
+    executorOptions: options?.renderAdapter ? { renderAdapter: options.renderAdapter, renderTourWidgets: options.renderTourWidgets === true, ...(options.documentCache ? { documentCache: options.documentCache } : {}) } : undefined,
     workerId,
     batchSize: Number.isFinite(batchSize) ? Math.max(1, Math.min(5, batchSize)) : 3,
     leaseSeconds: 240,
