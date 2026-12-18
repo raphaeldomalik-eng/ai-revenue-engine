@@ -22,7 +22,7 @@ export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
 export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
 export const BRAND_FEASIBILITY_COUNTRY = "GB";
 
-export type BrandFeasibilityStep = "A" | "BC" | "L" | "D" | "E";
+export type BrandFeasibilityStep = "A" | "BC" | "L" | "D" | "E" | "F" | "G";
 
 export interface BrandFeasibilityCall {
   id: string;
@@ -54,6 +54,29 @@ export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasib
         operation: "BRAND_LIST_BY_CATEGORY",
         expectedCredits: 1,
         params: { countryCode: BRAND_FEASIBILITY_COUNTRY, limit: 100, offset: 0 },
+      },
+    ];
+  }
+  if (input.step === "F") {
+    // Owner-approved facets re-attempt (18 Dec): the step A category call timed out at 20s. New idempotency key, longer timeout.
+    return [
+      {
+        id: "brand:list-by-category-retry:GB",
+        operation: "BRAND_LIST_BY_CATEGORY",
+        expectedCredits: 1,
+        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, limit: 100, offset: 0 },
+      },
+    ];
+  }
+  if (input.step === "G") {
+    const subcategory = input.subcategory?.trim();
+    if (!subcategory) throw new BrandFeasibilityPlanError("BRAND_SUBCATEGORY_NOT_NAMED");
+    return [
+      {
+        id: `brand:list-by-subcategory-retry:GB:${subcategory}`,
+        operation: "BRAND_LIST_BY_SUBCATEGORY",
+        expectedCredits: 1,
+        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, subcategory, limit: 100, offset: 0 },
       },
     ];
   }
