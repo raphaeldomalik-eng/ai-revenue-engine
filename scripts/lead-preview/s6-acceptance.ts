@@ -29,11 +29,14 @@ try {
   }
   await a.query(`insert into outreach_sequences(id,account_id,contact_id,created_by,purpose,outreach_goal,overall_strategy)
     values ('${sequence}','${account}','${contact}','${owner}','SALES','fixture','fixture');
-    insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,status,provider,provider_message_id,dispatch_started_at)
-    values ('${sent}','${sequence}','${account}','${contact}',0,'first@example.invalid','s','b','r','SENT','sendgrid','fixture',now()),
-    ('${claim}','${sequence}','${account}','${contact}',1,'first@example.invalid','s','b','r','APPROVED',null,null,null)`);
+    insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,status)
+    values ('${sent}','${sequence}','${account}','${contact}',0,'first@example.invalid','s','b','r','APPROVED'),
+    ('${claim}','${sequence}','${account}','${contact}',1,'first@example.invalid','s','b','r','APPROVED')`);
   const reserve = "update outreach_messages set status='SENDING' where id=$1";
   const dispatch = "update outreach_messages set dispatch_started_at=now() where id=$1";
+  await a.query(reserve,[sent]);
+  await a.query(dispatch,[sent]);
+  await a.query("update outreach_messages set status='SENT',provider='sendgrid',provider_message_id='fixture' where id=$1",[sent]);
   const stop = "insert into outreach_suppressions(account_id,contact_id,reason) values ($1,$2,'MANUAL_STOP')";
   await a.query("begin");
   await a.query(stop,[account,contact]);

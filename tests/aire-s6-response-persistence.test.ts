@@ -18,15 +18,20 @@ async function one(sql: string) {
 async function thread(purpose = "SALES", contact: string | null = contactId, historical = false, email = "first@example.invalid") {
   const sequenceId = randomUUID(), messageId = randomUUID(), providerId = randomUUID(), pending = randomUUID();
   const who = contact ? "'"+contact+"'" : "null";
-  await db.exec(`
-    insert into outreach_sequences(id,account_id,contact_id,created_by,purpose,outreach_goal,overall_strategy)
+  // Seed completed messages for response-only fixtures. Handoff and denial tests use the enabled guard.
+  await db.transaction(async tx => {
+    await tx.exec("alter table outreach_messages disable trigger outreach_claim_guard");
+    await tx.exec(`
+      insert into outreach_sequences(id,account_id,contact_id,created_by,purpose,outreach_goal,overall_strategy)
       values ('${sequenceId}','${accountId}',${who},'${owner}','${purpose}','fixture','fixture');
     insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,
       status,provider,provider_message_id,dispatch_started_at)
     values ('${messageId}','${sequenceId}','${accountId}',${who},0,'${email}','s','b','r','SENT','sendgrid','${providerId}',
         ${historical ? "null" : "now()"}),
       ('${pending}','${sequenceId}','${accountId}',${who},1,'${email}','s','b','r','SCHEDULED',null,null,null);
-  `);
+    `);
+    await tx.exec("alter table outreach_messages enable trigger outreach_claim_guard");
+  });
   return { recipient:email, sequenceId, messageId, providerId, pending, purpose, contactId: contact, accountId, evidence: randomUUID(),
     eventId: randomUUID(), observedAt: new Date().toISOString() };
 }
@@ -233,6 +238,32 @@ test("S6 signed receipts and actual PostgreSQL state transitions", async t => {
     const plain = await thread("SALES", contactId, true, "plain@example.invalid");
     await db.exec(`update outreach_messages set updated_at=now() where id='${plain.messageId}'`);
     assert.equal((await one(`select dispatch_started_at d from outreach_messages where id='${plain.messageId}'`)).d,null);
+  });
+
+  await t.test("operator and privileged callers cannot insert a marker or reopen a terminal send", async () => {
+    const old = await thread("SALES", contactId, true, "terminal-proof@example.invalid");
+    const rowFingerprint = () => one(`select md5(m::text) h from outreach_messages m where id='${old.messageId}'`);
+    const before = await rowFingerprint();
+    const messageCount = await count("outreach_messages");
+    // Match the production service role's access in this disposable database.
+    await db.exec("alter role service_role bypassrls; grant select, insert, update on outreach_messages to service_role");
+    for (const role of ["authenticated", "service_role", "database owner"]) {
+      if (role !== "database owner") await db.exec("set role " + role);
+      try {
+        for (const terminal of ["SENT","FAILED","CANCELLED"]) {
+          await assert.rejects(db.query(`insert into outreach_messages
+            (sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,status,dispatch_started_at)
+            values ($1,$2,$3,2,$4,'fixture','fixture','fixture',$5,now())`,
+            [old.sequenceId, accountId, contactId, old.recipient, terminal]), /OUTREACH_DISPATCH_MARKER_IMMUTABLE/, role);
+        }
+        await assert.rejects(db.query("update outreach_messages set status='APPROVED' where id=$1", [old.messageId]),
+          /OUTREACH_INVALID_CLAIM/, role);
+      } finally {
+        await db.exec("reset role");
+      }
+    }
+    assert.equal(await count("outreach_messages"), messageCount);
+    assert.deepEqual(await rowFingerprint(), before);
   });
 
   await t.test("an authenticated stop that cannot be attributed holds that address with no commercial effect",async () => {
