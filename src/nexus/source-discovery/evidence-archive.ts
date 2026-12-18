@@ -21,7 +21,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 export type EvidenceArchiveStats = {
   enabled: true; objects: number; bytesStored: number; quotaBytes: number; retentionDays: number;
-  hits: number; misses: number; writes: number; deduplicated: number; expired: number;
+  hits: number; misses: number; writes: number; renderedWrites: number; deduplicated: number; expired: number;
   integrityFailures: number; quotaRefusals: number; writeFailures: number;
 };
 
@@ -29,6 +29,8 @@ type Payload = { body: string; pdfPages?: string[]; derivedMarkup?: string; shel
 type UrlRecord = {
   v: number; url: string; objectDigest: string; sourceHash: string; observedAt: string; archivedAt: string;
   contentType: string | null; bytes: number; kind: CachedDocument["kind"] | null; etag: string | null; lastModified: string | null;
+  /** How the archived body was acquired; absent on records written before rendered-page archiving (static). */
+  retrieval?: "STATIC" | "RENDERED";
 };
 
 export type EvidenceArchiveOptions = { root: string; quotaBytes: number; retentionDays: number; now?: () => Date };
@@ -72,7 +74,7 @@ export class FileEvidenceArchive implements DocumentCache {
   private readonly retentionMs: number;
   private readonly retentionDays: number;
   private readonly now: () => Date;
-  private readonly counters = { hits: 0, misses: 0, writes: 0, deduplicated: 0, expired: 0, integrityFailures: 0, quotaRefusals: 0, writeFailures: 0 };
+  private readonly counters = { hits: 0, misses: 0, writes: 0, renderedWrites: 0, deduplicated: 0, expired: 0, integrityFailures: 0, quotaRefusals: 0, writeFailures: 0 };
   private objects: number;
   private bytes: number;
 
@@ -123,6 +125,7 @@ export class FileEvidenceArchive implements DocumentCache {
       observedAt: record.observedAt, ...(record.kind ? { kind: record.kind } : {}), ...(payload.pdfPages ? { pdfPages: payload.pdfPages } : {}),
       ...(payload.derivedMarkup !== undefined ? { derivedMarkup: payload.derivedMarkup } : {}), ...(payload.shellSignals ? { shellSignals: payload.shellSignals } : {}),
       etag: record.etag, lastModified: record.lastModified,
+      ...(record.retrieval === "RENDERED" ? { archivedRetrieval: "RENDERED" as const } : {}),
     };
   }
 
@@ -145,17 +148,20 @@ export class FileEvidenceArchive implements DocumentCache {
         this.counters.deduplicated += 1;
       }
       const archivedAt = this.now().toISOString();
+      const retrieval: "STATIC" | "RENDERED" = document.archivedRetrieval === "RENDERED" ? "RENDERED" : "STATIC";
       const record: UrlRecord = {
         v: EVIDENCE_ARCHIVE_VERSION, url: document.url, objectDigest, sourceHash: document.sourceHash, observedAt: document.observedAt, archivedAt,
         contentType: document.contentType, bytes: document.bytes, kind: document.kind ?? null, etag: document.etag ?? null, lastModified: document.lastModified ?? null,
+        retrieval,
       };
       const urlKey = sha256(document.url);
       mkdirSync(join(this.root, "urls", shard(urlKey)), { recursive: true, mode: 0o700 });
       atomicWrite(this.urlPath(document.url), JSON.stringify(record));
       appendFileSync(join(this.root, "manifest", `${archivedAt.slice(0, 10)}.jsonl`),
-        `${JSON.stringify({ v: EVIDENCE_ARCHIVE_VERSION, archivedAt, urlKey, url: document.url, objectDigest, sourceHash: document.sourceHash, observedAt: document.observedAt, bytesStored: stored, deduplicated })}\n`,
+        `${JSON.stringify({ v: EVIDENCE_ARCHIVE_VERSION, archivedAt, urlKey, url: document.url, objectDigest, sourceHash: document.sourceHash, observedAt: document.observedAt, bytesStored: stored, deduplicated, retrieval })}\n`,
         { mode: 0o600 });
       this.counters.writes += 1;
+      if (retrieval === "RENDERED") this.counters.renderedWrites += 1;
     } catch {
       this.counters.writeFailures += 1;
     }

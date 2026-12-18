@@ -95,16 +95,55 @@ provider or Chartmetric content, and nothing in it is published.
 - `manifest/<day>.jsonl`: an append-only log.
 
 **Replay.** A retry inside a job's freshness window, for example after a crash before the UK write, serves pages from
-the archive (`retrieval: CACHE_FRESH`) instead of fetching them again. Rendered (Playwright) pages are not archived yet.
+the archive (`retrieval: CACHE_FRESH`) instead of fetching them again.
 
-**Maintenance.** `scripts/evidence-archive.ts verify|prune <root> [days]` prints counts only.
+**Rendered pages.** A page that needed Playwright rendering is archived as rendered (`retrieval: RENDERED` in its URL
+record and manifest line), under the requested URL, only when the render stayed on that URL. A replay returns the
+rendered body with `archivedRetrieval: RENDERED`, so it is neither re-fetched nor re-rendered. A rendered record carries
+no ETag or Last-Modified: once it is stale the page is fetched and rendered again, never revalidated against the static
+shell. Records written before this change are static and replay as before.
+
+**Maintenance.** `scripts/evidence-archive.ts` prints counts only, never page content:
+- `verify <root>` re-hashes every object (exit 1 on any failure);
+- `prune <root> <days>` removes expired records and unreferenced objects;
+- `list <root>` counts URL records by acquisition mode;
+- `replay <root> <url|latest> [maxAgeHours]` is the recovery proof: it crawls the page from the archive alone, answers
+  robots.txt locally and refuses every page request. Exit 0 means the job is recoverable with `pageRequests: 0`.
 
 **Host operations** are run by the PI owner's `pi-evidence-archive.timer` (daily 02:40, after `pi-pg-backup`). Each run:
 1. prunes expired pages;
 2. indexes the manifest into `prestige_intelligence_sa.pi_processing.evidence_archive_manifest`;
 3. writes a tgz backup with its sha256 to `/var/backups/pi-intel/evidence`, keeping 14 days;
-4. restores the backup into a scratch root and re-hashes every object;
+4. restores the backup into a scratch root, re-hashes every object and replays the newest archived page from the
+   restored copy with zero page requests (the run fails if either check fails);
 5. updates `pi_processing.sync_checkpoints('sa_evidence_archive_index')`.
+
+**Measured capacity (18 Dec 2026, pi-intel-jhb01: 4 vCPU, 16 GB RAM, 139 GB free disk).** Run under the UK-100 guard
+(no cohort active, no retry timer within 240 s), with the benchmark at `nice 19`, idle IO class and a 1-CPU quota, in
+scratch roots that were deleted afterwards. These are single measurements on one host, not a load test at cohort size.
+
+| Measure | Result | Basis |
+|---|---|---|
+| Cold rendered crawl (robots, static shell, Chrome render, archive write) | 2.5–4.0 s each, mean 3.2 s | 6 renders of a neutral reference page; the 1.5 s per-origin politeness delay is included |
+| Chrome memory for one render | 427 MB total RSS peak; the Node process adds about 165 MB | sampled every 0.4 s during 3 renders |
+| CPU per rendered page | about 1.4 s | 4.3 s CPU for 3 renders, including Node start-up |
+| Research-job requests on the lane | median 1.2 s, maximum 12.5 s (3 completed jobs) | the MI-18 acceptance jobs; `/healthz` counters reset on restart |
+| Archive write | 306 pages/s (17.9 MB/s) | 2,000 synthetic pages averaging 60 KB, a third of them rendered |
+| Archive replay read | 908 pages/s | same set, from a fresh archive instance |
+| Archive verify | 1,056 pages/s | every object re-hashed |
+| Backup (tgz) and restore plus re-hash | 3.1 s and 2.9 s for 2,000 pages (43 MB) | scratch restore |
+| Stored size per page | 18.6 KB real, 21.9 KB synthetic | real: 2 archived pages went from 172,819 bytes to 37,213 (4.6:1); synthetic is 2.7:1 and pessimistic |
+| Pages within the 10 GiB quota | about 490,000 (synthetic) to 577,000 (real ratio) | quota divided by stored size per page |
+
+What this means:
+- The lane serves one research job at a time (a second request gets 503), so lane throughput is job time. At the
+  12.5 s worst case that is about 290 jobs an hour, and about 3,000 an hour at the 1.2 s median.
+- A render needs under 0.5 GB, so the service limit (`MemoryMax 4G`) is not the constraint. The disk is not either:
+  the archive holds about 500,000 pages and the nightly backup and restore of 100,000 pages takes a few minutes.
+- The binding limits are the one-job lane, the per-origin politeness delay, and the UK-100 timers that share the
+  renderer. A first broader rollout should cap the lane near 100 jobs an hour and watch `/healthz` (`busy503`, `p95Ms`,
+  `evidenceArchive.quotaRefusals`) before raising it.
+- Not yet measured: a sustained run at cohort size. Treat the figures above as a basis for the cap, not a guarantee.
 
 **Rollback:** unset the three variables and restart. Archived files stay until they are pruned, and nothing reads them
 while the archive is off.
@@ -230,7 +269,7 @@ database row, does no network call and returns no secret, URL or configuration v
  "host":{"loadavg1":0.42,"cpuCount":4,"freeMemMb":5120,"totalMemMb":16008,"diskFreeMb":40213},
  "requests":{"total":120,"ok":104,"busy503":9,"errors":2,"lastDurationMs":6120,"p50Ms":5400,"p95Ms":41000},
  "evidenceArchive":{"enabled":true,"objects":2,"bytesStored":37213,"quotaBytes":10737418240,"retentionDays":30,
-  "hits":3,"misses":1,"writes":0,"deduplicated":0,"expired":0,"integrityFailures":0,"quotaRefusals":0,"writeFailures":0}}
+  "hits":3,"misses":1,"writes":0,"renderedWrites":0,"deduplicated":0,"expired":0,"integrityFailures":0,"quotaRefusals":0,"writeFailures":0}}
 ```
 
 `evidenceArchive` counters reset on restart, except `objects` and `bytesStored`, which are recounted from disk at
