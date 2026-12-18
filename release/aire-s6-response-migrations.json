@@ -21,13 +21,13 @@
     ],
     "preState": [
       {
-        "description": "No S6 receiving table, write function or additive columns are installed",
-        "sql": "select to_regclass('public.outreach_responses') is null and to_regprocedure('public.record_outreach_response(jsonb)') is null and not exists(select 1 from information_schema.columns where table_schema='public' and (table_name,column_name) in (('outreach_sequences','purpose'),('outreach_suppressions','purpose'),('outreach_messages','dispatch_started_at'))) as ok"
+        "description": "No S6 receiving table, write function or additive columns are installed and no dispatch is in flight",
+        "sql": "select to_regclass('public.outreach_responses') is null and to_regprocedure('public.record_outreach_response(jsonb)') is null and not exists(select 1 from information_schema.columns where table_schema='public' and (table_name,column_name) in (('outreach_sequences','purpose'),('outreach_suppressions','purpose'),('outreach_messages','dispatch_started_at'))) and not exists(select 1 from public.outreach_messages where status='SENDING') as ok"
       }
     ]
   },
   "source": {
-    "approvedCommit": "611a8f66c9b81b57007af282a1f7ad084bb9567b",
+    "approvedCommit": "84de5e3a198735a2c9d98e90de5b5d4f366dc01e",
     "migrationDir": "supabase/migrations"
   },
   "limits": {
@@ -66,8 +66,8 @@
       "ordinal": 1,
       "file": "20261214184000_outreach_response_receipts.sql",
       "ledgerName": "outreach_response_receipts",
-      "bytes": 23229,
-      "sha256": "c5981b634f697f55d6b583447af59bf99668ddbf2a323feedab821b22e4fbe77",
+      "bytes": 23684,
+      "sha256": "f62632a2ea8d735416dcceebbf721d6326c2b990e5ba91042371b6d727d1d071",
       "verify": [
         {
           "description": "Response evidence stays behind row-level security, the authenticated role has no table write, and the three stop/claim/uncertainty triggers are active",
