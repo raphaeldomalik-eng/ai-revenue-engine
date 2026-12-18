@@ -22,7 +22,7 @@ export const BRAND_FEASIBILITY_ID = "brand-feasibility-2026-12-18";
 export const BRAND_FEASIBILITY_MAX_CREDITS = 10;
 export const BRAND_FEASIBILITY_COUNTRY = "GB";
 
-export type BrandFeasibilityStep = "A" | "BC" | "L";
+export type BrandFeasibilityStep = "A" | "BC" | "L" | "D";
 
 export interface BrandFeasibilityCall {
   id: string;
@@ -57,20 +57,24 @@ export function planBrandFeasibility(input: BrandFeasibilityInputs): BrandFeasib
       },
     ];
   }
-  if (input.step === "BC") {
+  if (input.step === "BC" || input.step === "D") {
     const subcategory = input.subcategory?.trim();
-    if (!subcategory) throw new BrandFeasibilityPlanError("BRAND_SUBCATEGORY_NOT_NAMED");
+    if (input.step === "BC" && !subcategory) throw new BrandFeasibilityPlanError("BRAND_SUBCATEGORY_NOT_NAMED");
     const ids = (input.brandIds ?? "").split(",").map((id) => id.trim()).filter(Boolean);
     if (ids.length !== 2 || new Set(ids).size !== 2 || !ids.every((id) => /^[0-9]{1,10}$/.test(id))) {
       throw new BrandFeasibilityPlanError("BRAND_IDS_MUST_BE_TWO_DISTINCT_V2_IDS");
     }
     return [
-      {
-        id: `brand:list-by-subcategory:GB:${subcategory}`,
-        operation: "BRAND_LIST_BY_SUBCATEGORY",
-        expectedCredits: 1,
-        params: { countryCode: BRAND_FEASIBILITY_COUNTRY, subcategory, limit: 100, offset: 0 },
-      },
+      ...(input.step === "BC"
+        ? [
+            {
+              id: `brand:list-by-subcategory:GB:${subcategory}`,
+              operation: "BRAND_LIST_BY_SUBCATEGORY" as const,
+              expectedCredits: 1,
+              params: { countryCode: BRAND_FEASIBILITY_COUNTRY, subcategory, limit: 100, offset: 0 },
+            },
+          ]
+        : []),
       ...ids.flatMap((brandId): BrandFeasibilityCall[] => [
         {
           id: `brand:detail:${brandId}`,
