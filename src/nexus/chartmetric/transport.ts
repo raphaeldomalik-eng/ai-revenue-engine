@@ -241,7 +241,7 @@ export function createAireChartmetricTransport(
         },
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(path.startsWith("/api/brand/") ? 90_000 : 20_000),
+        signal: AbortSignal.timeout(path.startsWith("/api/brand/") ? 50_000 : 20_000),
       });
       readRateHeaders(response.headers);
 
