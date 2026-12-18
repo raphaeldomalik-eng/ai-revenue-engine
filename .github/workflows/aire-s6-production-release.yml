@@ -1,0 +1,182 @@
+name: AIRE S6 protected database release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Plan only, or apply a separately approved plan
+        type: choice
+        options: [plan, apply]
+        default: plan
+        required: true
+      plan_digest:
+        description: Exact approved plan digest (apply only)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aire-production-reviewed-database-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'raphaeldomalik-eng/ai-revenue-engine' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.actor_id == github.repository_owner_id && github.run_attempt == 1
+    environment: Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REVIEWED_SOURCE: 8a6191a1f3259c8b91df94e0607fc7850aa8ae06
+      RELEASE_OPERATION: ${{ inputs.operation }}
+      PLAN_DIGEST: ${{ inputs.plan_digest }}
+    steps:
+      - name: Check release admission before loading the database credentials
+        shell: bash
+        env:
+          APPROVED_PLAN_DIGEST: ${{ vars.AIRE_S6_APPROVED_PLAN_DIGEST }}
+        run: |
+          case "$RELEASE_OPERATION" in
+            plan) [[ -z "$PLAN_DIGEST" ]] ;;
+            apply) [[ "$PLAN_DIGEST" =~ ^[0-9a-f]{64}$ && "$PLAN_DIGEST" == "$APPROVED_PLAN_DIGEST" ]] ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.REVIEWED_SOURCE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the pinned source and apply parity with Main
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$REVIEWED_SOURCE" ]]
+          sha256sum --check --strict <<'PINS'
+          e317655227fa1a58e5d13ba31d5de9eee85ef831bb0d6ff5e627190d0243d07c  scripts/release/apply-reviewed-migrations.mjs
+          44ce69878851257a6baf0f1249db84dfe98425759f3ab09b540493fc08f6f06b  release/aire-s6-response-migrations.json
+          3ffba278e1c46c2590684061c757c11d9bebf0d945b8c0cdeaade5fd4139257d  supabase/migrations/20261214184000_outreach_response_receipts.sql
+          4e02ad284eb3fb7aae42fd8ff7ff365ece767da08a41150525978b9c954b76e1  release/rollback/aire-s6-response-disable.sql
+          PINS
+          if [[ "$RELEASE_OPERATION" == apply ]]; then
+            git diff --quiet "$REVIEWED_SOURCE" "$GITHUB_SHA" -- \
+              scripts/release/apply-reviewed-migrations.mjs release/aire-s6-response-migrations.json \
+              supabase/migrations/20261214184000_outreach_response_receipts.sql \
+              release/rollback/aire-s6-response-disable.sql package.json package-lock.json
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Run the exact reviewed migration plan or approved apply
+        shell: bash
+        env:
+          RELEASE_DATABASE_URL: ${{ secrets.RELEASE_DATABASE_URL }}
+          RELEASE_DATABASE_CA_PEM: ${{ secrets.RELEASE_DATABASE_CA_PEM }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash, X509Certificate } from 'node:crypto';
+          import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import pg from 'pg';
+          import { connectionFor, parseArgs, run } from './scripts/release/apply-reviewed-migrations.mjs';
+
+          const ref = 'cdcfmnlmshnustrqficy';
+          const login = 'aire_migrator';
+          const caDigest = '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa';
+          const manifestPath = 'release/aire-s6-response-migrations.json';
+          const operation = process.env.RELEASE_OPERATION;
+          const confirm = process.env.PLAN_DIGEST;
+          const env = { ...process.env };
+          const stopCodes = new Set([
+            'CHECKSUM_MISMATCH', 'CONFIRMATION_REQUIRED', 'DATA_PRESERVATION_FAILED',
+            'IDENTITY_MISMATCH', 'LEDGER_DRIFT', 'LIMIT_VIOLATION', 'LOCK_TIMEOUT',
+            'NO_CONNECTION', 'REFUSED', 'STOPPED', 'TLS_REQUIRED', 'UNCERTAIN', 'VERIFY_FAILED',
+          ]);
+          let stage = 'BINDING_REJECTED';
+          let tmp;
+          try {
+            const url = new URL(env.RELEASE_DATABASE_URL);
+            const user = decodeURIComponent(url.username);
+            const direct = url.hostname === `db.${ref}.supabase.co` && user === login;
+            const pooled = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(url.hostname) && user === `${login}.${ref}`;
+            if ((!direct && !pooled) || !url.password || (url.port && url.port !== '5432')) {
+              throw new Error('Incorrect AIRE database binding');
+            }
+            const certificate = new X509Certificate(env.RELEASE_DATABASE_CA_PEM);
+            if (createHash('sha256').update(certificate.raw).digest('hex') !== caDigest) {
+              throw new Error('Incorrect AIRE TLS certificate');
+            }
+            tmp = mkdtempSync(join(env.RUNNER_TEMP, 'aire-s6-'));
+            env.PGSSLROOTCERT = join(tmp, 'root.pem');
+            env.RELEASE_TLS_HOSTNAME_CHECK = 'on';
+            delete env.RELEASE_DATABASE_CA_PEM;
+            writeFileSync(env.PGSSLROOTCERT, certificate.toString(), { mode: 0o600 });
+
+            // SELECT alone can conceal SENDING rows under RLS. Prove visibility before planning.
+            stage = 'DATABASE_SCOPE_REJECTED';
+            const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+            const { config } = connectionFor(env.RELEASE_DATABASE_URL, manifest, env);
+            const client = new pg.Client(config);
+            try {
+              await client.connect();
+              const stream = client.connection.stream;
+              if (!stream.encrypted || !stream.authorized) throw new Error('TLS verification failed');
+              await client.query('begin read only');
+              await client.query("set local statement_timeout = '5s'");
+              const { rows: [scope] } = await client.query(`
+                select current_user = $1 and session_user = $1 and r.rolcanlogin
+                  and not (r.rolsuper or r.rolbypassrls or r.rolcreaterole or r.rolcreatedb or r.rolreplication)
+                  and not exists (select from pg_auth_members where member = r.oid) as scoped,
+                  (select count(*) = 3 and bool_and(has_table_privilege(oid, 'SELECT'))
+                    from pg_class where oid in ('public.outreach_sequences'::regclass,
+                      'public.outreach_suppressions'::regclass, 'public.outreach_messages'::regclass)) as visible_columns,
+                  (select count(*) = 3 and bool_and(relowner = r.oid and not relforcerowsecurity)
+                    from pg_class where oid in ('public.outreach_sequences'::regclass,
+                      'public.outreach_suppressions'::regclass, 'public.outreach_messages'::regclass)) as owned,
+                  not row_security_active('public.outreach_messages') or (
+                    exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
+                      and polpermissive and polcmd in ('r', '*') and r.oid = any(polroles)
+                      and pg_get_expr(polqual, polrelid) = 'true')
+                    and not exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
+                      and not polpermissive and polcmd in ('r', '*') and (r.oid = any(polroles) or 0 = any(polroles)))
+                  ) as visible_dispatches
+                from pg_roles r where r.rolname = current_user
+              `, [login]);
+              if (!scope?.scoped || !scope.visible_columns || !scope.visible_dispatches ||
+                  (operation === 'apply' && !scope.owned)) {
+                throw new Error('Database capability does not match the release phase');
+              }
+            } finally {
+              await client.end();
+            }
+
+            const args = operation === 'apply' ? ['--apply', '--confirm', confirm] : ['--plan'];
+            stage = 'RUNNER_FAILED';
+            const result = await run({
+              ...parseArgs(['--manifest', manifestPath, ...args]),
+              env,
+              out: () => {},
+            });
+            switch (result.state) {
+              case 'PLANNED':
+                console.log(`PLANNED ${result.digest}`);
+                break;
+              case 'APPLIED':
+                console.log(`APPLIED ${result.applied.join(', ')}`);
+                break;
+              case 'VERIFIED':
+                console.log('VERIFIED already installed');
+                break;
+              default:
+                throw new Error('Unexpected release outcome');
+            }
+          } catch (error) {
+            console.error(stopCodes.has(error.code) ? error.code : stage);
+            process.exitCode = 1;
+          } finally {
+            if (tmp) rmSync(tmp, { recursive: true, force: true });
+          }
+          JS
