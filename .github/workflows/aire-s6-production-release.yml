@@ -1,18 +1,7 @@
-name: AIRE S6 protected database release
+name: AIRE S6 protected read-only database plan
 
 on:
   workflow_dispatch:
-    inputs:
-      operation:
-        description: Plan only, or apply a separately approved plan
-        type: choice
-        options: [plan, apply]
-        default: plan
-        required: true
-      plan_digest:
-        description: Exact approved plan digest (apply only)
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -22,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  plan:
     if: >-
       github.repository == 'raphaeldomalik-eng/ai-revenue-engine' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -32,25 +21,13 @@ jobs:
     timeout-minutes: 10
     env:
       REVIEWED_SOURCE: 8a6191a1f3259c8b91df94e0607fc7850aa8ae06
-      RELEASE_OPERATION: ${{ inputs.operation }}
-      PLAN_DIGEST: ${{ inputs.plan_digest }}
     steps:
-      - name: Check release admission before loading the database credentials
-        shell: bash
-        env:
-          APPROVED_PLAN_DIGEST: ${{ vars.AIRE_S6_APPROVED_PLAN_DIGEST }}
-        run: |
-          case "$RELEASE_OPERATION" in
-            plan) [[ -z "$PLAN_DIGEST" ]] ;;
-            apply) [[ "$PLAN_DIGEST" =~ ^[0-9a-f]{64}$ && "$PLAN_DIGEST" == "$APPROVED_PLAN_DIGEST" ]] ;;
-            *) exit 1 ;;
-          esac
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ env.REVIEWED_SOURCE }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the pinned source and apply parity with Main
+      - name: Verify the pinned source and migration artifacts
         shell: bash
         run: |
           [[ "$(git rev-parse HEAD)" == "$REVIEWED_SOURCE" ]]
@@ -60,17 +37,11 @@ jobs:
           3ffba278e1c46c2590684061c757c11d9bebf0d945b8c0cdeaade5fd4139257d  supabase/migrations/20261214184000_outreach_response_receipts.sql
           4e02ad284eb3fb7aae42fd8ff7ff365ece767da08a41150525978b9c954b76e1  release/rollback/aire-s6-response-disable.sql
           PINS
-          if [[ "$RELEASE_OPERATION" == apply ]]; then
-            git diff --quiet "$REVIEWED_SOURCE" "$GITHUB_SHA" -- \
-              scripts/release/apply-reviewed-migrations.mjs release/aire-s6-response-migrations.json \
-              supabase/migrations/20261214184000_outreach_response_receipts.sql \
-              release/rollback/aire-s6-response-disable.sql package.json package-lock.json
-          fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - name: Run the exact reviewed migration plan or approved apply
+      - name: Run the exact reviewed read-only migration plan
         shell: bash
         env:
           RELEASE_DATABASE_URL: ${{ secrets.RELEASE_DATABASE_URL }}
@@ -87,13 +58,10 @@ jobs:
           const login = 'aire_migrator';
           const caDigest = '807025ad50d4ed219d2c9c7d299c004f824eb00cf7f65afef607d07b72e6cafa';
           const manifestPath = 'release/aire-s6-response-migrations.json';
-          const operation = process.env.RELEASE_OPERATION;
-          const confirm = process.env.PLAN_DIGEST;
           const env = { ...process.env };
           const stopCodes = new Set([
-            'CHECKSUM_MISMATCH', 'CONFIRMATION_REQUIRED', 'DATA_PRESERVATION_FAILED',
-            'IDENTITY_MISMATCH', 'LEDGER_DRIFT', 'LIMIT_VIOLATION', 'LOCK_TIMEOUT',
-            'NO_CONNECTION', 'REFUSED', 'STOPPED', 'TLS_REQUIRED', 'UNCERTAIN', 'VERIFY_FAILED',
+            'CHECKSUM_MISMATCH', 'IDENTITY_MISMATCH', 'LIMIT_VIOLATION', 'NO_CONNECTION',
+            'READ_ONLY_REQUIRED', 'REFUSED', 'STOPPED', 'TLS_REQUIRED', 'VERIFY_FAILED',
           ]);
           let stage = 'BINDING_REJECTED';
           let tmp;
@@ -134,17 +102,19 @@ jobs:
                     and (attrelid, attname) in (('public.outreach_sequences'::regclass, 'purpose'),
                       ('public.outreach_suppressions'::regclass, 'purpose'),
                       ('public.outreach_messages'::regclass, 'dispatch_started_at'))) as columns_absent,
-                  (select count(*) = 3 and bool_and(relowner = r.oid and not relforcerowsecurity)
-                    from pg_class where oid in ('public.outreach_sequences'::regclass,
-                      'public.outreach_suppressions'::regclass, 'public.outreach_messages'::regclass)) as owned,
-                  has_column_privilege('public.outreach_messages', 'status', 'SELECT') and (
-                    not row_security_active('public.outreach_messages') or (
-                    exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
+                  not (has_schema_privilege('public', 'CREATE') or has_schema_privilege('private', 'CREATE'))
+                    and not exists (select from pg_class where relowner = r.oid and oid in (
+                      'public.outreach_sequences'::regclass, 'public.outreach_suppressions'::regclass,
+                      'public.outreach_messages'::regclass)) as no_migration_authority,
+                  has_column_privilege('public.outreach_messages', 'status', 'SELECT')
+                    and not has_table_privilege('public.outreach_messages', 'SELECT')
+                    and row_security_active('public.outreach_messages')
+                    and exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
                       and polpermissive and polcmd = 'r' and polroles = array[r.oid]
                       and pg_get_expr(polqual, polrelid) = '(status = ''SENDING''::text)')
                     and not exists (select from pg_policy where polrelid = 'public.outreach_messages'::regclass
                       and not polpermissive and polcmd in ('r', '*') and (r.oid = any(polroles) or 0 = any(polroles)))
-                  )) as visible_dispatches,
+                    as visible_dispatches,
                   (select has_schema_privilege(n.oid, 'USAGE')
                       and has_column_privilege(c.oid, 'version', 'SELECT')
                       and has_column_privilege(c.oid, 'name', 'SELECT')
@@ -153,34 +123,22 @@ jobs:
                     where n.nspname = 'supabase_migrations' and c.relname = 'schema_migrations') as readable_ledger
                 from pg_roles r where r.rolname = current_user
               `, [login]);
-              if (!scope?.scoped || !scope.columns_absent || !scope.visible_dispatches || !scope.readable_ledger ||
-                  (operation === 'apply' && !scope.owned)) {
-                throw new Error('Database capability does not match the release phase');
+              if (!scope?.scoped || !scope.no_migration_authority || !scope.columns_absent ||
+                  !scope.visible_dispatches || !scope.readable_ledger) {
+                throw new Error('Database capability does not match the read-only plan');
               }
             } finally {
               await client.end();
             }
 
-            const args = operation === 'apply' ? ['--apply', '--confirm', confirm] : ['--plan'];
             stage = 'RUNNER_FAILED';
             const result = await run({
-              ...parseArgs(['--manifest', manifestPath, ...args]),
+              ...parseArgs(['--manifest', manifestPath, '--plan']),
               env,
               out: () => {},
             });
-            switch (result.state) {
-              case 'PLANNED':
-                console.log(`PLANNED ${result.digest}`);
-                break;
-              case 'APPLIED':
-                console.log(`APPLIED ${result.applied.join(', ')}`);
-                break;
-              case 'VERIFIED':
-                console.log('VERIFIED already installed');
-                break;
-              default:
-                throw new Error('Unexpected release outcome');
-            }
+            if (result.state !== 'PLANNED') throw new Error('Unexpected read-only plan outcome');
+            console.log(`PLANNED ${result.digest}`);
           } catch (error) {
             console.error(stopCodes.has(error.code) ? error.code : stage);
             process.exitCode = 1;
