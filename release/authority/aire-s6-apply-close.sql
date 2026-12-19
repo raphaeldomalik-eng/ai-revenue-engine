@@ -5,7 +5,7 @@
 -- The migration's SECURITY DEFINER functions and new table were created by aire_migrator, so they would run with that role's
 -- (deliberately small) authority and fail at runtime (for example "permission denied for table revenue_members"). This script returns
 -- the three outreach tables and everything the migration created to the database owner, then removes every window grant.
--- What remains for aire_migrator is the read-only plan access provisioned separately; it owns nothing.
+-- What remains for aire_migrator is exactly the read-only plan access of aire-s6-plan-access.sql; it owns nothing.
 set local lock_timeout = '5s';
 set local statement_timeout = '30s';
 
@@ -62,6 +62,14 @@ revoke create on schema public from aire_migrator;
 revoke create on schema private from aire_migrator;
 revoke references on public.revenue_members, public.product_opportunities from aire_migrator;
 revoke insert (version, name, created_by, idempotency_key) on supabase_migrations.schema_migrations from aire_migrator;
+-- Changing a table's owner drops the previous owner's column grants, so restore the read-only plan access (aire-s6-plan-access.sql).
+grant usage on schema public, private, supabase_migrations to aire_migrator;
+grant select (version, name, idempotency_key) on supabase_migrations.schema_migrations to aire_migrator;
+grant select (status) on public.outreach_messages to aire_migrator;
+drop policy if exists "aire migrator reads in-flight dispatches" on public.outreach_messages;
+create policy "aire migrator reads in-flight dispatches" on public.outreach_messages
+  as permissive for select to aire_migrator using (status = 'SENDING');
+
 revoke set option for aire_migrator from current_user;
 
 do $$
@@ -69,6 +77,8 @@ declare
   migrator oid := (select oid from pg_roles where rolname = 'aire_migrator');
 begin
   if has_schema_privilege('aire_migrator', 'public', 'CREATE')
+    or has_table_privilege('aire_migrator', 'public.outreach_messages', 'SELECT')
+    or not has_column_privilege('aire_migrator', 'public.outreach_messages', 'status', 'SELECT')
     or has_schema_privilege('aire_migrator', 'private', 'CREATE')
     or has_table_privilege('aire_migrator', 'public.revenue_members', 'REFERENCES')
     or has_table_privilege('aire_migrator', 'public.product_opportunities', 'REFERENCES')

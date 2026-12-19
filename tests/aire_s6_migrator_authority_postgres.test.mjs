@@ -17,6 +17,7 @@ const connection = process.env.SHARED_EXECUTION_TEST_URL;
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const MANIFEST = path.join(REPO, 'release/aire-s6-response-migrations.json');
 const OPEN = fs.readFileSync(path.join(REPO, 'release/authority/aire-s6-apply-open.sql'), 'utf8');
+const PLAN_ACCESS = fs.readFileSync(path.join(REPO, 'release/authority/aire-s6-plan-access.sql'), 'utf8');
 const CLOSE = fs.readFileSync(path.join(REPO, 'release/authority/aire-s6-apply-close.sql'), 'utf8');
 const approvedAvailable = (() => {try {execFileSync('git', ['cat-file', '-e', JSON.parse(fs.readFileSync(MANIFEST, 'utf8')).source.approvedCommit + '^{commit}'], {cwd: REPO, stdio: 'ignore'}); return true;} catch {return false;}})();
 const fixture = name => fs.readFileSync(path.join(REPO, name), 'utf8');
@@ -56,8 +57,7 @@ test('the reviewed S6 migration installs through the restricted migrator and the
       select ('10000000-0000-4000-8000-0000000000'||lpad(n::text,2,'0'))::uuid,'${ID.account}','${ID.contact}','${ID.owner}','g','s' from generate_series(1,14) n;
       insert into outreach_messages(sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,status,provider,provider_message_id)
       select ('10000000-0000-4000-8000-0000000000'||lpad(n::text,2,'0'))::uuid,'${ID.account}','${ID.contact}',0,'first@example.invalid','s','b','r','SENT','sendgrid','pid'||n from generate_series(1,14) n`);
-    const aclOf = async table => (await owner.query('select relacl::text a from pg_class where oid=$1::regclass', [table])).rows[0].a;
-    const aclBefore = await aclOf('public.outreach_messages');
+    var aclOf = async table => (await owner.query('select relacl::text a from pg_class where oid=$1::regclass', [table])).rows[0].a;
     const membership = (await owner.query("select admin_option,inherit_option,set_option from pg_auth_members where roleid=(select oid from pg_roles where rolname='aire_migrator')")).rows;
     assert.deepEqual(membership.map(r => [r.admin_option, r.set_option]), [[true, false]], 'the owner can administer aire_migrator but cannot SET ROLE to it, as in Production');
 
@@ -73,6 +73,17 @@ test('the reviewed S6 migration installs through the restricted migrator and the
     })();
     const env = {RELEASE_DATABASE_URL: (() => {const u = new URL(connection); u.username = 'aire_migrator'; u.password = 'pw'; u.pathname = '/' + name; return u.href;})()};
     const lines = [], out = line => lines.push(line);
+
+    // Standing read-only plan access: the identity sees only whether a dispatch is in flight, then plans without changing anything.
+    await tx(owner, PLAN_ACCESS);
+    const planAclAfter = await aclOf('public.outreach_messages');
+    assert.equal(await denied(migrator, 'select status from public.outreach_messages'), 'ALLOWED');
+    for (const sql of ['select recipient_email from public.outreach_messages', 'select * from public.outreach_messages', 'select count(*) from public.contacts', 'update public.outreach_messages set status = status']) {
+      assert.notEqual(await denied(migrator, sql), 'ALLOWED', sql);
+    }
+    const planOnly = await run({manifestPath: manifestFile, repoDir: REPO, env, out});
+    assert.equal(planOnly.state, 'PLANNED');
+    assert.equal((await owner.query("select count(*)::int n from pg_class where relname='outreach_responses'")).rows[0].n, 0, 'the plan changed nothing');
 
     await tx(owner, OPEN);
     // While the window is open the identity is still bounded: no user data, no unrelated objects, no role or admin authority.
@@ -94,7 +105,9 @@ test('the reviewed S6 migration installs through the restricted migrator and the
     assert.equal((await owner.query("select count(*)::int n from pg_class where relowner=(select oid from pg_roles where rolname='aire_migrator')")).rows[0].n, 0);
     assert.equal((await owner.query("select count(*)::int n from pg_proc where proowner=(select oid from pg_roles where rolname='aire_migrator')")).rows[0].n, 0);
     assert.deepEqual((await owner.query("select relname from pg_class where relname in ('outreach_sequences','outreach_suppressions','outreach_messages','outreach_responses') and relowner<>(select oid from pg_roles where rolname='aire_s6_owner')")).rows, []);
-    assert.equal(await aclOf('public.outreach_messages'), aclBefore, 'table privileges are exactly what they were');
+    assert.equal(await aclOf('public.outreach_messages'), planAclAfter, 'table privileges are exactly the plan-access state');
+    assert.equal(await denied(migrator, 'select status from public.outreach_messages'), 'ALLOWED', 'plan access survives the window');
+    assert.notEqual(await denied(migrator, 'select recipient_email from public.outreach_messages'), 'ALLOWED');
     assert.deepEqual((await owner.query("select name from supabase_migrations.schema_migrations where name='outreach_response_receipts'")).rows.length, 1);
     assert.equal((await owner.query("select count(*)::int n from pg_auth_members where member=(select oid from pg_roles where rolname='aire_migrator') or (roleid=(select oid from pg_roles where rolname='aire_migrator') and set_option)")).rows[0].n, 0);
 
