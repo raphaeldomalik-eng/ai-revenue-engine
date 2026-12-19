@@ -41,12 +41,12 @@ $$;
 
 grant aire_migrator to current_user with set true;
 
+grant create on schema public to aire_migrator;
+grant usage, create on schema private to aire_migrator;
+
 alter table public.outreach_sequences owner to aire_migrator;
 alter table public.outreach_suppressions owner to aire_migrator;
 alter table public.outreach_messages owner to aire_migrator;
-
-grant create on schema public to aire_migrator;
-grant usage, create on schema private to aire_migrator;
 grant references on public.revenue_members, public.product_opportunities to aire_migrator;
 grant usage on schema supabase_migrations to aire_migrator;
 grant select (version, name, idempotency_key), insert (version, name, created_by, idempotency_key)
