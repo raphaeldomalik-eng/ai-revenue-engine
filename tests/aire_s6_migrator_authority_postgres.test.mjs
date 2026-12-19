@@ -104,7 +104,7 @@ test('the reviewed S6 migration installs through the restricted migrator and the
       assert.notEqual(await denied(migrator, sql), 'ALLOWED', sql);
     }
     // The installed SECURITY DEFINER functions run with the application owner's rights: the receiver and the work queue both work.
-    service = await client(connection, 'aire_s6_owner', name);
+    service = await client(connection, 'postgres', name); // a superuser only to SET ROLE; the functions run as their owner
     await service.query("update outreach_sequences set purpose='SALES',status='ACTIVE' where id='10000000-0000-4000-8000-000000000001'");
     await service.query(`insert into outreach_messages(id,sequence_id,account_id,contact_id,sequence_number,recipient_email,subject,body,rationale,status)
       values('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','${ID.account}','${ID.contact}',1,'first@example.invalid','s','b','r','APPROVED')`);
