@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      REVIEWED_SOURCE: 58f58dfed8533d4e16b1482dec20fb0a98386eda
+      REVIEWED_SOURCE: 26301d4dc09dc4734b54c6a5603665230c130690
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -37,7 +37,8 @@ jobs:
           c37829ab6d96f7110b49cc7a8f7bd642cec6407784de6348f438a6580df189a5  supabase/migrations/20261214184000_outreach_response_receipts.sql
           4e02ad284eb3fb7aae42fd8ff7ff365ece767da08a41150525978b9c954b76e1  release/rollback/aire-s6-response-disable.sql
           d4f1991c42dfb6f1c536bf688bb7d4af647f61b29e256a9722d6f5df0c7914df  release/authority/aire-s6-apply-open.sql
-          7250b9afe02ea67eed8e3fbdc151e80d8549fa7ce317e2a1933629a64893f360  release/authority/aire-s6-apply-close.sql
+          101966ba1e6f7de2444cb38eac5b824e0b461a0c768ae667f7f14ab57220bc17  release/authority/aire-s6-apply-close.sql
+          ef4b9d27d7d4d42f6a89360934b8dbf23f566ce0fe37462039c3f53eaaa02dfe  release/authority/aire-s6-plan-access.sql
           PINS
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
