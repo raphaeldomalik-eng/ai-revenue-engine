@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Reviewed, ledgered, idempotent Production migration runner. DRY BY DEFAULT.
 //
-//   node scripts/release/apply-reviewed-migrations.mjs --manifest release/<manifest>.json                           # plan (read-only)
+//   node scripts/release/apply-reviewed-migrations.mjs --manifest release/<manifest>.json --plan                    # enforced read-only plan
 //   node scripts/release/apply-reviewed-migrations.mjs --manifest ... --rehearse                                    # whole pending chain, then ROLLBACK
 //   node scripts/release/apply-reviewed-migrations.mjs --manifest ... --apply --confirm <planDigest>                # execute
-//   node scripts/release/apply-reviewed-migrations.mjs --manifest ... --rollback [--rehearse | --apply --confirm <digest>]   # reviewed undo
+//   node scripts/release/apply-reviewed-migrations.mjs --manifest ... --rollback [--plan | --rehearse | --apply --confirm <digest>]   # reviewed undo
 //
 // The connection string is read ONLY from RELEASE_DATABASE_URL (PGSSLROOTCERT = path to the Supabase root CA, required for any
 // non-loopback host). It is never printed: every line of output and every error message is redacted against it.
@@ -187,13 +187,26 @@ function classify(files, ledger) {
   return statuses;
 }
 
-async function checkIdentity(client, manifest) {
+async function checkRow(client, sql, readOnly) {
+  if (!readOnly) return one(client, sql);
+  if (!/^\s*(?:select|with)\b/i.test(sql)) throw new ReleaseStop('Plan checks require a single read query', 'READ_ONLY_REQUIRED');
+  // Extended protocol refuses a second statement, including transaction control.
+  return (await client.query({text: sql, queryMode: 'extended'})).rows[0];
+}
+
+async function checkIdentity(client, manifest, readOnly) {
   const info = await one(client, `select current_database() db, current_user usr, current_setting('server_version_num') ver, pg_is_in_recovery() recovery,
      current_setting('transaction_read_only') read_only, current_setting('default_transaction_read_only') default_read_only`);
   if (info.db !== manifest.target.database) throw new ReleaseStop(`Connected database is "${info.db}", expected "${manifest.target.database}"`, 'IDENTITY_MISMATCH');
-  if (info.recovery || info.read_only !== 'off' || info.default_read_only !== 'off') throw new ReleaseStop('The connection is to a replica or a read-only session; connect to the primary', 'IDENTITY_MISMATCH');
+  if (info.recovery) throw new ReleaseStop('The connection is to a replica; connect to the primary', 'IDENTITY_MISMATCH');
+  if (readOnly && (info.read_only !== 'on' || info.default_read_only !== 'on')) {
+    throw new ReleaseStop('The server did not enforce read-only plan mode', 'READ_ONLY_REQUIRED');
+  }
+  if (!readOnly && (info.read_only !== 'off' || info.default_read_only !== 'off')) {
+    throw new ReleaseStop('The connection is read-only; use an authorised writable session for rehearsal or apply', 'IDENTITY_MISMATCH');
+  }
   for (const q of manifest.target.identity) {
-    const row = await one(client, q.sql);
+    const row = await checkRow(client, q.sql, readOnly);
     if (row?.ok !== true) throw new ReleaseStop(`Target identity check failed: ${q.description}`, 'IDENTITY_MISMATCH');
   }
   return info;
@@ -207,10 +220,10 @@ function checkLedgerHistory(manifest, ledger) {
   return actual;
 }
 
-async function runChecks(client, checks, label, out) {
+async function runChecks(client, checks, label, out, readOnly = false) {
   const failures = [];
   for (const check of checks) {
-    const row = await one(client, check.sql);
+    const row = await checkRow(client, check.sql, readOnly);
     const ok = row?.ok === true;
     out(`    ${ok ? 'PASS' : 'FAIL'}  ${label}${check.description}`);
     if (!ok) failures.push(check.description);
@@ -227,9 +240,9 @@ async function snapshot(client, manifest) {
 /** Session-level limits: applied to every runner statement, read back from the server. */
 async function applySessionLimits(client, manifest) {
   const l = manifest.limits;
-  await client.query(`set statement_timeout='${l.statementTimeout}'`);
-  await client.query(`set idle_in_transaction_session_timeout='${l.idleInTransactionTimeout}'`);
-  await client.query(`set lock_timeout='${l.lockTimeout}'`);
+  await client.query("select set_config('statement_timeout',$1,false)", [l.statementTimeout]);
+  await client.query("select set_config('idle_in_transaction_session_timeout',$1,false)", [l.idleInTransactionTimeout]);
+  await client.query("select set_config('lock_timeout',$1,false)", [l.lockTimeout]);
   const eff = await one(client, "select current_setting('statement_timeout') st, current_setting('idle_in_transaction_session_timeout') idle, current_setting('lock_timeout') lk");
   const expect = {st: durationMs(l.statementTimeout), idle: durationMs(l.idleInTransactionTimeout), lk: durationMs(l.lockTimeout)};
   if (durationMs(eff.st) !== expect.st || durationMs(eff.idle) !== expect.idle || durationMs(eff.lk) !== expect.lk) throw new ReleaseStop('The server did not apply the reviewed timeouts to this session', 'LIMIT_VIOLATION');
@@ -323,6 +336,8 @@ const planDigestOf = parts => sha256(JSON.stringify(parts));
  * hooks (tests only): {beforeFile(file)} runs just before a file's transaction begins, to simulate another actor.
  */
 export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan', operation = 'migrate', confirm = null, env = process.env, out = line => process.stdout.write(line + '\n'), hooks = {}}) {
+  if (!['plan', 'rehearse', 'apply'].includes(mode)) throw new ReleaseStop(`Unknown mode ${mode}`, 'REFUSED');
+  const readOnly = mode === 'plan';
   const url = env.RELEASE_DATABASE_URL;
   const safe = redactor(url);
   const say = line => out(safe(line));
@@ -345,14 +360,20 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
     throw new ReleaseStop(`Could not connect: ${safe(error.code || error.message)}`, 'NO_CONNECTION');
   }
   let uncertain = false;
+  let planTransaction = false;
   try {
     if (!facts.local) {
       const stream = client.connection.stream;
       if (!(stream.encrypted === true && stream.authorized === true)) throw new ReleaseStop('The connection is not verified TLS; refusing', 'TLS_REQUIRED');
     }
+    if (readOnly) {
+      await client.query('set default_transaction_read_only=on');
+      await client.query('begin isolation level repeatable read read only');
+      planTransaction = true;
+    }
     const limitsInEffect = await applySessionLimits(client, manifest);
-    const identity = await checkIdentity(client, manifest);
-    say(`TARGET   ${manifest.target.name} (project ${manifest.target.projectRef}); database ${identity.db}, login ${identity.usr}, server ${identity.ver}, primary, writable`);
+    const identity = await checkIdentity(client, manifest, readOnly);
+    say(`TARGET   ${manifest.target.name} (project ${manifest.target.projectRef}); database ${identity.db}, login ${identity.usr}, server ${identity.ver}, primary, ${readOnly ? 'read-only plan transaction' : 'writable'}`);
     say(`CONNECT  ${facts.host}:${facts.port} - ${facts.tls}`);
     say(`LIMITS   lock ${limitsInEffect.lk} (max ${manifest.limits.maxLockTimeout}), statement ${limitsInEffect.st} (max ${manifest.limits.maxStatementTimeout}), idle-in-transaction ${limitsInEffect.idle}, ${manifest.limits.maxTransactionSeconds}s per transaction (all read back from the server)`);
     const ledger = await readLedger(client);
@@ -365,7 +386,7 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
     const fresh = statuses.every(s => s === 'PENDING');
     if (fresh && manifest.target.preState?.length) {
       say('PRE-STATE (nothing from this release is installed yet; the pre-release definitions must be exactly the reviewed ones):');
-      const failures = await runChecks(client, manifest.target.preState, '', say);
+      const failures = await runChecks(client, manifest.target.preState, '', say, readOnly);
       if (failures.length) throw new ReleaseStop(`Pre-release state differs from the reviewed one: ${failures.join('; ')}`, 'IDENTITY_MISMATCH');
     }
     const listChecks = (title, checks) => {if (checks?.length) {say(`  ${title}:`); checks.forEach(c => say(`    - ${c.description}`));}};
@@ -394,7 +415,7 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
       if (!appliedFiles.length) {say('NOTHING TO ROLL BACK (none of this release\'s migrations is in the ledger).'); return {state: 'NOTHING_TO_ROLL_BACK', digest};}
       if (mode === 'plan') {
         say(`DRY RUN complete: the rollback would restore the pre-release claim logic and remove ${appliedFiles.length} ledger row(s). Nothing was changed.`);
-        say(`To rehearse: add --rehearse. To execute: add --apply --confirm ${digest}`);
+        say(`To rehearse: use --rehearse instead of --plan. To execute: use --apply instead of --plan with --confirm ${digest}`);
         return {state: 'ROLLBACK_PLANNED', digest};
       }
       if (mode === 'apply' && confirm !== digest) throw new ReleaseStop('--confirm must equal the PLAN DIGEST printed by a fresh dry run of this exact rollback', 'CONFIRMATION_REQUIRED');
@@ -413,15 +434,15 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
 
     if (!pending.length) {
       say('NOTHING TO APPLY (every migration is already in the ledger with the reviewed checksum). Verifying installed state:');
-      const failures = await runChecks(client, manifest.finalVerify || [], '', say);
+      const failures = await runChecks(client, manifest.finalVerify || [], '', say, readOnly);
       if (failures.length) throw new ReleaseStop(`Installed state is wrong: ${failures.join('; ')}`, 'VERIFY_FAILED');
       say('RESULT  OK - installed state verified');
       return {state: 'VERIFIED', digest};
     }
     if (mode === 'plan') {
       say(`DRY RUN complete: ${pending.length} migration(s) would be applied, in the order above. Nothing was changed.`);
-      say(`To rehearse the whole chain in one rolled-back transaction: add --rehearse`);
-      say(`To execute: add --apply --confirm ${digest}`);
+      say(`To rehearse the whole chain: use --rehearse instead of --plan`);
+      say(`To execute: use --apply instead of --plan with --confirm ${digest}`);
       return {state: 'PLANNED', digest, pending: pending.map(f => f.ledgerName)};
     }
     if (mode === 'rehearse') {
@@ -435,7 +456,6 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
       say('RESULT  REHEARSAL OK - everything was rolled back; Production is unchanged');
       return {state: 'REHEARSED', digest};
     }
-    if (mode !== 'apply') throw new ReleaseStop(`Unknown mode ${mode}`, 'REFUSED');
     if (confirm !== digest) throw new ReleaseStop('--confirm must equal the PLAN DIGEST printed by a fresh dry run of this exact plan', 'CONFIRMATION_REQUIRED');
     const applied = [];
     for (const f of pending) {
@@ -465,19 +485,25 @@ export async function run({manifestPath, repoDir = process.cwd(), mode = 'plan',
     if (error instanceof ReleaseStop) throw error;
     throw new ReleaseStop(safe(error.message || error), 'STOPPED');
   } finally {
+    if (planTransaction) {
+      try {await client.query('rollback');} catch { /* Closing the connection aborts the plan snapshot. */ }
+    }
     try {await client.end();} catch { /* ignore */ }
   }
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {mode: 'plan', operation: 'migrate'};
+  let modeOption;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--manifest') args.manifestPath = argv[++i];
     else if (a === '--repo') args.repoDir = argv[++i];
-    else if (a === '--rehearse') args.mode = 'rehearse';
-    else if (a === '--apply') args.mode = 'apply';
-    else if (a === '--rollback') args.operation = 'rollback';
+    else if (a === '--plan' || a === '--rehearse' || a === '--apply') {
+      if (modeOption && modeOption !== a) throw new ReleaseStop(`Use only one of --plan, --rehearse and --apply (received ${modeOption} and ${a})`, 'REFUSED');
+      modeOption = a;
+      args.mode = a.slice(2);
+    } else if (a === '--rollback') args.operation = 'rollback';
     else if (a === '--confirm') args.confirm = argv[++i];
     else throw new ReleaseStop(`Unknown argument ${a}`, 'REFUSED');
   }

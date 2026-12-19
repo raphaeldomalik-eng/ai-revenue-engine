@@ -6,6 +6,9 @@ on:
       - release/**
       - supabase/migrations/20261111100000_resources_inventory_search_acceleration.sql
       - tests/release_migration_runner_postgres.test.mjs
+      - tests/aire_s6_migrator_authority_postgres.test.mjs
+      - tests/fixtures/s6-foundation.ts
+      - supabase/migrations/20261214184000_outreach_response_receipts.sql
       - tests/fixtures/resources-production-*.sql
       - .github/workflows/release-runner-verification.yml
 permissions:
@@ -32,4 +35,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Real PostgreSQL proof of the acceleration migration, the reviewed runner and the rollback
-        run: node --test --test-concurrency=1 tests/release_migration_runner_postgres.test.mjs
+        run: node --test --test-concurrency=1 tests/release_migration_runner_postgres.test.mjs tests/aire_s6_migrator_authority_postgres.test.mjs

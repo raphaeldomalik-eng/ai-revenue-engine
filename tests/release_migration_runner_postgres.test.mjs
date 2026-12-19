@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
-import {run, loadManifest, resolveSource, ledgerFingerprint} from '../scripts/release/apply-reviewed-migrations.mjs';
+import {run, loadManifest, resolveSource, ledgerFingerprint, parseArgs} from '../scripts/release/apply-reviewed-migrations.mjs';
 
 // Real PostgreSQL proof of the AIRE acceleration migration and its reviewed runner/rollback, against a database shaped like Production:
 // the four tables public.reserve_directory_search uses (columns, defaults and constraints read from the Production catalog), the
@@ -80,11 +80,22 @@ async function reserve(db, n) {
   return r.rows[0].r;
 }
 
+test('CLI plan is explicit or the default and rejects incompatible write modes', () => {
+  const manifest = ['--manifest', 'unused.json'];
+  assert.equal(parseArgs(manifest).mode, 'plan');
+  assert.equal(parseArgs([...manifest, '--plan']).mode, 'plan');
+  assert.equal(parseArgs([...manifest, '--plan', '--rollback']).operation, 'rollback');
+  for (const other of ['--apply', '--rehearse']) {
+    assert.throws(() => parseArgs([...manifest, '--plan', other]), {code: 'REFUSED'});
+    assert.throws(() => parseArgs([...manifest, other, '--plan']), {code: 'REFUSED'});
+  }
+});
+
 test('the committed manifest matches the approved commit and the fixture reproduces the Production definition', {skip: !approvedAvailable}, () => {
   const manifest = loadManifest(MANIFEST);
   assert.deepEqual(manifest.migrations.map(m => m.file.slice(0, 14)), ['20261111100000']);
   assert.equal(resolveSource(REPO, manifest).files.length, 1);
-  assert.equal(createHash('md5').update(fixture('resources-production-reserve-directory-search.sql')).digest('hex'), RESERVE_MD5, 'the Production-exact definition text');
+  assert.equal(createHash('md5').update(fixture('resources-production-reserve-directory-search.sql').replaceAll('\r\n', '\n')).digest('hex'), RESERVE_MD5, 'the Production-exact definition text');
 });
 
 test('real PostgreSQL: plan shows limits and safety checks, the pre-release state is the reviewed one, nothing is changed', {skip: !connection || !approvedAvailable, timeout: 120000}, async () => {
@@ -95,12 +106,23 @@ test('real PostgreSQL: plan shows limits and safety checks, the pre-release stat
     const planned = await run({manifestPath: manifestFor(), repoDir: REPO, env: env(url), out: log.out});
     assert.equal(planned.state, 'PLANNED');
     const text = log.text();
+    assert.match(text, /primary, read-only plan transaction/);
     assert.match(text, /PRE-STATE/); assert.match(text, /PASS  .*exactly the reviewed pre-release definition/); assert.match(text, /LIMITS   lock 10s/); assert.match(text, /\(own limits: lock_timeout=5s, statement_timeout=30s\)/);
     assert.match(text, /RUNNER   sha256 [0-9a-f]{64}/); assert.match(text, /MANIFEST sha256 [0-9a-f]{64}/); assert.equal(text.includes(PASSWORD), false);
     assert.equal(await reserveMd5(db), RESERVE_MD5); assert.equal(await policyHash(db), before); assert.equal((await ledgerNames(db)).length, 2);
     await assert.rejects(() => run({manifestPath: manifestFor(), repoDir: REPO, mode: 'apply', env: env(url), out: () => {}}), error => error.code === 'CONFIRMATION_REQUIRED');
     await assert.rejects(() => run({manifestPath: manifestFor(m => {m.target.database = 'postgres';}), repoDir: REPO, env: env(url), out: () => {}}), error => error.code === 'IDENTITY_MISMATCH');
     await assert.rejects(() => run({manifestPath: manifestFor(m => {m.target.ledgerHistory.sha256 = '0'.repeat(64);}), repoDir: REPO, env: env(url), out: () => {}}), error => error.code === 'IDENTITY_MISMATCH');
+    // A volatile SELECT executes through PostgreSQL, which must reject its attempted write.
+    await db.query(`create table public.plan_write_probe(id int);
+      create function public.probe_plan_write() returns boolean language plpgsql as $probe$
+      begin insert into public.plan_write_probe values (1); return true; end $probe$;`);
+    const attempted = sql => manifestFor(m => m.target.preState.push({description: 'read-only probe', sql}));
+    await assert.rejects(() => run({manifestPath: attempted('select public.probe_plan_write() as ok'), repoDir: REPO, env: env(url), out: () => {}}),
+      error => error.code === 'STOPPED' && /read-only transaction/.test(error.message));
+    await assert.rejects(() => run({manifestPath: attempted('select true as ok; commit; insert into public.plan_write_probe values (2)'), repoDir: REPO, env: env(url), out: () => {}}),
+      error => error.code === 'STOPPED' && /multiple commands/.test(error.message));
+    assert.equal((await db.query('select count(*)::int n from public.plan_write_probe')).rows[0].n, 0);
     await db.query("alter function public.reserve_directory_search(jsonb) set statement_timeout='45s'");
     await assert.rejects(() => run({manifestPath: manifestFor(), repoDir: REPO, env: env(url), out: () => {}}), error => error.code === 'IDENTITY_MISMATCH' && /Pre-release state differs/.test(error.message));
   } finally {await close();}

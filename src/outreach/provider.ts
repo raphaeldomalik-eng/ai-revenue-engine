@@ -16,6 +16,7 @@ export async function sendEmail(input: EmailSendInput): Promise<EmailSendResult>
       from: { email: fromEmail, name: process.env.OUTREACH_FROM_NAME && !/ai revenue engine/i.test(process.env.OUTREACH_FROM_NAME) ? process.env.OUTREACH_FROM_NAME : "EventSuite Partnerships" },
       subject: content.subject,
       content: [{ type: "text/plain", value: content.body }],
+      custom_args: { aire_message_id: input.messageId },
       headers: { "X-AI-Revenue-Engine-Message-ID": input.messageId },
     }),
   });
