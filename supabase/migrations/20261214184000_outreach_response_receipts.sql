@@ -318,7 +318,11 @@ returns table(response_id uuid, message_id uuid, owner_id uuid, handoff text, du
   overdue boolean, priority text, evidence_ref text, observed_at timestamptz,
   kind text, intent text, next_action text, remaining_count bigint, purpose text, account_name text,
   decision text,feedback text,reviewed_at timestamptz,opportunity_id uuid,choices jsonb)
-language sql stable security definer set search_path = pg_catalog, public as $$
+-- PL/pgSQL so that creation does not need USAGE on schema auth, which only its owner can delegate.
+language plpgsql stable security definer set search_path = pg_catalog, public as $$
+#variable_conflict use_column
+begin
+  return query
   with work as (
     select r.*,case when member.user_id is null then 'UNASSIGNED'
       when r.accepted_at is null then 'AWAITING_ACCEPTANCE' else 'ACCEPTED' end handoff_state,
@@ -342,7 +346,7 @@ language sql stable security definer set search_path = pg_catalog, public as $$
         and lower(o.stage::text) not in ('lost','won','converted','disqualified','closed_lost','closed_won')) end
   from work w left join public.outreach_messages m on m.id=w.message_id left join public.accounts a on a.id=m.account_id
   order by w.reviewed_at desc,w.urgency,w.due_at,w.received_at,w.id
-  limit least(greatest(coalesce(p_limit,50),1),100) offset greatest(coalesce(p_offset,0),0)
-$$;
+  limit least(greatest(coalesce(p_limit,50),1),100) offset greatest(coalesce(p_offset,0),0);
+end $$;
 revoke all on function public.outreach_response_work(integer,integer,boolean,boolean) from public,anon;
 grant execute on function public.outreach_response_work(integer,integer,boolean,boolean) to authenticated;
