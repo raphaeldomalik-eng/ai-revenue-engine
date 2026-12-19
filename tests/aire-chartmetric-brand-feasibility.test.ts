@@ -146,3 +146,24 @@ test("step E runs the two audiences first, then the two details at the default p
   assert.equal(e[2]!.params.limit, 10);
   assert.throws(() => planBrandFeasibility({ step: "E", brandIds: "10,10" }));
 });
+
+test("steps F and G are single one-credit category and subcategory calls with their own keys", () => {
+  assert.deepEqual(planBrandFeasibility({ step: "F" }).map((c) => [c.operation, c.expectedCredits]), [["BRAND_LIST_BY_CATEGORY", 1]]);
+  assert.notEqual(planBrandFeasibility({ step: "F" })[0]!.id, planBrandFeasibility({ step: "A" })[0]!.id);
+  assert.deepEqual(planBrandFeasibility({ step: "G", subcategory: "Boots" }).map((c) => [c.operation, c.expectedCredits]), [["BRAND_LIST_BY_SUBCATEGORY", 1]]);
+  assert.throws(() => planBrandFeasibility({ step: "G" }));
+});
+
+test("page-run step plans one-credit GB category pages with distinct keys and rejects out-of-range runs", () => {
+  const run = planBrandFeasibility({ step: "P:1600:5" });
+  assert.deepEqual(run.map((c) => c.params.offset), [1600, 1700, 1800, 1900, 2000]);
+  assert.ok(run.every((c) => c.operation === "BRAND_LIST_BY_CATEGORY" && c.expectedCredits === 1 && c.params.countryCode === "GB" && c.params.limit === 100));
+  assert.equal(new Set(planBrandFeasibility({ step: "P:100:8" }).map((c) => c.id)).size, 8);
+  for (const bad of ["P:0:5", "P:150:2", "P:1900:5", "P:100:9", "P:2100:1"]) assert.throws(() => planBrandFeasibility({ step: bad }), bad);
+});
+
+test("the 21-credit directory cap applies to page-run steps only", async () => {
+  const { BRAND_DIRECTORY_MAX_CREDITS, BRAND_FEASIBILITY_MAX_CREDITS } = await import("../src/nexus/chartmetric/brand-feasibility.ts");
+  assert.equal(BRAND_DIRECTORY_MAX_CREDITS, 21);
+  assert.equal(BRAND_FEASIBILITY_MAX_CREDITS, 10);
+});

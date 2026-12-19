@@ -44,7 +44,7 @@ export async function GET(request: Request) {
       transport: createAireChartmetricTransport({ refreshToken: process.env.CHARTMETRIC_REFRESH_TOKEN!.trim() }),
       allowanceId,
       inputs: {
-        step: process.env.AIRE_CHARTMETRIC_BRAND_TEST_STEP?.trim() ?? "",
+        step: new URL(request.url).searchParams.get("step")?.trim() || (process.env.AIRE_CHARTMETRIC_BRAND_TEST_STEP?.trim() ?? ""),
         subcategory: process.env.AIRE_CHARTMETRIC_BRAND_TEST_SUBCATEGORY,
         brandIds: process.env.AIRE_CHARTMETRIC_BRAND_TEST_BRAND_IDS,
       },

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { INDUSTRY_OPERATIONS, isIndustryOperation, resolveIndustryEndpoint } from "./industry-endpoints.ts";
 
 /**
  * Shared Chartmetric Broker contracts and licence/isolation policy for AIRE.
@@ -89,6 +90,7 @@ export const CHARTMETRIC_OPERATIONS = [
   "BRAND_LIST_BY_SUBCATEGORY",
   "BRAND_DETAIL",
   "BRAND_AUDIENCE",
+  ...INDUSTRY_OPERATIONS,
 ] as const;
 export type ChartmetricOperation = (typeof CHARTMETRIC_OPERATIONS)[number];
 
@@ -214,6 +216,12 @@ export interface ChartmetricBrokerRequest {
     latest?: boolean;
     date?: string;
     geoOnly?: boolean;
+    tagIds?: readonly number[];
+    indie?: boolean;
+    playlistKeyword?: string;
+    artistIds?: readonly number[];
+    minReleaseDate?: string;
+    includeFutureShows?: boolean;
     audience?: "low" | "medium" | "high";
     mood?: "low" | "medium" | "high";
     genre?: "low" | "medium" | "high";
@@ -492,7 +500,7 @@ export function validateChartmetricBrokerRequest(input: unknown): {
   const operation = requireEnum(v.operation, CHARTMETRIC_OPERATIONS, "CHARTMETRIC_OPERATION_INVALID");
   const rawParams = v.params == null ? {} : requireObject(v.params, "CHARTMETRIC_PARAMS_INVALID");
 
-  if ((operation === "DISCOVERY_ARTIST_FILTER" || operation.startsWith("BRAND_")) && chartmetricProgrammeFor(originatingProduct) === "ARTIST_OS") {
+  if ((operation === "DISCOVERY_ARTIST_FILTER" || operation.startsWith("BRAND_") || isIndustryOperation(operation)) && chartmetricProgrammeFor(originatingProduct) === "ARTIST_OS") {
     fail("CHARTMETRIC_DISCOVERY_PROGRAMME_FORBIDDEN", "Artist OS analytics may not run Music Discovery queries.", 403);
   }
 
@@ -567,6 +575,14 @@ function resolveOperationEndpoint(
   normalizedParams: ChartmetricBrokerRequest["params"];
   endpoint: ResolvedChartmetricEndpoint;
 } {
+  if (isIndustryOperation(operation)) {
+    // Industry-database feasibility (MI-23): shared research only, behind the same tariff gate as discovery.
+    if (!gates.discoveryTariffApproved) {
+      fail("CHARTMETRIC_INDUSTRY_TARIFF_UNVERIFIED", "Industry operations require explicit discoveryTariffApproved=true.", 403);
+    }
+    return resolveIndustryEndpoint(operation, rawParams, fail, CHARTMETRIC_CREDIT_COST_MICRO_USD);
+  }
+
   if (operation === "GENRE_TAXONOMY") {
     return {
       normalizedParams: {},
