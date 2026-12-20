@@ -185,8 +185,7 @@ test("provider and first-party evidence for the same gig resolve to one event; r
   const handoff = buildHandoffSummary(overview.events);
   assert.equal(handoff.sent, false);
   assert.equal(handoff.publicationAuthorised, false);
-  assert.deepEqual(handoff.counts, { CARRIED_BY_SOURCE_DISCOVERY_RESULT: 2, HELD_CONTRACT_GAP: 2, HELD_CONFLICT: 0, NEXUS_CANONICAL: 0 });
-  assert.equal(handoff.contractGap?.provider, "TICKETMASTER");
+  assert.deepEqual(handoff.counts, { CARRIED_BY_SOURCE_DISCOVERY_RESULT: 2, CARRIED_BY_EVENT_CATALOGUE_READ: 2, HELD_CONFLICT: 0, NEXUS_CANONICAL: 0 });
 
   const readiness = consumerReadiness(overview.scopes, overview.events);
   assert.equal(readiness.find((r) => r.product === "last_train_home")?.state, "SHADOW_ONLY");

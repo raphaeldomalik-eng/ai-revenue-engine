@@ -2,12 +2,12 @@
 // contract: first-party event evidence already reaches Nexus as eventCandidates inside the existing
 // nexus.source-discovery-result.v2 (stored executor results), and Nexus owns canonical events,
 // creative entities, venues and their relationships. Structured-provider evidence has no Nexus
-// provider class yet (nexus.research-result.v1 allows GOOGLE_PLACES, PUBLIC_WEB, COMPANIES_HOUSE,
-// APOLLO, OPENAI), so provider-only events are held until Nexus versions a contract for them.
+// provider class (nexus.research-result.v1 allows GOOGLE_PLACES, PUBLIC_WEB, COMPANIES_HOUSE, APOLLO, OPENAI),
+// but provider-only events do not need one: the existing event catalogue read already carries them to Nexus.
 // Nothing here sends, publishes or creates canonical records.
 import { PROVIDER_ALLOWANCES } from "../nexus/contracts.ts";
 
-export type HandoffState = "CARRIED_BY_SOURCE_DISCOVERY_RESULT" | "HELD_CONTRACT_GAP" | "HELD_CONFLICT" | "NEXUS_CANONICAL";
+export type HandoffState = "CARRIED_BY_SOURCE_DISCOVERY_RESULT" | "CARRIED_BY_EVENT_CATALOGUE_READ" | "HELD_CONFLICT" | "NEXUS_CANONICAL";
 
 export type DiscoveredEventRow = {
   id: string;
@@ -28,7 +28,6 @@ export type HandoffSummary = {
   sent: false;
   publicationAuthorised: false;
   counts: Record<HandoffState, number>;
-  contractGap: { provider: string; missingFrom: "nexus.research-result.v1"; heldEvents: number } | null;
   events: EventHandoff[];
 };
 
@@ -43,11 +42,14 @@ export function eventHandoff(event: DiscoveredEventRow): EventHandoff {
   if (providers.some((provider) => NEXUS_PROVIDER_CLASSES.has(provider))) {
     return { eventId: event.id, state: "CARRIED_BY_SOURCE_DISCOVERY_RESULT", reason: "First-party evidence is already in the stored source-discovery result for Nexus." };
   }
-  return { eventId: event.id, state: "HELD_CONTRACT_GAP", reason: `Only ${providers.join(", ") || "provider"} evidence; Nexus has no contract provider class for it yet.` };
+  // Provider-only events travel in the EVENTS section of aire-local/industry-catalogue-read@1, which Nexus pulls
+  // into integration.research_event_occurrence as PRIVATE_RESEARCH (provider names are not a closed vocabulary
+  // there). The provider's retention and removal rules apply on both sides of that pull.
+  return { eventId: event.id, state: "CARRIED_BY_EVENT_CATALOGUE_READ", reason: `${providers.join(", ") || "Provider"} evidence is offered to Nexus as private research through the event catalogue read.` };
 }
 
 export function buildHandoffSummary(events: DiscoveredEventRow[]): HandoffSummary {
-  const counts: Record<HandoffState, number> = { CARRIED_BY_SOURCE_DISCOVERY_RESULT: 0, HELD_CONTRACT_GAP: 0, HELD_CONFLICT: 0, NEXUS_CANONICAL: 0 };
+  const counts: Record<HandoffState, number> = { CARRIED_BY_SOURCE_DISCOVERY_RESULT: 0, CARRIED_BY_EVENT_CATALOGUE_READ: 0, HELD_CONFLICT: 0, NEXUS_CANONICAL: 0 };
   const handoffs = events.map(eventHandoff);
   for (const handoff of handoffs) counts[handoff.state] += 1;
   return {
@@ -55,7 +57,6 @@ export function buildHandoffSummary(events: DiscoveredEventRow[]): HandoffSummar
     sent: false,
     publicationAuthorised: false,
     counts,
-    contractGap: counts.HELD_CONTRACT_GAP ? { provider: "TICKETMASTER", missingFrom: "nexus.research-result.v1", heldEvents: counts.HELD_CONTRACT_GAP } : null,
     events: handoffs,
   };
 }

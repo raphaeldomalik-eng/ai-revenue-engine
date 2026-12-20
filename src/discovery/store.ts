@@ -29,4 +29,14 @@ export class DiscoveryStore {
   async overview(): Promise<Record<string, unknown>> {
     return await this.rpc("aire_discovery_overview", {}) as Record<string, unknown>;
   }
+
+  /** Removes provider-only events whose date has passed (after counting them) and strips provider evidence from mixed ones. */
+  async applyProviderRetention(now?: Date): Promise<{ removedEvents: number; strippedMixedEvents: number }> {
+    return await this.rpc("aire_discovery_apply_provider_retention", now ? { p_now: now.toISOString() } : {}) as { removedEvents: number; strippedMixedEvents: number };
+  }
+
+  /** Removal of one provider record on request, inside the provider's removal window. */
+  async removeProviderRecord(provider: "TICKETMASTER", externalId: string, reason: string): Promise<{ removedEvidence: number; removedEvents: number }> {
+    return await this.rpc("aire_discovery_remove_provider_record", { p_provider: provider, p_external_id: externalId, p_reason: reason }) as { removedEvidence: number; removedEvents: number };
+  }
 }

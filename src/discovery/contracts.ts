@@ -2,6 +2,7 @@
 // AIRE-local execution vocabulary. Nexus owns canonical events, creative entities, venues and
 // their relationships; everything here is an AIRE proposal backed by evidence.
 import { createHash } from "node:crypto";
+import { overlapsReservedLondon } from "./source-policy.ts";
 import { PipelineInputError, type EntityType, type OriginatingProduct, type StructuredEventProvider } from "../pipeline/contracts.ts";
 
 export const DISCOVERY_PRODUCTS = ["last_train_home", "ticket_report", "prestige_global", "event_suite_resources"] as const;
@@ -172,7 +173,7 @@ export function validateScope(input: unknown): DiscoveryScope {
   const classification = (["music", "arts", "comedy", "all"].includes(String(v.classification)) ? v.classification : "music") as DiscoveryScope["classification"];
   const windowDays = num(v.windowDays ?? 60, 1, 180)!;
   const maxProviderPages = num(v.maxProviderPages ?? 2, 1, 5)!;
-  return {
+  const built: DiscoveryScope = {
     scopeKey, label, market, locality: typeof v.locality === "string" && v.locality.trim() ? v.locality.trim().slice(0, 120) : null,
     latitude, longitude, radiusKm, products, providers: providers as StructuredEventProvider[], classification,
     windowDays: Math.round(windowDays), maxProviderPages: Math.round(maxProviderPages), seeds: validSeeds,
@@ -184,6 +185,9 @@ export function validateScope(input: unknown): DiscoveryScope {
     },
     enabled: v.enabled === true,
   };
+  // Last Train Home acquires London itself; a provider scope over London would duplicate it.
+  if (overlapsReservedLondon(built)) throw new PipelineInputError("DISCOVERY_SCOPE_LONDON_RESERVED");
+  return built;
 }
 
 // Scope rows come back from the database in snake/camel mixed form; normalise to DiscoveryScope.
