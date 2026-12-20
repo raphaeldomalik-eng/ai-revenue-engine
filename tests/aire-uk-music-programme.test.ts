@@ -36,12 +36,13 @@ test("London is reserved to Last Train Home: provider scopes over London are ref
   assert.doesNotThrow(() => validateScope({ ...base, market: "ZA", locality: "Johannesburg" }));
 });
 
-test("Ticketmaster policy matches the Last Train Home production values and is never publishable", () => {
-  assert.deepEqual([TICKETMASTER_POLICY.maxStalenessHours, TICKETMASTER_POLICY.retentionDaysAfterEvent, TICKETMASTER_POLICY.removalSlaHours], [12, 0, 24]);
+test("Ticketmaster policy encodes only evidenced obligations: removal requests, internal use, no automatic expiry", () => {
+  assert.equal(TICKETMASTER_POLICY.removalRequestSlaHours, 24);
+  assert.equal(TICKETMASTER_POLICY.evidencedRetentionLimitDays, null);
+  assert.equal(TICKETMASTER_POLICY.automaticExpiry, false);
   assert.equal(TICKETMASTER_POLICY.publishable, false);
   assert.equal(TICKETMASTER_POLICY.usage, "INTERNAL_RESEARCH");
 });
-
 function payload(id: string, date: string, kind: "PROVIDER" | "FIRST_PARTY", provider: "TICKETMASTER" | "PUBLIC_WEB", extra: Record<string, unknown> = {}) {
   return {
     keys: [`occ:venue-${id}:${date}:act-${id}`, ...(provider === "TICKETMASTER" ? [`ext:ticketmaster:event:zfix-${id}`] : [])],
@@ -52,35 +53,19 @@ function payload(id: string, date: string, kind: "PROVIDER" | "FIRST_PARTY", pro
   };
 }
 
-test("retention: past provider-only events are counted then removed, future and first-party evidence are kept, mixed events lose only provider evidence", async () => {
+test("past events are kept: no automatic deletion exists, and no retention objects are created", async () => {
   const db = await createPreviewDatabase();
   await db.query("select set_config('app.preview_role','service_role',false)");
   const store = new DiscoveryStore(sqlRpc((sql, params) => db.query(sql, params) as any));
-  await store.recordEvent(payload("past", "2026-12-10", "PROVIDER", "TICKETMASTER"));
-  await store.recordEvent(payload("cancelled", "2026-12-11", "PROVIDER", "TICKETMASTER", { status: "CANCELLED", keys: ["occ:venue-c:2026-12-11:act-c", "ext:ticketmaster:event:zfix-c"], fingerprint: "fp-cancelled-0123456789abc", externalId: "ZFIX-c" }));
-  await store.recordEvent(payload("future", "2027-02-01", "PROVIDER", "TICKETMASTER"));
-  await store.recordEvent(payload("fp", "2026-12-12", "FIRST_PARTY", "PUBLIC_WEB"));
-  // Mixed: the same occurrence seen by the provider and the venue's own site.
-  await store.recordEvent(payload("mixed", "2026-12-09", "PROVIDER", "TICKETMASTER"));
-  await store.recordEvent({ ...payload("mixed", "2026-12-09", "FIRST_PARTY", "PUBLIC_WEB"), keys: ["occ:venue-mixed:2026-12-09:act-mixed"] });
-  assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event"))[0].n, 5);
-
-  const result = await store.applyProviderRetention(new Date("2026-12-20T12:00:00Z"));
-  assert.deepEqual(result, { removedEvents: 2, strippedMixedEvents: 1 });
-  const left = await rows(db, "select title, providers from aire_discovery_event order by title");
-  assert.deepEqual(left.map((r) => r.title), ["Fixture fp", "Fixture future", "Fixture mixed"]);
-  assert.deepEqual(left.find((r) => r.title === "Fixture mixed").providers, ["PUBLIC_WEB"]);
-  assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event_evidence where provider = 'TICKETMASTER' and local_date < '2026-12-20'"))[0].n, 0);
-  const stat = await rows(db, "select period_month::text m, events, cancelled from aire_discovery_event_stat");
-  assert.deepEqual(stat, [{ m: "2026-12-01", events: 2, cancelled: 1 }]);
-  // The statistics table holds counts only: no content columns exist.
-  const cols = (await rows(db, "select column_name from information_schema.columns where table_name = 'aire_discovery_event_stat'")).map((r) => r.column_name).sort();
-  assert.deepEqual(cols, ["cancelled", "events", "market", "period_month", "provider", "scope_key", "updated_at"]);
-  // Idempotent.
-  assert.deepEqual(await store.applyProviderRetention(new Date("2026-12-20T12:00:00Z")), { removedEvents: 0, strippedMixedEvents: 0 });
+  await store.recordEvent(payload("past", "2020-01-10", "PROVIDER", "TICKETMASTER"));
+  await store.recordEvent(payload("fp", "2020-01-12", "FIRST_PARTY", "PUBLIC_WEB"));
+  assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event"))[0].n, 2);
+  assert.equal((await rows(db, "select count(*)::int n from pg_proc where proname = 'aire_discovery_apply_provider_retention'"))[0].n, 0);
+  assert.equal((await rows(db, "select count(*)::int n from information_schema.tables where table_name = 'aire_discovery_event_stat'"))[0].n, 0);
+  assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event_evidence where provider = 'TICKETMASTER'"))[0].n, 1);
 });
 
-test("removal on request deletes one provider record and its edges; invalid or non-service callers are refused", async () => {
+test("removal request: provider-only event goes, a mixed event keeps its other-source evidence; invalid or non-service callers refused", async () => {
   const db = await createPreviewDatabase();
   await db.query("select set_config('app.preview_role','service_role',false)");
   const store = new DiscoveryStore(sqlRpc((sql, params) => db.query(sql, params) as any));
@@ -88,7 +73,20 @@ test("removal on request deletes one provider record and its edges; invalid or n
   assert.deepEqual(await store.removeProviderRecord("TICKETMASTER", "ZFIX-rm", "Organiser removal request"), { removedEvidence: 1, removedEvents: 1 });
   assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event"))[0].n, 0);
   assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event_key"))[0].n, 0);
+  // Mixed: the venue's own evidence for the same occurrence survives a Ticketmaster removal.
+  await store.recordEvent(payload("mx", "2026-12-09", "PROVIDER", "TICKETMASTER"));
+  await store.recordEvent({ ...payload("mx", "2026-12-09", "FIRST_PARTY", "PUBLIC_WEB"), keys: ["occ:venue-mx:2026-12-09:act-mx"] });
+  const entityEdges = "select count(*)::int n from aire_discovery_relationship where from_type not in ('EVENT','PROVIDER_RECORD') and to_type <> 'EVENT'";
+  const edgesBefore = (await rows(db, entityEdges))[0].n;
+  await store.removeProviderRecord("TICKETMASTER", "ZFIX-mx", "Organiser removal request");
+  // Artist/venue relationships are persistent entities' edges: a removal request never touches them.
+  assert.equal((await rows(db, entityEdges))[0].n, edgesBefore);
+  const left = await rows(db, "select title, providers, ticket_url from aire_discovery_event");
+  assert.equal(left.length, 1);
+  assert.deepEqual(left[0].providers, ["PUBLIC_WEB"]);
+  assert.equal(left[0].ticket_url, null);
+  assert.equal((await rows(db, "select count(*)::int n from aire_discovery_event_evidence where provider = 'PUBLIC_WEB'"))[0].n, 1);
   await assert.rejects(() => store.removeProviderRecord("TICKETMASTER", "ZFIX-rm", "short"), /AIRE_PROVIDER_REMOVAL_INVALID/);
   await db.query("select set_config('app.preview_role','authenticated',false)");
-  await assert.rejects(() => store.applyProviderRetention(), /SERVICE_ROLE_REQUIRED/);
+  await assert.rejects(() => store.removeProviderRecord("TICKETMASTER", "ZFIX-mx", "Organiser removal request"), /SERVICE_ROLE_REQUIRED/);
 });

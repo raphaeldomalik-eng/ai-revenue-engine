@@ -1,30 +1,34 @@
 // Event-provider source policy for AIRE acquisition. One small register, not a second source register:
 // Nexus keeps the canonical source register; this is the execution-side rule set AIRE enforces.
 //
-// Retention, freshness and removal values are carried from Last Train Home's production policy
-// (utils/last-train-home/event-source-policy.ts), which already encodes the Ticketmaster Discovery terms the
-// owner holds permissions under. Licensing is not re-assessed here. Use is internal research only
+// Only evidenced Ticketmaster obligations are encoded here. The published terms establish no universal
+// zero-day post-event retention rule; the 24 hour obligation concerns content removal requests. Last Train
+// Home's zero-day setting and 12 hour freshness are LTH's own operational policy for public listings, not a
+// contract term, and are not carried into historical intelligence. Use is internal research only
 // (Prestige Music Intelligence), never publication or resale.
+//
+// A past event is historical intelligence (gig history, touring patterns, venue and artist relationships) and
+// is kept. Nothing expires automatically because an event has taken place or because Ticketmaster supplied it.
 import type { DiscoveryScope } from "./contracts.ts";
 
 export type ProviderSourcePolicy = {
   provider: "TICKETMASTER";
   usage: "INTERNAL_RESEARCH";
-  maxStalenessHours: number;
-  retentionDaysAfterEvent: number;
-  removalSlaHours: number;
-  /** Counts with no title, venue, performer, URL or provider id. Not Event Content, so kept after expiry. */
-  contentFreeStatisticsRetained: true;
+  /** Content removal requests are honoured within this window, per request. */
+  removalRequestSlaHours: number;
+  /** Set only from the applicable agreement text. null = no retention limit is evidenced. */
+  evidencedRetentionLimitDays: number | null;
+  /** Never delete on event date or on provider presence alone. */
+  automaticExpiry: false;
   publishable: false;
 };
 
 export const TICKETMASTER_POLICY: ProviderSourcePolicy = {
   provider: "TICKETMASTER",
   usage: "INTERNAL_RESEARCH",
-  maxStalenessHours: 12,
-  retentionDaysAfterEvent: 0,
-  removalSlaHours: 24,
-  contentFreeStatisticsRetained: true,
+  removalRequestSlaHours: 24,
+  evidencedRetentionLimitDays: null,
+  automaticExpiry: false,
   publishable: false,
 };
 

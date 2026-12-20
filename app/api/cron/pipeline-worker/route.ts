@@ -46,11 +46,8 @@ export async function GET(request: Request) {
       budgetMs: Math.max(0, RUN_BUDGET_MS - (Date.now() - started)),
       maxResults: Number(process.env.AIRE_INDUSTRY_ACQUISITION_BATCH ?? 50),
     });
-    // Provider retention (Ticketmaster: zero days after the event) runs every tick, independent of provider activation.
-    const retention = await gate.client.rpc("aire_discovery_apply_provider_retention");
     return Response.json({
       code: "AIRE_PIPELINE_WORKER_RAN",
-      retention: retention.error ? { code: "PROVIDER_RETENTION_UNAVAILABLE" } : retention.data,
       runId,
       scheduledCrawl: crawl,
       claimed: report.claimed,
