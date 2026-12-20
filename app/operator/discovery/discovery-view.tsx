@@ -8,7 +8,7 @@ type Overview = {
   control: { paused: boolean; killSwitch: boolean; paidProvidersEnabled: boolean; structuredProvidersEnabled: boolean };
   metrics: Record<string, number>;
   scopes: Row[]; events: Row[]; relationships: Row[]; artists: Row[];
-  handoff: { counts: Record<string, number>; contractGap: { provider: string; missingFrom: string; heldEvents: number } | null; events: Array<{ eventId: string; state: string; reason: string }> };
+  handoff: { counts: Record<string, number>; events: Array<{ eventId: string; state: string; reason: string }> };
   consumers: Row[];
 };
 
@@ -16,7 +16,7 @@ const PRODUCTS: Record<string, string> = { last_train_home: "Last Train Home", t
 const RELATIONS: Record<string, string> = { OCCURS_AT: "takes place at", PERFORMS_AT: "performs at", PROMOTES: "promotes", IS_OFFICIAL_SOURCE_FOR: "is the official site of", REFERENCES: "lists" };
 const HANDOFF: Record<string, string> = {
   CARRIED_BY_SOURCE_DISCOVERY_RESULT: "In Nexus evidence",
-  HELD_CONTRACT_GAP: "Held: no Nexus contract",
+  CARRIED_BY_EVENT_CATALOGUE_READ: "Offered to Nexus (provider evidence)",
   HELD_CONFLICT: "Held: sources disagree",
   NEXUS_CANONICAL: "Nexus canonical",
 };
@@ -174,7 +174,6 @@ export function DiscoveryView() {
       </Section>
       <Section title="Nexus handoff" hint="Nothing is sent from this page. First-party evidence already travels in the existing source-discovery result.">
         <ul className="discovery-consumers">{Object.entries(data.handoff.counts).map(([state, count]) => <li key={state}><b>{HANDOFF[state] ?? state}</b><span className="pipeline-count">{count}</span></li>)}</ul>
-        {data.handoff.contractGap ? <p className="pipeline-note">{data.handoff.contractGap.heldEvents} provider-only events are held: {data.handoff.contractGap.missingFrom} has no provider class for {data.handoff.contractGap.provider.toLowerCase()}. Nexus must version that contract first.</p> : null}
       </Section>
     </div>
   </div>;
