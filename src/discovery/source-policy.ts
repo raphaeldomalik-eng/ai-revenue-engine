@@ -2,8 +2,8 @@
 // Nexus keeps the canonical source register; this is the execution-side rule set AIRE enforces.
 //
 // Only evidenced Ticketmaster obligations are encoded here. The published terms establish no universal
-// zero-day post-event retention rule; the 24 hour obligation concerns content removal requests. Last Train
-// Home's zero-day setting and 12 hour freshness are LTH's own operational policy for public listings, not a
+// zero-day post-event retention rule; the 24 hour obligation concerns content removal requests, which are handled
+// case by case and are not built into AIRE. Last Train Home's zero-day setting and 12 hour freshness are LTH's own operational policy for public listings, not a
 // contract term, and are not carried into historical intelligence. Use is internal research only
 // (Prestige Music Intelligence), never publication or resale.
 //
@@ -14,8 +14,6 @@ import type { DiscoveryScope } from "./contracts.ts";
 export type ProviderSourcePolicy = {
   provider: "TICKETMASTER";
   usage: "INTERNAL_RESEARCH";
-  /** Content removal requests are honoured within this window, per request. */
-  removalRequestSlaHours: number;
   /** Set only from the applicable agreement text. null = no retention limit is evidenced. */
   evidencedRetentionLimitDays: number | null;
   /** Never delete on event date or on provider presence alone. */
@@ -26,7 +24,6 @@ export type ProviderSourcePolicy = {
 export const TICKETMASTER_POLICY: ProviderSourcePolicy = {
   provider: "TICKETMASTER",
   usage: "INTERNAL_RESEARCH",
-  removalRequestSlaHours: 24,
   evidencedRetentionLimitDays: null,
   automaticExpiry: false,
   publishable: false,

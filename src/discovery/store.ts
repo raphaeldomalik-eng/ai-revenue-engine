@@ -29,9 +29,4 @@ export class DiscoveryStore {
   async overview(): Promise<Record<string, unknown>> {
     return await this.rpc("aire_discovery_overview", {}) as Record<string, unknown>;
   }
-
-  /** Removal of one provider record on a content removal request. Never automatic; evidence from other sources is kept. */
-  async removeProviderRecord(provider: "TICKETMASTER", externalId: string, reason: string): Promise<{ removedEvidence: number; removedEvents: number }> {
-    return await this.rpc("aire_discovery_remove_provider_record", { p_provider: provider, p_external_id: externalId, p_reason: reason }) as { removedEvidence: number; removedEvents: number };
-  }
 }
