@@ -23,3 +23,6 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run existing repository checks
         run: npm run check
+      - name: Verify S6 on disposable PostgreSQL and local Chrome
+        if: github.head_ref == 'feat/aire-s6-response-receipts'
+        run: pg_virtualenv node scripts/lead-preview/s6-acceptance.ts

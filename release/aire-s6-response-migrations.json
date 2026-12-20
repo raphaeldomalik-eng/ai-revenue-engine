@@ -1,0 +1,109 @@
+{
+  "version": "ReviewedMigrationManifestV2",
+  "description": "AIRE #168 S6 response receipts. Additive installation with ingest, review, provider and sending flags held.",
+  "target": {
+    "name": "aire",
+    "projectRef": "cdcfmnlmshnustrqficy",
+    "database": "postgres",
+    "ledgerHistory": {
+      "throughVersion": "20261215213417",
+      "rows": 90,
+      "sha256": "e8123c06f54cd965468e519fca89617954836e42972e51e994e534d35f0d7b3a"
+    },
+    "ledgerMustContain": [
+      "manual_inbound_composer"
+    ],
+    "identity": [
+      {
+        "description": "AIRE outreach foundation, member helper and application runtime role exist",
+        "sql": "select to_regclass('public.outreach_sequences') is not null and to_regclass('public.outreach_suppressions') is not null and to_regclass('public.outreach_messages') is not null and to_regprocedure('private.current_revenue_member_role()') is not null and exists(select 1 from pg_roles where rolname='service_role') as ok"
+      }
+    ],
+    "preState": [
+      {
+        "description": "No S6 receiving table, write function or additive columns are installed and no dispatch is in flight",
+        "sql": "select to_regclass('public.outreach_responses') is null and to_regprocedure('public.record_outreach_response(jsonb)') is null and not exists(select 1 from information_schema.columns where table_schema='public' and (table_name,column_name) in (('outreach_sequences','purpose'),('outreach_suppressions','purpose'),('outreach_messages','dispatch_started_at'))) and not exists(select 1 from public.outreach_messages where status='SENDING') as ok"
+      }
+    ]
+  },
+  "source": {
+    "approvedCommit": "ce8f10c9428770c680de07cf85c2aab38bd6307f",
+    "migrationDir": "supabase/migrations"
+  },
+  "limits": {
+    "lockTimeout": "5s",
+    "maxLockTimeout": "5s",
+    "statementTimeout": "30s",
+    "maxStatementTimeout": "30s",
+    "idleInTransactionTimeout": "30s",
+    "maxTransactionSeconds": 30
+  },
+  "lockTables": [
+    "public.outreach_sequences",
+    "public.outreach_suppressions",
+    "public.outreach_messages"
+  ],
+  "forbiddenSql": [
+    "\\btruncate\\b",
+    "\\bdrop\\s+(table|schema)\\b"
+  ],
+  "preserve": [
+    {
+      "description": "All prior outreach_sequences rows, excluding the new additive column",
+      "sql": "select md5(count(*)::text || ':' || coalesce(string_agg(md5((to_jsonb(t)-'purpose')::text),',' order by id),'')) as snapshot from public.outreach_sequences t"
+    },
+    {
+      "description": "All prior outreach_suppressions rows, excluding the new additive column",
+      "sql": "select md5(count(*)::text || ':' || coalesce(string_agg(md5((to_jsonb(t)-'purpose')::text),',' order by id),'')) as snapshot from public.outreach_suppressions t"
+    },
+    {
+      "description": "All prior outreach_messages rows, excluding the new additive column",
+      "sql": "select md5(count(*)::text || ':' || coalesce(string_agg(md5((to_jsonb(t)-'dispatch_started_at')::text),',' order by id),'')) as snapshot from public.outreach_messages t"
+    }
+  ],
+  "migrations": [
+    {
+      "ordinal": 1,
+      "file": "20261214184000_outreach_response_receipts.sql",
+      "ledgerName": "outreach_response_receipts",
+      "bytes": 24127,
+      "sha256": "c37829ab6d96f7110b49cc7a8f7bd642cec6407784de6348f438a6580df189a5",
+      "verify": [
+        {
+          "description": "Response evidence stays behind row-level security, the authenticated role has no table write, and the three stop/claim/uncertainty triggers are active",
+          "sql": "select (select relrowsecurity from pg_class where oid='public.outreach_responses'::regclass) and (select count(*)=3 from pg_trigger where not tgisinternal and tgenabled in ('O','A') and (tgrelid,tgname) in (('public.outreach_messages'::regclass,'outreach_claim_guard'),('public.outreach_messages'::regclass,'outreach_dispatch_uncertainty'),('public.outreach_suppressions'::regclass,'outreach_stop_guard'))) and not has_table_privilege('authenticated','public.outreach_responses','INSERT,UPDATE,DELETE') and not has_table_privilege('anon','public.outreach_responses','SELECT') as ok"
+        },
+        {
+          "description": "Verified receiver is service-role only and authenticated operator workflows keep their application role checks",
+          "sql": "select has_function_privilege('service_role','public.record_outreach_response(jsonb)','EXECUTE') and not has_function_privilege('authenticated','public.record_outreach_response(jsonb)','EXECUTE') and not has_function_privilege('anon','public.record_outreach_response(jsonb)','EXECUTE') and not exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where p.oid in ('public.record_outreach_response(jsonb)'::regprocedure,'public.review_outreach_response(uuid,text,text,uuid)'::regprocedure,'public.assign_outreach_response(uuid,uuid,timestamptz)'::regprocedure,'public.accept_outreach_response(uuid)'::regprocedure,'public.outreach_response_work(integer,integer,boolean,boolean)'::regprocedure) and a.grantee=0 and a.privilege_type='EXECUTE') and has_function_privilege('authenticated','public.review_outreach_response(uuid,text,text,uuid)','EXECUTE') and not has_function_privilege('anon','public.review_outreach_response(uuid,text,text,uuid)','EXECUTE') and has_function_privilege('authenticated','public.assign_outreach_response(uuid,uuid,timestamptz)','EXECUTE') and not has_function_privilege('anon','public.assign_outreach_response(uuid,uuid,timestamptz)','EXECUTE') and has_function_privilege('authenticated','public.accept_outreach_response(uuid)','EXECUTE') and not has_function_privilege('anon','public.accept_outreach_response(uuid)','EXECUTE') and has_function_privilege('authenticated','public.outreach_response_work(integer,integer,boolean,boolean)','EXECUTE') and not has_function_privilege('anon','public.outreach_response_work(integer,integer,boolean,boolean)','EXECUTE') as ok"
+        },
+        {
+          "description": "Installation seeds no response and reclassifies no existing campaign or dispatch",
+          "sql": "select not exists(select 1 from public.outreach_responses) and not exists(select 1 from public.outreach_sequences where purpose is not null) and not exists(select 1 from public.outreach_suppressions where purpose is not null) and not exists(select 1 from public.outreach_messages where dispatch_started_at is not null) as ok"
+        }
+      ]
+    }
+  ],
+  "finalVerify": [
+    {
+      "description": "Response evidence stays behind row-level security, the authenticated role has no table write, and the three stop/claim/uncertainty triggers are active",
+      "sql": "select (select relrowsecurity from pg_class where oid='public.outreach_responses'::regclass) and (select count(*)=3 from pg_trigger where not tgisinternal and tgenabled in ('O','A') and (tgrelid,tgname) in (('public.outreach_messages'::regclass,'outreach_claim_guard'),('public.outreach_messages'::regclass,'outreach_dispatch_uncertainty'),('public.outreach_suppressions'::regclass,'outreach_stop_guard'))) and not has_table_privilege('authenticated','public.outreach_responses','INSERT,UPDATE,DELETE') and not has_table_privilege('anon','public.outreach_responses','SELECT') as ok"
+    },
+    {
+      "description": "Verified receiver is service-role only and authenticated operator workflows keep their application role checks",
+      "sql": "select has_function_privilege('service_role','public.record_outreach_response(jsonb)','EXECUTE') and not has_function_privilege('authenticated','public.record_outreach_response(jsonb)','EXECUTE') and not has_function_privilege('anon','public.record_outreach_response(jsonb)','EXECUTE') and not exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where p.oid in ('public.record_outreach_response(jsonb)'::regprocedure,'public.review_outreach_response(uuid,text,text,uuid)'::regprocedure,'public.assign_outreach_response(uuid,uuid,timestamptz)'::regprocedure,'public.accept_outreach_response(uuid)'::regprocedure,'public.outreach_response_work(integer,integer,boolean,boolean)'::regprocedure) and a.grantee=0 and a.privilege_type='EXECUTE') and has_function_privilege('authenticated','public.review_outreach_response(uuid,text,text,uuid)','EXECUTE') and not has_function_privilege('anon','public.review_outreach_response(uuid,text,text,uuid)','EXECUTE') and has_function_privilege('authenticated','public.assign_outreach_response(uuid,uuid,timestamptz)','EXECUTE') and not has_function_privilege('anon','public.assign_outreach_response(uuid,uuid,timestamptz)','EXECUTE') and has_function_privilege('authenticated','public.accept_outreach_response(uuid)','EXECUTE') and not has_function_privilege('anon','public.accept_outreach_response(uuid)','EXECUTE') and has_function_privilege('authenticated','public.outreach_response_work(integer,integer,boolean,boolean)','EXECUTE') and not has_function_privilege('anon','public.outreach_response_work(integer,integer,boolean,boolean)','EXECUTE') as ok"
+    }
+  ],
+  "operationalRollback": {
+    "file": "release/rollback/aire-s6-response-disable.sql",
+    "bytes": 1245,
+    "sha256": "4e02ad284eb3fb7aae42fd8ff7ff365ece767da08a41150525978b9c954b76e1",
+    "procedure": "Disable S6 ingest, review and sending. DBA verifies target and migration ledger and executes this exact SQL in one reviewed transaction, never via the runner's schema-undo switch. Keep the migration and its ledger entry, existing receipts, cancellations, suppression and all three database guards. Keep late provider traffic with its existing producer until a separate governed resume.",
+    "verify": [
+      {
+        "description": "S6 writes are closed, review history is still readable and the migration ledger and stop guards survive",
+        "sql": "select not has_function_privilege('service_role','public.record_outreach_response(jsonb)','EXECUTE') and not has_function_privilege('authenticated','public.review_outreach_response(uuid,text,text,uuid)','EXECUTE') and not has_function_privilege('authenticated','public.assign_outreach_response(uuid,uuid,timestamptz)','EXECUTE') and not has_function_privilege('authenticated','public.accept_outreach_response(uuid)','EXECUTE') and has_function_privilege('authenticated','public.outreach_response_work(integer,integer,boolean,boolean)','EXECUTE') and not exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where p.oid in ('public.record_outreach_response(jsonb)'::regprocedure,'public.review_outreach_response(uuid,text,text,uuid)'::regprocedure,'public.assign_outreach_response(uuid,uuid,timestamptz)'::regprocedure,'public.accept_outreach_response(uuid)'::regprocedure,'public.outreach_response_work(integer,integer,boolean,boolean)'::regprocedure) and a.grantee=0 and a.privilege_type='EXECUTE') and (select relrowsecurity from pg_class where oid='public.outreach_responses'::regclass) and (select count(*)=3 from pg_trigger where not tgisinternal and tgenabled in ('O','A') and (tgrelid,tgname) in (('public.outreach_messages'::regclass,'outreach_claim_guard'),('public.outreach_messages'::regclass,'outreach_dispatch_uncertainty'),('public.outreach_suppressions'::regclass,'outreach_stop_guard'))) and exists(select 1 from supabase_migrations.schema_migrations where name='outreach_response_receipts') as ok"
+      }
+    ]
+  }
+}
