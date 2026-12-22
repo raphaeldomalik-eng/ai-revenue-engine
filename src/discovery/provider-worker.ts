@@ -68,6 +68,7 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
     truncated: fetched.truncated,
     skipped: fetched.skipped,
     warnings: fetched.warnings.slice(0, 5),
+    ...(fetched.allowance ? { allowance: fetched.allowance } : {}),
     register,
   };
   return {

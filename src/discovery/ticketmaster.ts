@@ -143,7 +143,20 @@ export type ProviderFetchResult = {
   truncated: boolean;
   skipped: number;
   warnings: string[];
+  /** The provider's own quota headers from the last response (for example Rate-Limit-Available), when it sent any. */
+  allowance?: Record<string, string>;
 };
+
+/** Reads only the quota headers Ticketmaster publishes, so remaining entitlement is recorded rather than assumed. */
+export function allowanceFromHeaders(headers: { forEach(callback: (value: string, key: string) => void): void } | undefined): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const found: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    const name = key.toLowerCase();
+    if (/^rate-limit(-[a-z]+)?$/.test(name) && /^[0-9a-z .:+-]{1,40}$/i.test(value)) found[name] = value;
+  });
+  return Object.keys(found).length ? found : undefined;
+}
 
 export class ProviderError extends Error {
   readonly code: string;
@@ -176,6 +189,7 @@ export async function fetchTicketmasterScope(params: {
   let skipped = 0;
   let totalPages = 1;
   const warnings: string[] = [];
+  let allowance: Record<string, string> | undefined;
   for (let page = 0; page < Math.min(totalPages, maxPages); page += 1) {
     if (page > 0) await sleep(TICKETMASTER_MIN_REQUEST_INTERVAL_MS);
     const query = ticketmasterQuery(params.scope, now, page);
@@ -189,6 +203,7 @@ export async function fetchTicketmasterScope(params: {
     }
     const body = await response.text();
     usage.bytes += body.length;
+    allowance = allowanceFromHeaders(response.headers) ?? allowance;
     if (response.status === 429) throw new ProviderError("PROVIDER_RATE_LIMITED", "Ticketmaster rate limit reached.", true);
     if (response.status === 401 || response.status === 403) throw new ProviderError("PROVIDER_AUTH_FAILED", `Ticketmaster refused the request (HTTP ${response.status}).`, false);
     if (!response.ok) throw new ProviderError("PROVIDER_HTTP_ERROR", `Ticketmaster returned HTTP ${response.status}.`, response.status >= 500);
@@ -205,5 +220,5 @@ export async function fetchTicketmasterScope(params: {
   const truncated = totalPages > maxPages;
   if (truncated) warnings.push(`Scope has ${totalPages} provider pages; ${maxPages} read within the scope budget.`);
   if (skipped) warnings.push(`${skipped} provider events without a confirmed date were skipped.`);
-  return { events: [...byId.values()], usage, truncated, skipped, warnings };
+  return { events: [...byId.values()], usage, truncated, skipped, warnings, ...(allowance ? { allowance } : {}) };
 }

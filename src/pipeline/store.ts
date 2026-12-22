@@ -72,9 +72,11 @@ export class PipelineStore {
     return await this.rpc("aire_pipeline_submit_work", { p: submission as unknown as Record<string, unknown> }) as SubmitResult;
   }
 
-  async claim(workerId: string, batch: number, leaseSeconds: number, acceptanceRun?: string | null): Promise<WorkItem[]> {
+  async claim(workerId: string, batch: number, leaseSeconds: number, acceptanceRun?: string | null, purpose?: string | null): Promise<WorkItem[]> {
     const args: Record<string, unknown> = { p_worker: workerId, p_batch: batch, p_lease_seconds: leaseSeconds };
     if (acceptanceRun != null) args.p_acceptance_run = acceptanceRun;
+    // Only sent when asked for, so every existing caller keeps its exact call.
+    if (purpose != null) args.p_purpose = purpose;
     return await this.rpc("aire_pipeline_claim_work", args, { set: true }) as WorkItem[];
   }
 

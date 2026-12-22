@@ -15,6 +15,18 @@ Status: code delivered on branch `claude/sleepy-goodall-eh78gu` (PR #227). Corre
 
 18 disabled scopes (England 12, Wales 1, Scotland 3, Northern Ireland 1 plus Cambridge), outside London, 45-day window, 2–5 pages each. Worst case **≈ 55 calls/day** (≤ 5,500 events/day), planned once per day; plan once per day only. The account's actual daily allowance is unknown to me (LTH's review cites the default 5,000/day for the Open API).
 
+## Scheduled acquisition (`/api/cron/ticketmaster-schedule`, PI-18)
+
+Unattended acquisition for the UK scopes, with no operator session. It adds no crawler, adapter or register.
+
+- **Route:** `GET /api/cron/ticketmaster-schedule`, `CRON_SECRET` bearer, `20 5-9 * * *` UTC in `vercel.json` (five runs a day; planning is idempotent per scope and UTC day, so a later run resumes unfinished work and never repeats a request).
+- **What it does:** reads the discovery overview, picks enabled GB Ticketmaster scopes outside the London reservation (re-checked here), plans each once per day with `planScope`, then claims and runs only `EVENT_PROVIDER_DISCOVERY` work through the purpose-scoped claim (`aire_pipeline_claim_work(..., p_purpose)`, migration `20261222120000`). It cannot claim crawl, website-resolution or source-discovery work, and it does not touch `AIRE_PIPELINE_SCHEDULED_CRAWL_ENABLED`.
+- **Gates (all existing, plus one):** `CRON_SECRET`; `AIRE_PIPELINE_WORKER_ENABLED`; `AIRE_TICKETMASTER_SCHEDULE_ENABLED=true` (new, default off); `AIRE_TICKETMASTER_DISCOVERY_ENABLED`; `AIRE_TICKETMASTER_API_KEY`; the database pause, kill switch and `structured_providers_enabled`; and the scope's own `enabled`.
+- **Bounds:** `AIRE_TICKETMASTER_DAILY_CALL_CAP` (default 60, ceiling 200) limits the pages a day may plan, oldest plan first. A scope that does not fit is reported as deferred, not dropped. The whole run stops at about 200 s and the next run continues.
+- **Entitlement:** the provider's own quota headers (`Rate-Limit`, `Rate-Limit-Available`, `Rate-Limit-Over`, `Rate-Limit-Reset`) are stored in each work item's result summary, so remaining allowance is recorded rather than assumed.
+- **No duplicate intake:** London scopes are refused (`overlapsReservedLondon`) so Last Train Home's London intake is not duplicated, and the event register resolves the same occurrence from any source to one event with added evidence.
+- **Activation order:** deploy, apply the migration through the reviewed release path, set `AIRE_TICKETMASTER_SCHEDULE_ENABLED=true`, then enable scopes in stages (the Leeds-Bradford canary first). Roll back by unsetting the flag; the migration rollback is `release/rollback/purpose-scoped-claim-rollback.sql`.
+
 ## Nexus handoff correction
 
 AIRE marked provider-only events `HELD_CONTRACT_GAP`. That was stale: the `EVENTS` section of `aire-local/industry-catalogue-read@1` carries them without a provider filter, and Nexus's `integration.research_event_occurrence` stores `providers` as free text with `data_scope = PRIVATE_RESEARCH`. Handoff state is now `CARRIED_BY_EVENT_CATALOGUE_READ`.

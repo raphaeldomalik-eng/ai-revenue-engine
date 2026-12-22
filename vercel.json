@@ -23,6 +23,10 @@
     {
       "path": "/api/cron/chartmetric-weekly",
       "schedule": "30 6 * * 5"
+    },
+    {
+      "path": "/api/cron/ticketmaster-schedule",
+      "schedule": "20 5-9 * * *"
     }
   ],
   "git": {
