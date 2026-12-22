@@ -27,7 +27,7 @@ export async function runHostedBatch(
   workerId: string,
   batchSize: number,
   acceptanceRun?: string | null,
-  options?: { renderAdapter?: RenderAdapter; renderTourWidgets?: boolean; documentCache?: DocumentCache },
+  options?: { renderAdapter?: RenderAdapter; renderTourWidgets?: boolean; documentCache?: DocumentCache; purpose?: string | null; maxBatches?: number },
 ) {
   const rpc = supabaseRpc(client);
   const report = await runPipelineWorker({
@@ -40,8 +40,9 @@ export async function runHostedBatch(
     workerId,
     batchSize: Number.isFinite(batchSize) ? Math.max(1, Math.min(5, batchSize)) : 3,
     leaseSeconds: 240,
-    maxBatches: 1,
+    maxBatches: options?.maxBatches ?? 1,
     acceptanceRun: acceptanceRun ?? null,
+    purpose: options?.purpose ?? null,
   });
   return {
     claimed: report.claimed,

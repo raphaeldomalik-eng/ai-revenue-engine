@@ -250,13 +250,13 @@ export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId
   }
 }
 
-export async function runPipelineWorker(params: WorkerDeps & { workerId: string; batchSize?: number; leaseSeconds?: number; maxBatches?: number; acceptanceRun?: string | null }): Promise<WorkerReport> {
+export async function runPipelineWorker(params: WorkerDeps & { workerId: string; batchSize?: number; leaseSeconds?: number; maxBatches?: number; acceptanceRun?: string | null; purpose?: string | null }): Promise<WorkerReport> {
   const batchSize = Math.max(1, Math.min(25, params.batchSize ?? 3));
   const leaseSeconds = Math.max(10, Math.min(600, params.leaseSeconds ?? 180));
   const maxBatches = Math.max(1, Math.min(10, params.maxBatches ?? 1));
   const report: WorkerReport = { workerId: params.workerId, claimed: 0, items: [] };
   for (let batch = 0; batch < maxBatches; batch += 1) {
-    const items = await params.store.claim(params.workerId, batchSize, leaseSeconds, params.acceptanceRun);
+    const items = await params.store.claim(params.workerId, batchSize, leaseSeconds, params.acceptanceRun, params.purpose);
     if (!items.length) break;
     report.claimed += items.length;
     for (const item of items) report.items.push(await processWorkItem(item, params, params.workerId, leaseSeconds));
