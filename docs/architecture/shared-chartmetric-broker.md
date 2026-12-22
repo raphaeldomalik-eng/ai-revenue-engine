@@ -239,9 +239,21 @@ It runs from `GET /api/cron/chartmetric-feasibility` and only when `CRON_SECRET`
 
 Prestige-Nexus#137, 18 December 2026. `GET /api/cron/chartmetric-population` measures the population for five genres (Indie Rock 501169, Alternative Rock 501167, Punk 501168, Pop Punk 501706 as `subTagId`; Alternative 501132 as the parent `tagId`) by three career stages (Undiscovered, Developing, Mid-level) with only country GB and Spotify monthly listeners 500 to 150,000, sorted by monthly listeners descending, limit 200, offset 0. No career trend, trend score, first-release or latest-release restriction is sent. The population is the provider `total`; no later page is bought. It needs `CRON_SECRET`, `AIRE_CHARTMETRIC_POPULATION_ENABLED=true`, `AIRE_CHARTMETRIC_POPULATION_ALLOWANCE_ID`, the live switch and one enabled Music Discovery allowance of at most sixteen credits (fifteen pages plus one reserved token exchange). Fixed idempotency keys and the broker cache mean a repeat buys nothing. It is independent of the recurring programme, which stays disabled.
 
-## 12. Standard weekly acquisition (MI-16)
+## 12. Standard acquisition pilot (MI-16, revised 18 December 2026)
 
-`src/nexus/chartmetric/discovery-weekly.ts` and `GET /api/cron/chartmetric-weekly` run the owner-approved weekly programme (Prestige-Nexus#137): up to 50 credits a week, GB, 500 to 150,000 monthly listeners, Undiscovered / Developing / Mid-level across five genres, all trends, 200 rows a page. Page 0 of all fifteen cells is bought before any deeper page; deeper pages are recalculated from the provider total; shortfalls are reported as gaps, never substituted from retained responses. It needs a dedicated enabled allowance of at most 50 credits named in `AIRE_CHARTMETRIC_WEEKLY_ALLOWANCE_ID` plus `AIRE_CHARTMETRIC_WEEKLY_ENABLED=true`, the live switch and a bearer secret. Pages are resumable and idempotent.
+`GET /api/cron/chartmetric-weekly` runs every Friday at 06:30 UTC and buys pages only on the three approved dates (Prestige-Nexus#137, comment 7853781160). The 18 December run of the superseded five-genre, 50-credit plan was the first of the four cycles.
+
+| Date | Sweep | Cells | Credits |
+|---|---|---|---:|
+| 25 Dec 2026 | LIGHT | Alternative and Indie Rock: Developing, Mid-level | 19 |
+| 1 Jan 2027 | FULL | Alternative, Indie Rock and Punk: all three stages | 40 |
+| 8 Jan 2027 | LIGHT | as 25 Dec | 19 |
+
+- `aire_chartmetric_open_weekly_run` holds the same dates and ceilings. It opens one allowance per date, valid until midnight UTC; `aire_chartmetric_close_weekly_run` disables it when the run ends. Every other date, a second run, a catch-up and a fifth run open nothing.
+- Unchanged: GB, 500 to 150,000 monthly listeners, all trends, 200 rows a page, page 0 of every scheduled cell before any deeper page, deeper pages recalculated from the provider total.
+- The receipt and the signed rows read separate `skipped` cells (not due, or no routine query), `gaps` (page not obtained) and `truncatedPages` (population larger than the plan). None of these means that an artist declined or left.
+- It needs `AIRE_CHARTMETRIC_WEEKLY_ENABLED=true`, `AIRE_CHARTMETRIC_LIVE_ENABLED=true`, the credential and `CRON_SECRET`. `AIRE_CHARTMETRIC_WEEKLY_ALLOWANCE_ID` is no longer read. To stop it, set either switch to `false` and redeploy.
+- After 8 January nothing further is bought until the owner's review.
 
 ## 13. Industry-database feasibility test (MI-23, Prestige-Nexus#137, 18 December 2026)
 
