@@ -4,37 +4,48 @@ import { executeChartmetricBrokerRequest, type ChartmetricBrokerOptions } from "
 import { DISCOVERY_PROGRAMME_GENRES } from "./discovery-programme.ts";
 
 /**
- * Standard weekly Chartmetric acquisition (owner decision MI-16, 18 December 2026; Prestige-Nexus#137): up to 50 credits a
- * week for four weekly cycles, then owner review. One credit buys one page of up to 200 UK artists.
+ * Standard Chartmetric acquisition for the remaining MI-16 pilot (Prestige-Nexus#137, owner revision of 18 December 2026,
+ * comment 7853781160). It replaces the five-genre, 50-credit weekly plan. One credit buys one page of up to 200 UK artists.
  *
- * Scope: country GB, Spotify monthly listeners 500 to 150,000, careerStage Undiscovered, Developing and Mid-level, five paid
- * genres, sorted by monthly listeners descending, limit 200. No career trend, career score or release-date restriction is
- * sent, so every trend (including declining) is retained. Alternative (501132) is a parent genre sent as `tagId`; the other
- * four are sub-genres sent as `subTagId`.
+ *   25 Dec 2026  LIGHT  19 credits
+ *    1 Jan 2027  FULL   40 credits
+ *    8 Jan 2027  LIGHT  19 credits
  *
- * Order of work: page 0 of all fifteen genre/stage cells first, so coverage is complete before any further page is bought.
- * Then deeper pages, cell by cell round-robin, up to each cell's planned pages, recalculated from the provider's reported
- * `total` (never more pages than the provider holds, offset + limit never above 10,000). Anything not reached is reported as a
- * gap; nothing is substituted from a retained response. The run uses a dedicated allowance of at most 50 credits, so billable
- * overhead (a token exchange) is inside the same ceiling, and the database reserves each page atomically.
+ * LIGHT buys Developing and Mid-level for Alternative and Indie Rock. FULL adds Undiscovered for both and all three Punk
+ * stages. Alternative Rock and Pop Punk have no routine query. No other date runs: there is no fifth run, renewal, catch-up
+ * or reuse of saved credits, and `WEEKLY_SCHEDULE` changes only with a new owner decision. The same dates and ceilings are
+ * enforced in the database by `aire_chartmetric_open_weekly_run`.
+ *
+ * Scope is unchanged: country GB, Spotify monthly listeners 500 to 150,000, sorted by monthly listeners descending, limit
+ * 200, every trend retained. Alternative (501132) is a parent genre sent as `tagId`; the others are sent as `subTagId`.
+ *
+ * Page 0 of every scheduled cell is bought before any deeper page. Deeper pages are recalculated from the provider's reported
+ * `total`. A cell not due is reported as a deliberate skip, a population larger than the plan as truncation, and a page not
+ * reached as a gap; none of these means an artist declined or left. The allowance equals the run's ceiling, so billable
+ * overhead is inside it, and the database reserves each page atomically.
  */
 export const WEEKLY_PLAN = "mi16-weekly";
-export const WEEKLY_HARD_CAP = 50;
 export const WEEKLY_LISTENER_RANGE = [500, 150_000] as const;
 export const WEEKLY_STAGES = ["undiscovered", "developing", "mid-level"] as const;
 export type WeeklyStage = (typeof WEEKLY_STAGES)[number];
 export const WEEKLY_STAGE_TAG: Record<WeeklyStage, "UNDISCOVERED" | "DEVELOPING" | "MID_LEVEL"> = {
   undiscovered: "UNDISCOVERED", developing: "DEVELOPING", "mid-level": "MID_LEVEL",
 };
-/** Approved pages per genre and stage (Undiscovered, Developing, Mid-level). Sums to 50. */
-export const WEEKLY_PAGES: Record<string, readonly [number, number, number]> = {
-  "indie-rock": [1, 2, 1],
-  "alternative-rock": [2, 2, 1],
-  punk: [4, 4, 1],
-  "pop-punk": [2, 2, 1],
-  alternative: [11, 15, 1],
-};
 
+export type WeeklySweep = "LIGHT" | "FULL";
+/** Approved pages per genre and stage (Undiscovered, Developing, Mid-level). LIGHT sums to 19, FULL to 40. */
+export const WEEKLY_PAGES: Record<WeeklySweep, Record<string, readonly [number, number, number]>> = {
+  LIGHT: { "indie-rock": [0, 2, 1], punk: [0, 0, 0], alternative: [0, 15, 1] },
+  FULL: { "indie-rock": [1, 2, 1], punk: [4, 4, 1], alternative: [11, 15, 1] },
+};
+/** The only approved run dates (UTC). */
+export const WEEKLY_SCHEDULE: Record<string, { sweep: WeeklySweep; maxCredits: number }> = {
+  "2026-12-25": { sweep: "LIGHT", maxCredits: 19 },
+  "2027-01-01": { sweep: "FULL", maxCredits: 40 },
+  "2027-01-08": { sweep: "LIGHT", maxCredits: 19 },
+};
+/** Genres acquired in the 18 December baseline that no longer have a routine query. Their history and labels are kept. */
+export const WEEKLY_GENRES_WITHOUT_QUERY = ["alternative-rock", "pop-punk"] as const;
 export interface WeeklyCell {
   id: string;
   genre: string;
@@ -44,11 +55,23 @@ export interface WeeklyCell {
   genreId: string;
 }
 
-export function weeklyCells(): WeeklyCell[] {
-  return Object.entries(WEEKLY_PAGES).flatMap(([genre, pages]) => {
+export interface WeeklySkippedCell { cell: string; genre: string; stage: WeeklyStage; reason: "FORTNIGHTLY_NOT_DUE" | "NO_ROUTINE_QUERY" }
+
+/** The cells a sweep buys. */
+export function weeklyCells(sweep: WeeklySweep): WeeklyCell[] {
+  return Object.entries(WEEKLY_PAGES[sweep]).flatMap(([genre, pages]) => {
     const [, genreId, filter] = DISCOVERY_PROGRAMME_GENRES.find(([name]) => name === genre)!;
     return WEEKLY_STAGES.map((stage, i) => ({ id: `${genre}:${stage}`, genre, stage, plannedPages: pages[i]!, filter, genreId }));
-  });
+  }).filter((c) => c.plannedPages > 0);
+}
+
+/** The baseline cells a sweep deliberately does not buy, so an absent artist is never read as a decline or a deletion. */
+export function weeklySkippedCells(sweep: WeeklySweep): WeeklySkippedCell[] {
+  const notDue = Object.entries(WEEKLY_PAGES[sweep]).flatMap(([genre, pages]) =>
+    WEEKLY_STAGES.filter((_, i) => pages[i] === 0).map((stage) => ({ cell: `${genre}:${stage}`, genre, stage, reason: "FORTNIGHTLY_NOT_DUE" as const })));
+  const noQuery = WEEKLY_GENRES_WITHOUT_QUERY.flatMap((genre) =>
+    WEEKLY_STAGES.map((stage) => ({ cell: `${genre}:${stage}`, genre, stage, reason: "NO_ROUTINE_QUERY" as const })));
+  return [...notDue, ...noQuery];
 }
 
 export const weekStartOf = (date: Date): string => {
@@ -78,11 +101,13 @@ export interface WeeklyExecution {
 export interface WeeklyReceipt {
   runKey: string; plan: typeof WEEKLY_PLAN; period: string; weekStart: string; startedAt: string;
   allowance: WeeklyAllowance | null;
-  stoppedBecause: "COMPLETE" | "NO_ALLOWANCE" | "REQUEST_NOT_COMPLETED" | "CREDIT_CEILING";
+  runDate: string; sweep: WeeklySweep | null; plannedCredits: number;
+  stoppedBecause: "COMPLETE" | "NOT_SCHEDULED" | "NO_ALLOWANCE" | "REQUEST_NOT_COMPLETED" | "CREDIT_CEILING";
   creditsCharged: number; authHttpCalls: number; requests: number; resumedPages: number; newArtists: number; repeatArtists: number;
   coveragePhaseComplete: boolean;
-  cells: Array<{ cell: string; plannedPages: number; targetPages: number | null; pagesObtained: number; total: number | null; gap: number }>;
+  cells: Array<{ cell: string; plannedPages: number; targetPages: number | null; pagesObtained: number; total: number | null; gap: number; truncatedPages: number }>;
   gaps: Array<{ cell: string; missingPages: number; reason: string }>;
+  skippedCells: WeeklySkippedCell[];
   query: { filters: Record<string, unknown>; notApplied: string[] };
   executions: WeeklyExecution[];
 }
@@ -99,29 +124,52 @@ const readPage = (payload: unknown): { rows: unknown[]; total: number | null } =
 };
 
 export async function runWeeklyAcquisition(
-  options: ChartmetricBrokerOptions & { allowanceId: string; weekly: WeeklyStore; readAllowance: () => Promise<WeeklyAllowance | null> },
+  options: ChartmetricBrokerOptions & {
+    weekly: WeeklyStore;
+    /** Opens (or returns) the dedicated allowance for a scheduled run date. */
+    openAllowance: (runDate: string) => Promise<WeeklyAllowance | null>;
+    /** Disables that allowance once the run has ended, so nothing else can draw on it. */
+    closeAllowance: (allowanceId: string) => Promise<void>;
+  },
 ): Promise<WeeklyReceipt> {
   const now = new Date(options.now?.() ?? Date.now());
   const weekStart = weekStartOf(now);
   const runKey = `${WEEKLY_PLAN}:${weekStart}`;
-  const cells = weeklyCells();
+  const runDate = now.toISOString().slice(0, 10);
+  const scheduled = Object.hasOwn(WEEKLY_SCHEDULE, runDate) ? WEEKLY_SCHEDULE[runDate]! : null;
+  const cells = scheduled ? weeklyCells(scheduled.sweep) : [];
   const receipt: WeeklyReceipt = {
-    runKey, plan: WEEKLY_PLAN, period: now.toISOString().slice(0, 7), weekStart, startedAt: now.toISOString(), allowance: null,
+    runKey, plan: WEEKLY_PLAN, period: now.toISOString().slice(0, 7), weekStart, startedAt: now.toISOString(), allowance: null, runDate, sweep: scheduled?.sweep ?? null, plannedCredits: cells.reduce((n, c) => n + c.plannedPages, 0),
     stoppedBecause: "COMPLETE", creditsCharged: 0, authHttpCalls: 0, requests: 0, resumedPages: 0, newArtists: 0, repeatArtists: 0,
-    coveragePhaseComplete: false, cells: [], gaps: [],
+    coveragePhaseComplete: false, cells: [], gaps: [], skippedCells: scheduled ? weeklySkippedCells(scheduled.sweep) : [],
     query: {
-      filters: { countryCode: "GB", spMonthlyListenersRange: [...WEEKLY_LISTENER_RANGE], careerStages: [...WEEKLY_STAGES], sortColumn: "sp_monthly_listeners", sortOrderDesc: true, limit: CHARTMETRIC_DISCOVERY_MAX_LIMIT },
+      filters: { countryCode: "GB", spMonthlyListenersRange: [...WEEKLY_LISTENER_RANGE], careerStages: [...new Set(cells.map((c) => c.stage))], sortColumn: "sp_monthly_listeners", sortOrderDesc: true, limit: CHARTMETRIC_DISCOVERY_MAX_LIMIT },
       notApplied: ["careerTrend", "careerTrendScore", "firstReleaseDaysAgo", "latestRelease"],
     },
     executions: [],
   };
-  const allowance = await options.readAllowance();
-  receipt.allowance = allowance;
-  if (!allowance || !allowance.enabled || allowance.allowanceId !== options.allowanceId || allowance.maxCredits > WEEKLY_HARD_CAP) {
-    receipt.stoppedBecause = "NO_ALLOWANCE";
-    await options.weekly.recordRun(receipt);
+  // Neither outcome buys anything, so neither is stored: a repeat call must not overwrite the receipt of the run that did.
+  if (!scheduled) {
+    receipt.stoppedBecause = "NOT_SCHEDULED";
     return receipt;
   }
+  const allowance = await options.openAllowance(runDate);
+  receipt.allowance = allowance;
+  if (!allowance || !allowance.enabled || allowance.maxCredits !== scheduled.maxCredits) {
+    receipt.stoppedBecause = "NO_ALLOWANCE";
+    return receipt;
+  }
+  try {
+    return await buyWeeklyPages(options, receipt, cells, now);
+  } finally {
+    await options.closeAllowance(allowance.allowanceId);
+  }
+}
+
+async function buyWeeklyPages(
+  options: ChartmetricBrokerOptions & { weekly: WeeklyStore }, receipt: WeeklyReceipt, cells: WeeklyCell[], now: Date,
+): Promise<WeeklyReceipt> {
+  const { runKey } = receipt;
 
   const state = new Map(cells.map((c) => [c.id, { cell: c, total: null as number | null, obtained: 0, target: c.plannedPages as number | null, blocked: null as string | null }]));
   let stop: WeeklyReceipt["stoppedBecause"] | null = null;
@@ -213,7 +261,8 @@ export async function runWeeklyAcquisition(
     const s = state.get(c.id)!;
     const target = s.target;
     const missing = Math.max(0, (target ?? c.plannedPages) - s.obtained);
-    receipt.cells.push({ cell: c.id, plannedPages: c.plannedPages, targetPages: target, pagesObtained: s.obtained, total: s.total, gap: missing });
+    receipt.cells.push({ cell: c.id, plannedPages: c.plannedPages, targetPages: target, pagesObtained: s.obtained, total: s.total, gap: missing,
+      truncatedPages: s.total === null ? 0 : Math.max(0, Math.ceil(s.total / CHARTMETRIC_DISCOVERY_MAX_LIMIT) - c.plannedPages) });
     if (missing > 0) receipt.gaps.push({ cell: c.id, missingPages: missing, reason: s.blocked ?? (receipt.coveragePhaseComplete ? "NOT_REACHED" : "COVERAGE_PHASE_INCOMPLETE") });
   }
   // A pure replay bought and observed nothing; it must not overwrite the summary of the run that did.

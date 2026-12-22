@@ -19,6 +19,10 @@
     {
       "path": "/api/cron/chartmetric-discovery-programme",
       "schedule": "0 6 * * 1"
+    },
+    {
+      "path": "/api/cron/chartmetric-weekly",
+      "schedule": "30 6 * * 5"
     }
   ],
   "git": {
