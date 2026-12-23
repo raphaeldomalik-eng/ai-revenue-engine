@@ -358,9 +358,12 @@ export function extractIndustryMentions(params: {
       if (relation) {
         let count = 0;
         // The section a link sits in is named by the last main heading before it.
-        const sections = [...html.matchAll(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/gi)].map((match) => ({ at: match.index, title: htmlToLines(match[1]!).join(" ").trim() }));
+        const sections = [...html.matchAll(/<h([123])\b[^>]*>([\s\S]*?)<\/h\1>/gi)].map((match) => ({ at: match.index, level: Number(match[1]), title: htmlToLines(match[2]!).join(" ").trim() }));
         for (const anchor of anchors(html)) {
-          if (NOT_ACT_SECTION.test(sections.findLast((section) => section.at < anchor.at)?.title ?? "")) continue;
+          // The section (h1 or h2) and any h3 block inside it, so a card heading never hides the section it sits in.
+          const section = sections.findLast((item) => item.level < 3 && item.at < anchor.at);
+          const block = sections.findLast((item) => item.level === 3 && item.at < anchor.at && item.at > (section?.at ?? -1));
+          if (NOT_ACT_SECTION.test(section?.title ?? "") || NOT_ACT_SECTION.test(block?.title ?? "")) continue;
           const name = cleanName(anchor.text);
           if (name.length < 2 || name.length > 60 || name.split(" ").length > 5 || NAV_WORDS.has(name.toLowerCase()) || !/[a-z]/i.test(name)) continue;
           let href: URL;

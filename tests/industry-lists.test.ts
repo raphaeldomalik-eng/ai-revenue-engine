@@ -194,3 +194,30 @@ test("a booking or label page takes no release block as its roster", () => {
   assert.ok(acts.every((act) => found.includes(act)), found);
   assert.ok(!titles.some((title) => found.includes(title)), found);
 });
+
+test("format headings and record links are not acts, and a heading that only starts like events is a roster", () => {
+  for (const heading of ["Singles", "Albums", "Vinyl", "New Music", "Now Available", "Our Records"]) {
+    assert.deepEqual(names("https://label.example/artists", block(heading, titles, at("music"))), [], heading);
+  }
+  for (const folder of ["album", "track", "releases-archive"]) {
+    const cards = `<ul>${titles.map((title) => `<li><a href="/${folder}/${at("x")(title).slice(3)}">${title}</a></li>`).join("")}</ul>`;
+    assert.deepEqual(names("https://label.example/artists", cards), [], folder);
+  }
+  for (const heading of ["Events Bands", "Gigs and Events Acts", "Shows Bands"]) {
+    assert.deepEqual(names("https://agency.example/artists", block(heading, acts, at("artists"))), acts, heading);
+  }
+});
+
+test("a release block under a third-level heading is not taken as a roster", () => {
+  const out = (word: string) => `https://links.example/${word.toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
+  for (const [level, heading] of [[3, "Releases"], [3, "Latest releases"], [2, "Singles"], [3, "Albums"]] as const) {
+    const links = titles.map((title) => `<li><a href="${out(title)}">${title}</a></li>`).join("");
+    const cards = titles.map((title) => `<h3>${title}</h3><a href="${out(title)}">${title}</a>`).join("");
+    for (const inner of [`<h${level}>${heading}</h${level}><ul>${links}</ul>`, `<h2>${heading}</h2>${cards}`]) {
+      const body = `<p>Invented Records is an independent record label.</p>${block("Artists", acts, at("artists"))}${inner}`;
+      const found = extract("https://agency.example/artists", body).mentions.map((mention) => JSON.stringify(mention)).join(" ");
+      assert.ok(acts.every((act) => found.includes(act)), `${heading}: ${found}`);
+      assert.ok(!titles.some((title) => found.includes(title)), `${heading}: ${found}`);
+    }
+  }
+});
