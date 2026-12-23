@@ -162,3 +162,14 @@ test("heavily indented markup and long picture labels give whole names, not cut 
   const pictured = acts.map((act) => `<li><a href="${own(act)}"><img alt="${gap}${act.split(" ").join(gap)}${gap}photo"></a></li>`).join("");
   assert.deepEqual(roster(`<h1>Roster</h1><ul>${pictured}</ul>`), acts);
 });
+
+// Invented roster where the pictures carry file names, as uploaded pictures often do.
+test("a picture file name is never a name, and a picture label counts only when the entry's own address agrees", () => {
+  const labels = ["IMG_4021.jpg", "Untitled design (3)", "DSC01234", "WhatsApp Image 2024-03-01", "Screenshot 12", "band-photo-final.png", "Press shot"];
+  const pictures = labels.map((label, i) => `<li><a href="/artists/act-${i}"><img alt="${label}"></a></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${pictures}</ul>`), []);
+  const named = acts.map((act, i) => `<li><a href="/artists/act-${i}"><img alt="IMG_40${i}.jpg"></a><a href="/artists/act-${i}">${act}</a></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${named}</ul>`), acts);
+  const logos = acts.map((act) => `<li><a href="${own(act)}"><img alt="${act} logo"></a></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${logos}</ul>`), acts);
+});

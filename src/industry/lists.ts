@@ -101,13 +101,16 @@ function tidy(text: string): string {
   return bare.replace(/[\u0000-\u001f\u007f]|\p{Surrogate}/gu, "").trim();
 }
 
+// What a camera or a design tool calls a picture. It is never the name of anyone, wherever it is written.
+const FILE_NAME = /\.(?:jpe?g|png|gif|webp|svg|heic|avif|tiff?|bmp)$|^(?:img|dsc[fn]?|dcim|pxl|mvimg)[-_ ]?\d|^(?:photo|image|picture|artboard|asset|layer|frame|screenshot|screen shot|whatsapp image)[-_ ]*\(?\d|^untitled(?: design)?(?:[-_ ]*\(?\d+\)?)?$/i;
+
 function plausibleName(value: string): boolean {
   if (value.length < 2 || value.length > 60 || !/[\p{L}\p{N}]/u.test(value)) return false;
   if (value.split(" ").length > 6) return false;
   // A code left undecoded means the name is not known.
   if (/&#?\w+;/.test(value) || /[@]|https?:|www\./i.test(value) || /(?:\+?\d[\s().-]*){7,}/.test(value)) return false;
   if (/[?:]$|\.\s+\S|…|\.\.\./.test(value)) return false;
-  return !NOT_A_NAME.test(value) && !DATE_ONLY.test(value);
+  return !NOT_A_NAME.test(value) && !DATE_ONLY.test(value) && !FILE_NAME.test(value);
 }
 
 type Entry = { headings: string[]; links: Array<{ href: string; text: string; labels: string[] }>; images: string[]; text: string; contactLink: boolean };
@@ -158,11 +161,14 @@ function isSubheading(item: { name: string; entry: Entry }, page: URL): boolean 
   return new Set(item.entry.links.map((link) => resolved(link.href, page.href)?.href).filter(Boolean)).size > 1;
 }
 
-// One name for one entry: its heading, else its link text, else its picture's description, else its own short text.
+// One name for one entry: its heading, else its link text, else its own short text. A picture's description is never
+// enough by itself: it counts only when the entry's own link address spells the same name.
 // A name the page cuts short is taken in full from the entry's own title, label or picture text, or not at all.
 function entryName(item: DomElement, entry: Entry): string | null {
   const full = [item.attrs.title, item.attrs["aria-label"], ...entry.links.flatMap((link) => link.labels), ...entry.images].filter((v): v is string => Boolean(v)).map(tidy);
-  const candidates = [...entry.headings, ...entry.links.map((link) => link.text), ...entry.images.map((alt) => alt.trim().replace(/ (?:photo|image|logo|artwork|cover)$/i, "")), entry.text].map(tidy);
+  const linked = new Set(entry.links.map((link) => slug(lastPart(link.href))).filter((part) => part.length > 1));
+  const pictured = entry.images.map((alt) => tidy(alt.trim().replace(/ (?:photo|image|logo|artwork|cover)$/i, ""))).filter((name) => linked.has(slug(name)));
+  const candidates = [...[...entry.headings, ...entry.links.map((link) => link.text)].map(tidy), ...pictured, tidy(entry.text)];
   for (const candidate of candidates) {
     const cut = /(?:…|\.\.\.)$/.exec(candidate);
     if (!cut) { if (plausibleName(candidate)) return candidate; continue; }
@@ -193,6 +199,11 @@ function resolved(href: string | null, base: string): URL | null {
 
 const slug = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, "and").replace(/[^\p{L}\p{N}]/gu, "");
 const hostOf = (url: URL) => url.hostname.replace(/^www\./, "");
+/** The last part of a link's address, as written words. */
+function lastPart(href: string): string {
+  const part = href.split(/[?#]/)[0]!.split("/").filter(Boolean).at(-1) ?? "";
+  try { return decodeURIComponent(part); } catch { return part; }
+}
 
 /** Does this link open the entry's own page on the same site? */
 function opensOwnPage(url: URL, page: URL, name: string, groupSize: number): boolean {
