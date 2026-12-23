@@ -7,7 +7,7 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
+import { cleanVenueNameCandidate, headingNamesSite, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
@@ -1291,7 +1291,8 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     // Keep the heading even when structured data already supplied the same site name.
     const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
     const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading, venueName);
-    if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", headingName);
+    if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)
+      && (venueName || headingNamesSite(headingName, title, doc.url))) addIdentity(out, doc, "explicitVenueName", headingName);
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash

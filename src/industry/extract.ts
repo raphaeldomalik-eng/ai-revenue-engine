@@ -16,6 +16,7 @@ import {
   type Assertion, type ExtractionResult, type IndustryKind, type IndustryMention, type IndustryRole, type PartyRef, type Relation, type Strength,
 } from "./contracts.ts";
 import { listeningIdentifiersFrom } from "./listening.ts";
+import { MAX_LISTED_NAMES, readListedNames } from "./lists.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
 export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null };
@@ -472,7 +473,11 @@ export function extractIndustryMentions(params: {
     ? params.documents.slice(0, 30).filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost).map((d) => ({ url: d.url, body: d.body ?? "" }))
     : [];
   const listening = listeningIdentifiersFrom(ownPages);
-  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) }, mentions, truncated };
+  const listed = sourceKind === "VENUE" ? [] : params.documents.slice(0, 30)
+    .filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost)
+    .flatMap((d) => readListedNames({ url: d.url, body: d.body }))
+    .slice(0, MAX_LISTED_NAMES);
+  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}), ...(listed.length ? { listed } : {}) }, mentions, truncated };
 }
 
 export function domainOf(url: string | null) { return domainKeyFor(url); }

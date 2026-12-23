@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { domainKeyFor, subjectSlug } from "../pipeline/identity.ts";
 import type { ListeningIdentifier } from "./listening.ts";
+import type { ListedName } from "./lists.ts";
 
 export const INDUSTRY_KINDS = ["PERSON", "ORGANISATION", "CREATIVE_ENTITY", "VENUE"] as const;
 export type IndustryKind = (typeof INDUSTRY_KINDS)[number];
@@ -61,6 +62,9 @@ export type SourceProfile = {
   // Listening profiles an artist links from its own pages (src/industry/listening.ts). Absent on retained results
   // extracted before this field existed.
   listening?: ListeningIdentifier[];
+  // Names repeated on the source's own roster, line-up or releases pages (src/industry/lists.ts). No relationship
+  // is asserted by a listing. Never set for a venue.
+  listed?: ListedName[];
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };

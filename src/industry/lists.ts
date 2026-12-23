@@ -1,0 +1,114 @@
+// Reads repeated lists (cards, list items, headed blocks) on a page whose address says what the list is:
+// a roster, a line-up or a releases page. A listed name asserts no relationship: it only says "this page
+// lists this". Whether the site's organisation manages, books or releases the name is decided elsewhere,
+// and only from a stated role. When unsure the reader returns nothing.
+import { elements, parseHtml, precedingHeading, textContent, type DomElement } from "../nexus/source-discovery/dom.ts";
+
+export type ListKind = "roster" | "lineup" | "releases";
+export type ListedName = { kind: ListKind; name: string; url: string | null; sourceUrl: string };
+
+export const MAX_LISTED_NAMES = 200;
+// Fewer repeats than this is as likely a few teaser cards or buttons as a list.
+const MIN_ITEMS = 4;
+
+const PATHS: Array<[ListKind, RegExp]> = [
+  ["roster", /^(?:(?:our|the)-)?(?:roster|artists?|acts|clients|talent)(?:-roster)?$/i],
+  ["lineup", /^(?:line-?up|(?:festival|20\d\d)-line-?up|line-?up-20\d\d)$/i],
+  ["releases", /^(?:(?:our-|latest-)?releases|discography|catalogue|catalog)$/i],
+];
+
+/** The list a page's address announces, from any one path segment ("/our-artists/", "/line-up/friday"). */
+export function listPageKind(url: string): ListKind | null {
+  let segments: string[];
+  try { segments = new URL(url).pathname.split("/").filter(Boolean); } catch { return null; }
+  // A single item's own page under a list ("/artists/some-act") lists other things, not the list.
+  if (segments.length > 1 && segments.slice(0, -1).some((part) => PATHS.some(([, re]) => re.test(part)))) {
+    const last = segments[segments.length - 1]!;
+    if (!/^(?:\d{1,3}|[a-z]|a-z|all|current|20\d\d|friday|saturday|sunday)$/i.test(last)) return null;
+  }
+  for (const segment of segments) for (const [kind, re] of PATHS) if (re.test(segment.replace(/\.(?:html?|php|aspx)$/i, ""))) return kind;
+  return null;
+}
+
+const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "script", "style", "template", "noscript", "head"]);
+const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
+const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|staff)\b/i;
+const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z)$/i;
+const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:friday|saturday|sunday)$/i;
+const SOCIAL_HOST = /(?:^|\.)(?:instagram|facebook|twitter|x|tiktok|youtube)\.com$/i;
+
+function inChrome(element: DomElement): boolean {
+  for (let node: DomElement | null = element; node; node = node.parent) {
+    if (CHROME_TAGS.has(node.tag)) return true;
+    if (node.tag !== "body" && node.tag !== "html" && CHROME_HINT.test(`${node.attrs.class ?? ""} ${node.attrs.id ?? ""} ${node.attrs.role ?? ""}`)) return true;
+  }
+  return false;
+}
+
+function plausibleName(value: string): boolean {
+  const name = value.trim();
+  if (name.length < 2 || name.length > 60 || !/[\p{L}\p{N}]/u.test(name)) return false;
+  if (name.split(/\s+/).length > 6) return false;
+  if (/[@]|https?:|www\./i.test(name) || /(?:\+?\d[\s().-]*){7,}/.test(name)) return false;
+  if (/[?:]$|\.\s+\S|…$/.test(name)) return false;
+  return !NOT_A_NAME.test(name) && !DATE_ONLY.test(name);
+}
+
+// One name for one item: its heading, else its link text, else its picture's description, else its own short text.
+function itemName(item: DomElement): { name: string; href: string | null } | null {
+  const links = elements(item, (e) => e.tag === "a" && Boolean(e.attrs.href));
+  if (item.tag === "a" && item.attrs.href) links.unshift(item);
+  const candidates = [
+    ...elements(item, (e) => /^h[1-6]$/.test(e.tag)).map((e) => textContent(e)),
+    ...links.map((e) => textContent(e)),
+    ...elements(item, (e) => e.tag === "img").map((e) => (e.attrs.alt ?? "").replace(/\s+(?:photo|image|logo|artwork|cover)$/i, "").trim()),
+    textContent(item),
+  ];
+  const name = candidates.map((text) => text.replace(/\s+/g, " ").trim()).find(plausibleName);
+  return name ? { name, href: links[0]?.attrs.href ?? null } : null;
+}
+
+function resolved(href: string | null, base: string): string | null {
+  if (!href || href.startsWith("#")) return null;
+  try {
+    const url = new URL(href, base);
+    return (url.protocol === "https:" || url.protocol === "http:") && !SOCIAL_HOST.test(url.hostname) ? url.href : null;
+  } catch { return null; }
+}
+
+const signature = (element: DomElement) => `${element.tag}.${(element.attrs.class ?? "").split(/\s+/).filter((c) => c && !/\d|first|last|odd|even|active/i.test(c)).sort().join(".")}`;
+
+export function readListedNames(document: { url: string; body?: string | null }): ListedName[] {
+  const kind = listPageKind(document.url);
+  if (!kind || !document.body) return [];
+  const root = parseHtml(document.body);
+  const found = new Map<string, ListedName>();
+  for (const container of [root, ...elements(root, () => true)]) {
+    const groups = new Map<string, DomElement[]>();
+    for (const child of container.children) {
+      if (child.type !== "element" || CHROME_TAGS.has(child.tag)) continue;
+      const key = signature(child);
+      groups.set(key, [...(groups.get(key) ?? []), child]);
+    }
+    for (const group of groups.values()) {
+      if (group.length < MIN_ITEMS || inChrome(group[0]!)) continue;
+      // Paragraphs and headings of running text repeat too; they are a list only when each one is a link.
+      if (/^(?:p|h[1-6]|br|span)$/.test(group[0]!.tag) && !group.every((item) => elements(item, (e) => e.tag === "a").length)) continue;
+      const heading = precedingHeading(root, group[0]!);
+      if (heading && OTHER_SECTION.test(textContent(heading))) continue;
+      const items = group.map(itemName);
+      const named = items.filter((item): item is NonNullable<typeof item> => Boolean(item));
+      // Most members of a real list carry a name; layout rows and filter buttons mostly do not.
+      if (named.length < MIN_ITEMS || named.length * 2 < group.length) continue;
+      const newsLinks = named.filter((item) => item.href && /\/(?:news|blog|posts?|articles?|20\d\d\/\d\d)\//i.test(item.href)).length;
+      if (newsLinks * 2 >= named.length) continue;
+      for (const item of named) {
+        const key = item.name.toLowerCase();
+        if (found.has(key)) continue;
+        if (found.size >= MAX_LISTED_NAMES) return [...found.values()];
+        found.set(key, { kind, name: item.name, url: resolved(item.href, document.url), sourceUrl: document.url });
+      }
+    }
+  }
+  return [...found.values()];
+}

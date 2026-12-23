@@ -56,3 +56,22 @@ export function isFurnitureHeading(heading: string | null | undefined): boolean 
 export function isAdvicePageUrl(url: string): boolean {
   try { return /(?:^|\/)(?:guides?|faqs?|blogs?|news|articles?|advice|how-to|tips|insights?)(?:\/|-|$)|capacity-guide/i.test(new URL(url).pathname); } catch { return false; }
 }
+
+/** Words that a headline, a status page and a site title share without naming anyone. */
+const EMPTY_WORDS = new Set("the and for with from our your new all home homepage welcome about contact us news blog official website site page music live events under maintenance coming soon".split(" "));
+const nameWords = (value: string) => value.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter((word) => word.length >= 3 && !EMPTY_WORDS.has(word));
+
+/**
+ * Where no subject name is held, a page heading is kept as a name only if the site's own title or web address
+ * bears it out: it shares a real word with the title, or the address contains it ("Lantern Live" on lanternlive.example).
+ */
+export function headingNamesSite(heading: string, title: string | null | undefined, url: string): boolean {
+  // With no title there is nothing to contradict the heading: it is the only name the page offers.
+  if (!title?.trim()) return true;
+  const words = nameWords(heading);
+  if (!words.length) return false;
+  const titled = new Set(nameWords(title ?? ""));
+  let host = "";
+  try { host = new URL(url).hostname.replace(/^www\./, "").split(".")[0]!.replace(/[^a-z0-9]/g, ""); } catch { /* no address to compare */ }
+  return words.some((word) => titled.has(word) || (word.length >= 4 && host.includes(word)));
+}
