@@ -1150,7 +1150,7 @@ export function extractFromFetchedDocuments(documents: FetchedDocument[], reques
   const isCalendar = (document: FetchedDocument) => document.kind === "CALENDAR" || /text\/calendar/i.test(document.contentType ?? "") || /(?:\.ics|[?&]format=ical)(?:$|&)/i.test(document.url);
   const resources = extractResourcesFromDocuments(documents.filter((document) => !isCalendar(document)), requestedExtractors, venueName);
   const events = requestedExtractors.includes("EVENTS")
-    ? extractEventsFromDocuments(documents.filter((document) => document.kind !== "PDF"))
+    ? extractEventsFromDocuments(documents.filter((document) => document.kind !== "PDF"), { venueName })
     : { eventCandidates: [], warnings: [], evidenceRefs: [] };
   return {
     ...resources,

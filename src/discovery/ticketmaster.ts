@@ -79,7 +79,9 @@ export function mapTicketmasterEvent(event: TicketmasterEvent, scope: Pick<Disco
     const name = text(item?.name);
     return name ? [{ name: name.slice(0, 200), provider: "TICKETMASTER" as const, providerId: text(item?.id) }] : [];
   }).filter((item, index, all) => all.findIndex((other) => other.name === item.name) === index).slice(0, 5);
-  const countryCode = text(venue?.country?.countryCode)?.toUpperCase() ?? scope.market;
+  // The provider's venue record only; the scope market is where we searched, not where the venue is.
+  const rawCountry = text(venue?.country?.countryCode)?.toUpperCase();
+  const countryCode = rawCountry && /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : null;
   const rawStatus = text(event.dates?.status?.code);
   return {
     sourceKind: "PROVIDER",
@@ -109,7 +111,7 @@ export function mapTicketmasterEvent(event: TicketmasterEvent, scope: Pick<Disco
     evidenceRef: `provider:ticketmaster:event:${externalId}`,
     // Same provider record + same material facts = same evidence; changed facts are new evidence.
     fingerprint: sha(`ticketmaster:${externalId}:${localDate}:${startAt ?? ""}:${rawStatus ?? ""}:${venue?.id ?? ""}`, 48),
-    market: countryCode.length === 2 ? countryCode : scope.market,
+    market: countryCode ?? scope.market,
     observedAt,
   };
 }

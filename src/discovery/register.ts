@@ -141,6 +141,8 @@ export async function registerEvents(params: {
       venueLabel: venue.label,
       locality: venue.locality,
       market: event.market,
+      // ISO-2 from the page or the provider's venue record, or null (unknown). Never the scope market.
+      venueCountryCode: venue.countryCode ?? null,
       latitude: venue.latitude,
       longitude: venue.longitude,
       scopeKey: context.scopeKey,

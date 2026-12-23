@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { tags } from "../html.ts";
+import { tags, visibleText } from "../html.ts";
 import { canonicalHttpsUrl } from "../network.ts";
 import type { FetchedDocument } from "../types.ts";
 import {
@@ -62,7 +62,8 @@ export type EventEvidence = {
   sourcePageUrl: string;
   venueText: string | null;
   venueLocality?: string | null;
-  venueCountryCode?: string | null;
+  /** ISO-2 of the venue, or null when no evidence names it. Never taken from the market or scope. */
+  venueCountryCode: string | null;
   startAt: string;
   endAt: string | null;
   timezone: string | null;
@@ -105,6 +106,23 @@ function normaliseCountryCode(raw: string | null): string | null {
   const trimmed = raw.trim();
   if (/^[A-Za-z]{2}$/.test(trimmed)) return trimmed.toUpperCase() === "UK" ? "GB" : trimmed.toUpperCase();
   return COUNTRY_NAME_TO_ISO[trimmed.toLowerCase()] ?? null;
+}
+
+/** A real UK postcode: an existing postcode area (so not JE, GY or IM), capitals only, and no C, I, K, M, O or V in the last two letters. */
+const UK_POSTCODE = /\b(?:AB|AL|B|BA|BB|BD|BH|BL|BN|BR|BS|BT|CA|CB|CF|CH|CM|CO|CR|CT|CV|CW|DA|DD|DE|DG|DH|DL|DN|DT|DY|E|EC|EH|EN|EX|FK|FY|G|GL|GU|HA|HD|HG|HP|HR|HS|HU|HX|IG|IP|IV|KA|KT|KW|KY|L|LA|LD|LE|LL|LN|LS|LU|M|ME|MK|ML|N|NE|NG|NN|NP|NR|NW|OL|OX|PA|PE|PH|PL|PO|PR|RG|RH|RM|S|SA|SE|SG|SK|SL|SM|SN|SO|SP|SR|SS|ST|SW|SY|TA|TD|TF|TN|TQ|TR|TS|TW|UB|W|WA|WC|WD|WF|WN|WR|WS|WV|YO|ZE)\d[A-Z\d]?[ ]?\d[ABD-HJLNP-UW-Z]{2}\b/;
+
+/** A country the venue text itself names: a UK postcode, or a final ", Country" segment from the known list. Otherwise null. */
+function countryFromVenueText(raw: string | null): string | null {
+  if (!raw) return null;
+  if (UK_POSTCODE.test(raw)) return "GB";
+  const last = raw.split(",").at(-1)?.trim().toLowerCase();
+  return raw.includes(",") && last ? COUNTRY_NAME_TO_ISO[last] ?? null : null;
+}
+
+/** GB when the page itself shows a UK postal address. Used only for a venue's own site and an event that inherits that venue. */
+function ukAddressOnPage(document: FetchedDocument | undefined): string | null {
+  if (!document || (document.kind && document.kind !== "HTML")) return null;
+  return UK_POSTCODE.test(visibleText(document.body)) ? "GB" : null;
 }
 
 function cleanLocality(raw: string | null): string | null {
@@ -150,7 +168,7 @@ function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument
     sourcePageUrl: document.url,
     venueText: stable.venueText,
     ...(venueLocality ? { venueLocality } : {}),
-    ...(venueCountryCode ? { venueCountryCode } : {}),
+    venueCountryCode,
     startAt,
     endAt: stable.endAt,
     timezone: text(node.timezone),
@@ -173,7 +191,7 @@ function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument
   return { event, identity };
 }
 
-export function extractEventsFromDocuments(documents: FetchedDocument[]): { eventCandidates: EventEvidence[]; warnings: string[]; evidenceRefs: string[] } {
+export function extractEventsFromDocuments(documents: FetchedDocument[], options: { venueName?: string } = {}): { eventCandidates: EventEvidence[]; warnings: string[]; evidenceRefs: string[] } {
   const candidates: EventEvidence[] = [];
   const warnings: string[] = [];
   const evidenceRefs: string[] = [];
@@ -311,6 +329,7 @@ export function extractEventsFromDocuments(documents: FetchedDocument[]): { even
       prior.timezone ??= candidate.timezone;
       prior.endAt ??= candidate.endAt;
       prior.venueText ??= candidate.venueText;
+      prior.venueCountryCode ??= candidate.venueCountryCode;
       if (!prior.performers.length) prior.performers = candidate.performers;
       prior.ticketUrl ??= candidate.ticketUrl;
       prior.ticketDomain ??= candidate.ticketDomain;
@@ -319,7 +338,11 @@ export function extractEventsFromDocuments(documents: FetchedDocument[]): { even
     }
     unique.set(candidate.sourceEventUrl === candidate.sourcePageUrl ? fallbackIdentity : identity, candidate);
   }
+  const ownVenue = options.venueName ? normalizeComparable(options.venueName) : "";
   for (const event of unique.values()) {
+    const inheritsOwnVenue = Boolean(ownVenue) && (!event.venueText || normalizeComparable(event.venueText) === ownVenue);
+    event.venueCountryCode ??= countryFromVenueText(event.venueText)
+      ?? (inheritsOwnVenue ? ukAddressOnPage(documents.find((document) => document.url === event.sourcePageUrl)) : null);
     event.sourceFingerprint = createHash("sha256").update(JSON.stringify({
       sourceEventUrl: event.sourceEventUrl, sourceExternalId: event.sourceExternalId ?? null,
       title: normalizeComparable(event.title), startAt: new Date(event.startAt).toISOString(),
@@ -335,7 +358,7 @@ export function extractEventsFromDocuments(documents: FetchedDocument[]): { even
 
 function blankEvent(title: string, startAt: string, eventUrl: string, document: FetchedDocument): EventEvidence {
   return {
-    title, sourceEventUrl: eventUrl, sourcePageUrl: document.url, venueText: null,
+    title, sourceEventUrl: eventUrl, sourcePageUrl: document.url, venueText: null, venueCountryCode: null,
     startAt, endAt: null, timezone: null, eventStatus: null, description: null,
     organiser: null, performers: [], sourceCategory: null, ticketUrl: null,
     ticketDomain: null, priceText: null, ageRestriction: null, eventImageUrl: null,

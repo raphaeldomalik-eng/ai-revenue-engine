@@ -147,7 +147,8 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
         label: venueLabel.slice(0, 300),
         subjectKey: venueSite && (!candidate.venueText || candidate.venueText === subject?.label) ? subject!.subjectKey : null,
         locality: candidate.venueLocality ?? (venueSite ? subject?.locality ?? null : null),
-        countryCode: candidate.venueCountryCode ?? (venueSite ? context.market : null),
+        // Only what the page named; the scope market is where we looked, not where the venue is.
+        countryCode: candidate.venueCountryCode ?? null,
         postalCode: null,
         latitude: null,
         longitude: null,
