@@ -501,7 +501,13 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
     if (registrableDomain(match[2]!) === site && !cleaned.toLowerCase().includes(match[1]!.toLowerCase())) own.add(match[1]!);
   }
   return own.size ? `${cleaned}<p>${[...own].join(" ")}</p>` : cleaned;
-}function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
+}// An address ends in a letter or digit of its domain, so punctuation typed after it in a mailto link is not part of it.
+const mailtoRecipient = (href: string) => {
+  let value = href.slice(7).split("?")[0] ?? "";
+  try { value = decodeURIComponent(value); } catch { /* keep as written */ }
+  return value.trim().replace(/[\/.,;:>]+$/, "");
+};
+function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
   // Commented-out markup is not published on the page (2026-12-13: a retired number kept in <!-- --> beside the live one).
   // A labelled mailto can point to a different mailbox. Neither side of
   // that link proves routing. Keep independent occurrences on this or other
@@ -511,9 +517,7 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
       const href = attributes(attrs).href?.trim();
       const label = visibleText(inner).trim().toLowerCase();
       if (!href || !/^mailto:/i.test(href) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(label)) return anchor;
-      let recipient = href.slice(7).split("?")[0]!;
-      try { recipient = decodeURIComponent(recipient); } catch { /* compare the raw destination */ }
-      if (recipient.trim().toLowerCase() === label) return anchor;
+      if (mailtoRecipient(href).toLowerCase() === label) return anchor;
       out.warnings.push("MAILTO_LABEL_CONFLICT: conflicting email link excluded from contact selection.");
       return " ";
     }) };
@@ -536,8 +540,7 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
   for (const anchor of hrefTags(doc.body)) {
     const href = (anchor.attrs.href ?? "").trim(); const label = visibleText(anchor.inner);
     if (/^mailto:/i.test(href)) {
-      let email = href.slice(7).split("?")[0] ?? "";
-      try { email = decodeURIComponent(email); } catch { /* keep raw */ }
+      const email = mailtoRecipient(href);
       const anchorIndex=doc.body.toLowerCase().indexOf(href.toLowerCase());
       const fallback=anchorIndex>=0?`${emailSurface(doc.body.slice(Math.max(0,anchorIndex-2000),anchorIndex))} ${email}`:'';
       const context = `${label} ${aroundEmail(emailText, email)||aroundEmail(fallback,email)}`.trim();
