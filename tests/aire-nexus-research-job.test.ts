@@ -365,3 +365,26 @@ test("the job's subject type reaches the queued work; unknown types queue nothin
   assert.deepEqual([refusal.status, refusal.body.state, refusal.body.reason], [422, "REFUSED", "RESEARCH_JOB_SUBJECT_TYPE_UNKNOWN"]);
   assert.equal((await rows(db, "select count(*)::int as n from aire_pipeline_work_item"))[0].n, 6);
 });
+
+test("a site first read as an artist and now sent as a company is read again under the same identity", async () => {
+  const { call, db, executed } = await setup();
+  const site = { url: "https://invented-collective.example/", type: "ROSTER_SITE", objective: "ROSTER" };
+  const send = async (jobKey: string, category: string) => (await call(signed(job({
+    jobKey, idempotencyKey: `nexus-research:${jobKey}:1`, source: site,
+    subject: { refs: [], name: "Invented Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+
+  assert.equal((await send("1".repeat(32), "artist")).state, "ACCEPTED");
+  assert.equal((await run()).body.claimed, 1);
+  await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("2".repeat(32), "company")).state, "ACCEPTED");
+  assert.equal((await run()).body.claimed, 1);
+  assert.equal(executed.length, 2, "read again, not replayed");
+  const work = await rows(db, "select subject_key, subject_entity_type, result_summary from aire_pipeline_work_item where depth = 0 order by created_at");
+  assert.deepEqual(work.map((w) => w.subject_entity_type), ["CREATIVE_ENTITY", "ORGANISATION"]);
+  assert.equal(work[1].subject_key, work[0].subject_key, "one identity");
+  assert.equal(work[1].result_summary.replayed, false);
+  const sales = await rows(db, "select commercial_disposition->>'fit' as fit, commercial_disposition->>'readiness' as readiness from aire_pipeline_observation");
+  assert.ok(sales.every((s) => s.fit === "NOT_RELEVANT" && s.readiness === "NONE"), JSON.stringify(sales));
+});

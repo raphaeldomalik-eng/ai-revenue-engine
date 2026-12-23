@@ -58,7 +58,9 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
   // A declared music organisation (label, agency, radio and so on) is read for its shows and events too.
   const extractors = [...new Set(item.payload.declaredSubjectType ? [...requested, "EVENTS"] : requested)].sort();
   const freshnessBucket = Math.floor(now.getTime() / (item.freshness_hours * 3_600_000));
-  const idempotencyKey = uuidFrom(`aire-pipeline:${item.subject_key}:${verifiedSourceUrl}:${extractors.join(",")}:${freshnessBucket}`);
+  // A declared organisation type is part of the key, so a result read as something else is never replayed for it.
+  const readAs = typeof item.payload.declaredSubjectType === "string" ? `:${item.payload.declaredSubjectType}` : "";
+  const idempotencyKey = uuidFrom(`aire-pipeline:${item.subject_key}:${verifiedSourceUrl}:${extractors.join(",")}:${freshnessBucket}${readAs}`);
   const venueName = typeof item.payload.venueName === "string" && item.payload.venueName.trim() ? item.payload.venueName.trim() : null;
   return {
     contractVersion: CONTRACTS.SOURCE_DISCOVERY_REQUEST,

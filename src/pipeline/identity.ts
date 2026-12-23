@@ -27,6 +27,8 @@ export type IdentityResolution = {
   matchedBy: "CANONICAL_ID" | "EXTERNAL_REF" | "DOMAIN" | "NAME_LOCALITY" | null;
   conflictingCanonicalIds: string[];
   freshResult: IdentityLookup["latestResult"];
+  // What the matched subject was recorded as, when an earlier observation was matched.
+  previousEntityType?: string;
 };
 
 // Shared with the industry catalogue so its name keys match pipeline subject keys exactly.
@@ -80,6 +82,7 @@ export function resolveIdentity(observation: ObservationInput, lookup: IdentityL
       identityState: "DUPLICATE_OBSERVATION",
       canonicalEntityId,
       duplicateOf: hit.observationId,
+      previousEntityType: hit.subjectEntityType,
       matchedBy: KEY_STRENGTH[hit.subjectKey.split(":")[0]!] ?? null,
       conflictingCanonicalIds: [],
       freshResult,

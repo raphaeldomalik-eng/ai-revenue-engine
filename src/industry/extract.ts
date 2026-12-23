@@ -411,7 +411,7 @@ export function extractIndustryMentions(params: {
       }
       const organiser = event.organiser ? listedName(event.organiser, sourceLabel) : null;
       if (organiser && organiser.length >= 3) {
-        link(party(organiser, "ORGANISATION", ["PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
+        link(party(organiser, "ORGANISATION", [sourceKind === "ORGANISATION" ? "EVENT_ORGANISER" : "PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
       }
     } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
       link(party(cleanName(event.venueText), "VENUE", ["VENUE"], { locality: event.venueLocality ?? null }), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);

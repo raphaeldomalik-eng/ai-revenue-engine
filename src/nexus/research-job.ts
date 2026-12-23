@@ -39,7 +39,8 @@ type SubjectKind = {
 const organisation = (declaredType: string, ...roles: string[]): SubjectKind => ({ entityType: "ORGANISATION", businessType: null, roles, declaredType });
 const VENUE: SubjectKind = { entityType: "VENUE", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"], declaredType: null };
 const ARTIST: SubjectKind = { entityType: "CREATIVE_ENTITY", businessType: null, roles: ["ARTIST"], declaredType: null };
-const FESTIVAL = organisation("FESTIVAL", "FESTIVAL_ORGANISER");
+// A festival is not its organiser: an organiser is recorded only when the festival's own pages name one.
+const FESTIVAL = organisation("FESTIVAL", "FESTIVAL");
 const PROMOTER = organisation("PROMOTER", "PROMOTER");
 const LABEL = organisation("RECORD_LABEL", "RECORD_LABEL");
 const AGENCY = organisation("BOOKING_AGENCY", "BOOKING_AGENCY");

@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 import { normaliseFirstPartyEvents } from "../src/discovery/first-party.ts";
 import { researchJobIntake } from "../src/nexus/research-job.ts";
+import { validateObservation } from "../src/pipeline/contracts.ts";
+import { resolveIdentity } from "../src/pipeline/identity.ts";
+import { routeObservation } from "../src/pipeline/routing.ts";
 
 const JOB_KEY = "b".repeat(32);
 const job = (category: unknown, sourceType?: string) => ({
@@ -17,7 +20,7 @@ const job = (category: unknown, sourceType?: string) => ({
 const TYPES: Array<[string, string | undefined, string, string[], string | null]> = [
   ["venue", "VENUE_CALENDAR", "VENUE", ["LIVE_MUSIC"], null],
   ["artist", "ARTIST_SITE", "CREATIVE_ENTITY", ["ARTIST"], null],
-  ["festival", "FESTIVAL_SITE", "ORGANISATION", ["FESTIVAL_ORGANISER"], "FESTIVAL"],
+  ["festival", "FESTIVAL_SITE", "ORGANISATION", ["FESTIVAL"], "FESTIVAL"],
   ["promoter", undefined, "ORGANISATION", ["PROMOTER"], "PROMOTER"],
   ["company", "PROMOTER_CALENDAR", "ORGANISATION", ["PROMOTER"], "PROMOTER"],
   ["company", "ROSTER_SITE", "ORGANISATION", [], "ROSTER_ORGANISATION"],
@@ -123,4 +126,24 @@ test("an organisation is never filled in as a performer, and a venue never as an
   // A venue's own site may take the act from the title, but never its own name.
   assert.deepEqual(events("VENUE", [], "Invented Subject").performers, []);
   assert.deepEqual(events("CREATIVE_ENTITY", []).performers.map((p) => p.name), ["Invented Subject"]);
+});
+
+test("no subject type in a music research job is marked for sales", () => {
+  for (const [category, sourceType] of TYPES) {
+    const intake = researchJobIntake(job(category, sourceType));
+    const observation = validateObservation(intake.observation);
+    const route = routeObservation(observation, resolveIdentity(observation, { matches: [], latestResult: null }));
+    const { fit, productLenses, readiness } = route.commercialDisposition;
+    assert.deepEqual({ fit, productLenses, readiness }, { fit: "NOT_RELEVANT", productLenses: [], readiness: "NONE" }, `${category}/${sourceType ?? "-"}`);
+    assert.equal(route.work?.purpose, "SOURCE_DISCOVERY", category);
+  }
+});
+
+test("a festival records an organiser only when its pages name one", () => {
+  const unnamed = read("ORGANISATION", "FESTIVAL", [], listing);
+  assert.ok(!unnamed.mentions.some((m) => m.relation === "ORGANISES"));
+  assert.ok(!unnamed.source.roles.includes("EVENT_ORGANISER"));
+  const named = read("ORGANISATION", "FESTIVAL", [], [{ ...listing[0]!, organiser: "Lantern Events" as never }]);
+  const organises = named.mentions.filter((m) => m.relation === "ORGANISES");
+  assert.deepEqual(organises.map((m) => [(m.from as any).name, (m.from as any).roles]), [["Lantern Events", ["EVENT_ORGANISER"]]]);
 });
