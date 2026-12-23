@@ -1,7 +1,7 @@
 import test,{after,before} from 'node:test';import assert from 'node:assert/strict';
 import type {AddressInfo} from 'node:net';
 import type {Server} from 'node:http';
-import {createDirectoryRenderServer,missingRenderServerEnv,releaseVersion,receiptCounts,DIRECTORY_EXECUTE_PATH,DIRECTORY_VERIFY_PATH,HEALTH_PATH,type RenderServerOptions} from '../scripts/directory-render-server.ts';
+import {createDirectoryRenderServer,missingRenderServerEnv,releaseVersion,receiptCounts,DIRECTORY_EXECUTE_PATH,DIRECTORY_VERIFY_PATH,DIRECTORY_OUTCOME_PATH,HEALTH_PATH,type RenderServerOptions} from '../scripts/directory-render-server.ts';
 import type {SourceDiscoveryExecutorOptions} from '../src/nexus/executor.ts';
 import type {RenderAdapter} from '../src/nexus/source-discovery/render.ts';
 
@@ -13,7 +13,8 @@ const calls:Call[]=[];
 const logs:string[]=[];
 let gate:Promise<void>|null=null;
 const okBody={result:{crawl:{observability:{renderedPages:2}},nested:[{renderedPages:1}]},receipt:{actualHttpRequestsKnown:5}};
-const server=createDirectoryRenderServer({env,renderAdapter,maxBodyBytes:1024,log:line=>logs.push(line),browserStats:()=>({launched:true,restarts:3}),diskFreeMb:()=>1234,
+const outcomeReads:string[]=[];
+const server=createDirectoryRenderServer({handleOutcome:async(request)=>{outcomeReads.push(await request.text());return Response.json({outcome:'UNKNOWN'});},env,renderAdapter,maxBodyBytes:1024,log:line=>logs.push(line),browserStats:()=>({launched:true,restarts:3}),diskFreeMb:()=>1234,
  handle:async(request,handlerEnv,options)=>{calls.push({route:'execute',body:await request.text(),signature:request.headers.get('x-nexus-signature'),cacheOnly:request.headers.get('x-nexus-cache-only'),options,env:handlerEnv});if(gate)await gate;return Response.json(okBody,{headers:{'retry-after':'7','set-cookie':'x=1'}});},
  handleVerify:async(request,handlerEnv,adapter)=>{calls.push({route:'verify',body:await request.text(),signature:request.headers.get('x-nexus-signature'),cacheOnly:request.headers.get('x-nexus-cache-only'),adapter,env:handlerEnv});if(gate)await gate;return Response.json({ok:'verify'});}});
 let base='';
@@ -146,4 +147,17 @@ test('one JSON log line per served request: route, status, duration, counts and 
  }
  const execute=logs.map(l=>JSON.parse(l)).find(e=>e.route==='directory-execute'&&e.status===200);
  assert.equal(execute.crawlRequests,5);assert.equal(execute.renderedPages,3);
+});
+
+test('the outcome route answers while a visit holds the slot, and runs no visit handler',async()=>{
+ let release!:()=>void;gate=new Promise<void>(resolve=>{release=resolve});
+ const before=calls.length;
+ const first=post('{"first":true}',DIRECTORY_EXECUTE_PATH);
+ await waitFor(before+1);
+ const read=await post('{"marker":"outcome-body"}',DIRECTORY_OUTCOME_PATH);
+ assert.equal(read.status,200);assert.deepEqual(await read.json(),{outcome:'UNKNOWN'});
+ assert.equal(outcomeReads.at(-1),'{"marker":"outcome-body"}');
+ assert.equal(calls.length,before+1);
+ assert.equal((await fetch(base+DIRECTORY_OUTCOME_PATH)).status,404);
+ release();gate=null;await first;
 });
