@@ -14,6 +14,7 @@ import { registerEvents, type RegisterSummary } from "../discovery/register.ts";
 import type { DiscoveryStore } from "../discovery/store.ts";
 import { extractIndustryMentions } from "../industry/extract.ts";
 import { processIndustryExtraction, type IndustrySummary } from "../industry/process.ts";
+import { holdLease, LONGEST_HELD_MS } from "./hold.ts";
 import type { IndustryStore } from "../industry/store.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
 import { resultStoreTerminalUrlHistory } from "../nexus/source-discovery/terminal-url-history.ts";
@@ -99,7 +100,7 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
 export const readsListPages = (item: Pick<WorkItem, "originating_product" | "subject_entity_type">) =>
   item.originating_product === "prestige_nexus" && item.subject_entity_type !== "VENUE";
 
-async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary): Promise<RegisterSummary | undefined> {
+async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary, claimLost: () => boolean): Promise<RegisterSummary | undefined> {
   if (!deps.discovery || !result.eventCandidates.length) return undefined;
   const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
   const context = {
@@ -125,6 +126,7 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
     discovery: deps.discovery,
     events,
     context,
+    claimLost,
     // Performer sites the crawl expansion already routed are linked, not routed a second time.
     knownPerformerSubjects: new Map((expansion.performerSubjects ?? []).map((entry) => [entry.performer, entry.subjectKey])),
     expansion: item.expansion_budget_id && item.depth < maxDepth
@@ -177,23 +179,8 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
   }
 }
 
-// A read can outlast the lease (many slow requests). Without renewal a second RUN would claim the same item and visit
-// the site while the first was still reading it. A read stops once its claim is lost: refused at renewal, not renewed
-// for a whole lease, or held for the longest a read may take.
-export const LONGEST_HELD_MS = 30 * 60_000;
+export { LONGEST_HELD_MS };
 
-function holdLease(renew: () => Promise<unknown>, leaseMs: number, everyMs: number, longestMs: number) {
-  const started = Date.now();
-  let renewed = started, lost = false;
-  const beat = setInterval(() => {
-    if (Date.now() - started > longestMs) { lost = true; clearInterval(beat); return; }
-    renew().then(() => { renewed = Date.now(); }, (error) => { if ((error as { code?: string }).code === "AIRE_PIPELINE_LEASE_LOST") lost = true; });
-  }, Math.max(5, everyMs));
-  return {
-    claimLost: () => lost || Date.now() - renewed > leaseMs || Date.now() - started > longestMs,
-    release: () => clearInterval(beat),
-  };
-}
 async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<{ outcome: WorkOutcome; replayed: boolean; expansion?: ExpansionSummary; events?: RegisterSummary; industry?: IndustrySummary | { failed: string } }> {
   const now = deps.now?.() ?? new Date();
   const request = sourceDiscoveryRequestFor(item, now);
@@ -204,13 +191,17 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
 
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
   let documents: FetchedDocument[] = [];
+  // Held until everything found has been registered; each renewal records the stage reached.
+  let stage: Record<string, unknown> = { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed };
   const claim = holdLease(
-    () => deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed }, leaseSeconds),
+    () => deps.store.checkpoint(item.id, workerId, stage, leaseSeconds),
     leaseSeconds * 1000, deps.heartbeatMs ?? (leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS,
   );
   const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.claimLost, onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
   let result: ReturnType<typeof validateSourceDiscoveryResult>;
-  try { result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore)); } finally { claim.release(); }  // A replayed result made no new requests; charging it again would double count.
+  try {
+  result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore));
+  // A replayed result made no new requests; charging it again would double count.
   const usage = replayed ? ZERO_USAGE : { requests: result.crawl.requestCount, pages: result.crawl.pageCount, bytes: result.crawl.bytesRead ?? 0, costMicroUsd: 0 };
   const summary = {
     crawlStatus: result.crawl.status,
@@ -225,9 +216,10 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   };
 
   if (result.crawl.status === "COMPLETED" || result.crawl.status === "PARTIAL") {
-    await deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef }, leaseSeconds);
+    stage = { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef };
+    await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
-    const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion);
+    const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion, claim.claimLost);
     const industry = await processIndustry(item, deps, result, resultRef, documents);
     const industryFound = Boolean(industry && "mentions" in industry && industry.mentions > 0);
     const evidenceFound = summary.identityFacts + summary.publicContacts + summary.venueFacts + summary.eventCandidates > 0 || industryFound;
@@ -244,6 +236,7 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     return { replayed, outcome: { kind: "RETRY", errorCode: `SOURCE_${result.crawl.status}_RETRYABLE`, error: warning.slice(0, 1000), usage } };
   }
   return { replayed, outcome: { kind: "FAILED", errorCode: `SOURCE_${result.crawl.status}`, error: warning.slice(0, 1000), resultSummary: summary, usage } };
+  } finally { claim.release(); }
 }
 
 export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<WorkerItemReport> {
@@ -259,7 +252,7 @@ export async function processWorkItem(item: WorkItem, deps: WorkerDeps, workerId
       outcome = { kind: "HELD", holdReason: "EXECUTION_NOT_ACTIVATED", usage: ZERO_USAGE };
     } else if (item.purpose === "EVENT_PROVIDER_DISCOVERY") {
       if (!deps.discovery) outcome = { kind: "HELD", holdReason: "PROVIDER_NOT_ACTIVATED", usage: ZERO_USAGE };
-      else ({ outcome, register: events } = await runProviderDiscovery(item, { store: deps.store, discovery: deps.discovery, providers: deps.structuredProviders, workerId, leaseSeconds }));
+      else ({ outcome, register: events } = await runProviderDiscovery(item, { store: deps.store, discovery: deps.discovery, providers: deps.structuredProviders, workerId, leaseSeconds, heartbeatMs: deps.heartbeatMs, longestReadMs: deps.longestReadMs }));
     } else {
       ({ outcome, replayed, expansion, events, industry } = await runSourceDiscovery(item, deps, workerId, leaseSeconds));
     }

@@ -8,6 +8,7 @@ import { validateScope } from "./contracts.ts";
 import { registerEvents, type RegisterSummary } from "./register.ts";
 import type { DiscoveryStore } from "./store.ts";
 import { ProviderError, type ProviderFetchResult } from "./ticketmaster.ts";
+import { holdLease, LONGEST_HELD_MS } from "../pipeline/hold.ts";
 
 export type ProviderFetcher = (scope: ReturnType<typeof validateScope>, maxRequests: number) => Promise<ProviderFetchResult>;
 export type StructuredProviders = Partial<Record<StructuredEventProvider, ProviderFetcher>>;
@@ -20,6 +21,8 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
   providers: StructuredProviders | undefined;
   workerId: string;
   leaseSeconds: number;
+  heartbeatMs?: number;
+  longestReadMs?: number;
 }): Promise<{ outcome: WorkOutcome; register?: RegisterSummary }> {
   const provider = item.provider_allowances.find((allowance) => allowance === "TICKETMASTER");
   const fetcher = provider ? deps.providers?.[provider] : undefined;
@@ -41,10 +44,16 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
     throw error;
   }
   const resultRef = `provider:${provider.toLowerCase()}:scope:${scope.scopeKey}:${item.id}`;
-  await deps.store.checkpoint(item.id, deps.workerId, { stage: "PROVIDER_RESULT_FETCHED", provider, events: fetched.events.length, requests: fetched.usage.requests }, deps.leaseSeconds);
+  const stage = { stage: "PROVIDER_RESULT_FETCHED", provider, events: fetched.events.length, requests: fetched.usage.requests };
+  await deps.store.checkpoint(item.id, deps.workerId, stage, deps.leaseSeconds);
+  // Registering is many writes: without renewal another run could claim the item and ask the provider again.
+  const claim = holdLease(() => deps.store.checkpoint(item.id, deps.workerId, stage, deps.leaseSeconds),
+    deps.leaseSeconds * 1000, deps.heartbeatMs ?? (deps.leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS);
 
   const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? scope.expansion.maxDepth ?? 1)));
-  const register = await registerEvents({
+  let register: RegisterSummary;
+  try {
+  register = await registerEvents({
     store: deps.store,
     discovery: deps.discovery,
     events: fetched.events,
@@ -60,7 +69,9 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
     expansion: item.expansion_budget_id && item.depth < maxDepth
       ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth }
       : null,
+    claimLost: claim.claimLost,
   });
+  } finally { claim.release(); }
   const resultSummary = {
     provider,
     scopeKey: scope.scopeKey,

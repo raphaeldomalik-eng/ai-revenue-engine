@@ -54,6 +54,8 @@ export async function registerEvents(params: {
   expansion: ExpansionContext | null;
   // Performers whose own sites the crawl-level expansion already routed: performer name -> subject key.
   knownPerformerSubjects?: ReadonlyMap<string, string>;
+  /** True once the worker no longer holds the item: whoever holds it registers the same result, so this one stops. */
+  claimLost?: () => boolean;
 }): Promise<RegisterSummary> {
   const { store, discovery, context } = params;
   const summary: RegisterSummary = {
@@ -110,6 +112,7 @@ export async function registerEvents(params: {
   };
 
   for (const event of params.events.slice(0, MAX_EVENTS_PER_RESULT)) {
+    if (params.claimLost?.()) throw Object.assign(new Error("AIRE_PIPELINE_LEASE_LOST"), { code: "AIRE_PIPELINE_LEASE_LOST" });
     const keys = occurrenceKeys(event);
     if (!keys.length || !event.venue) {
       // Without a venue there is no occurrence to reconcile; the evidence stays in the stored result.
