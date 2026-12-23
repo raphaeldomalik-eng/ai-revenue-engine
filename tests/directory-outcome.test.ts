@@ -75,3 +75,24 @@ test('outcome of an enrich request is read by its own key, and says when URL his
  await store.set(key,result(['Terminal URL history write failed; all crawl work blocked pending operational recovery.']));
  assert.equal((await(await outcome(store,envelope())).json()).urlHistory,'INCOMPLETE');
 });
+
+test('a real history write failure is reported INCOMPLETE, and a death before the result is stored is never COMPLETE',async()=>{
+ const gone=async()=>new Response('',{status:404});
+ // Every write of a "page is gone" observation fails; the result is still stored.
+ const failing=harness();failing.options.fetchImpl=gone;
+ const set=failing.options.store.set.bind(failing.options.store);
+ failing.options.store.set=async(key,value)=>{if(key.startsWith('terminal-url:'))throw Error('write failed');await set(key,value)};
+ await handleDirectoryVerificationRequest(request(),failing.options);
+ const failed=await(await outcome(failing.options.store,request())).json();
+ assert.equal(failed.outcome,'STORED',JSON.stringify(failed));assert.equal(failed.urlHistory,'INCOMPLETE');
+
+ // The process stops after the visit: nothing, history or result, is written and the receipt is never closed.
+ const dead=harness();dead.options.fetchImpl=gone;
+ dead.options.store.set=async()=>new Promise<void>(()=>{});
+ void handleDirectoryVerificationRequest(request(),dead.options);
+ await new Promise(resolve=>setTimeout(resolve,500));
+ for(const [rows,expected] of [[[receipt('RESERVED')],'RUNNING'],[[receipt('RESERVED',now,now-1)],'UNKNOWN']] as const){
+  const read=await(await outcome(dead.options.store,request(),async()=>[...rows])).json();
+  assert.equal(read.outcome,expected);assert.equal(read.urlHistory,'UNKNOWN');
+ }
+});
