@@ -37,6 +37,11 @@ export function validatedVerificationContinuation(policy:VerificationPolicy):Con
 import {verificationKey,reconcileVerification} from './verification-history.ts';
 const cacheReceipt={cacheReused:1,executed:0,actualHttpRequestsKnown:0,knownCostUsd:0};
 
+/** What a stored verification is bound to. The read-only outcome route checks the same binding. */
+export function verificationFingerprint(input:ReturnType<typeof validateResearchRequest>,context:{queueId?:unknown;requestBudget?:unknown;gaps?:unknown},policySha256:unknown){
+ return policyHash({subject:input.subject,purpose:input.researchPurpose,facts:input.requestedFactTypes,context:input.researchContext,evidenceRefs:input.existingEvidenceRefs,freshness:input.freshnessRequirements,policy:policySha256,queue:context.queueId,budget:context.requestBudget,gaps:context.gaps});
+}
+
 /** Neutral research only: website authority does not establish canonical identity or venue type. */
 export async function handleDirectoryVerificationRequest(request:Request,options:DirectoryVerificationOptions):Promise<Response>{
  const nowMs=options.now?.()??Date.now(),now=new Date(nowMs).toISOString();
@@ -73,7 +78,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   if(options.policy.allowedIdentityKeys&&!options.policy.allowedIdentityKeys.includes(identity))return Response.json({code:'DIRECTORY_COHORT_BINDING_REQUIRED'},{status:403});
   if(context.canonicalImportAllowed!==false||policyHash(context.sourceLineage??[])!==policyHash(research?.existingFacts?.find(f=>f.fieldName==='sourceLineage')?.value??[]))return Response.json({code:'DIRECTORY_LINEAGE_BINDING_REQUIRED'},{status:403});
   if(!seed||!research?.targetName||!research.locality||candidateRejection(seed)||!context.queueId||!Number.isSafeInteger(context.attempts)||context.attempts<0||!Number.isSafeInteger(context.requestBudget)||context.requestBudget<1||context.requestBudget>(continuation?.originalRequestBudget??recovery?.originalRequestBudget??options.policy.maxRequestsPerVenue)||!Array.isArray(context.gaps)||!context.gaps.length)return Response.json({code:'DIRECTORY_VERIFICATION_CONTEXT_REQUIRED'},{status:400});
-  const fingerprint=policyHash({subject:input.subject,purpose:input.researchPurpose,facts:input.requestedFactTypes,context:research,evidenceRefs:input.existingEvidenceRefs,freshness:input.freshnessRequirements,policy:continuation?.sourcePolicySha256??recoveryEntry?.sourcePolicySha256??options.approvedPolicyHash,queue:context.queueId,budget:context.requestBudget,gaps:context.gaps});
+  const fingerprint=verificationFingerprint(input,context,continuation?.sourcePolicySha256??recoveryEntry?.sourcePolicySha256??options.approvedPolicyHash);
   // Results stored before the warnings bound replay with the same bound applied.
   const key=verificationKey(input.idempotencyKey),stored=await options.store.get(key),cached=stored?boundStoredCrawlWarnings(stored):stored;
   const cacheOnly=request.headers.get('x-nexus-cache-only')==='true';

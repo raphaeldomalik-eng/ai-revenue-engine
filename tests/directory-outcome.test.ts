@@ -1,0 +1,71 @@
+// Invented venue. The outcome route and the cache-only verify path must never reserve, visit, complete or write.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handleDirectoryVerificationRequest} from '../src/nexus/source-discovery/continuous-directory-verification.ts';
+import {handleDirectoryOutcomeRequest,type DirectoryOutcomeOptions} from '../src/nexus/source-discovery/directory-outcome.ts';
+import {policyHash} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
+import {InMemoryNexusResultStore,sourceDiscoveryExecutionKey} from '../src/nexus/executor.ts';
+import {nexusSignatureFor} from '../src/nexus/transport.ts';
+import {CONTRACTS} from '../src/nexus/contracts.ts';
+
+const now=Date.parse('2026-10-21T06:15:00Z'),secret='fixture-only';
+const id='11111111-1111-4111-8111-111111111111';
+const policy={policyId:'verification-test',version:2,enabled:true,actions:['ENRICH_VERIFIED_VENUE','VERIFY_WEBSITE'],validFrom:'2026-10-21T00:00:00Z',validUntil:'2027-01-01T00:00:00Z',countries:['GB','ZA'],maxVenuesPerDay:100,maxRequestsPerDay:1400,maxRequestsPerVenue:14,maxBatchVenues:26,paidProviderBudgetUsd:0,minHostDelayMs:1000,freshnessHours:720,maxAttempts:3,retryBackoffHours:24,stopAfterConsecutiveFailures:5,publicationAllowed:false,outreachAllowed:false};
+const payload={contractVersion:'nexus.research-request.v1',requestId:id,idempotencyKey:id,correlationId:id,originatingProduct:'event_suite_resources',subject:{canonicalEntityId:null,entityType:'UNKNOWN',candidateReference:{sourceSystem:'openstreetmap',sourceRecordId:'node/1'}},researchPurpose:'SOURCE_ENTITY_CLASSIFICATION',requestedFactTypes:['officialWebsite','schemaOrgTypes','address','classificationSignals'],providerAllowances:['PUBLIC_WEB'],costCeiling:{currency:'USD',amount:0},freshnessRequirements:{maxAgeHours:720},existingEvidenceRefs:['osm:node/1'],requestedBy:{actorType:'SYSTEM',actorId:'directory'},createdAt:new Date(now).toISOString(),researchContext:{targetName:'Alpha Hall',targetWebsite:'https://alpha.example/',territory:'GB',locality:'Bristol',existingFacts:[{fieldName:'formattedAddress',value:'10 High Street, Bristol, BS1 1AA',evidenceRef:'osm:node/1'}]}};
+const context={policyId:policy.policyId,policySha256:policyHash(policy),action:'VERIFY_WEBSITE',canonicalImportAllowed:false,queueId:'a'.repeat(64),identityKey:'openstreetmap:node/1',country:'GB',evidenceRef:'osm:node/1',gaps:['OFFICIAL_WEBSITE','SOURCE_CLASSIFICATION'],attempts:0,requestBudget:6};
+function request(input:Record<string,unknown>=payload,change:Record<string,unknown>={},signed=true){const body=JSON.stringify({payload:input,directoryContext:{...context,...change}}),timestamp=String(now/1000);return new Request('https://aire.example/api/integrations/nexus/directory-verify',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':signed?nexusSignatureFor(timestamp,body,secret):'invalid'},body});}
+function requestAt(at:number,change:Record<string,unknown>={}){const body=JSON.stringify({payload,directoryContext:{...context,attempts:1,...change}}),timestamp=String(at/1000);return new Request('https://aire.example/api/integrations/nexus/directory-verify',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body});}
+function harness(city='Bristol'){
+ let requests=0,reservations=0;const states:string[]=[];const store=new InMemoryNexusResultStore();
+ const fetchImpl=async(input:RequestInfo|URL)=>{requests++;const url=new URL(String(input));if(url.pathname==='/robots.txt')return new Response('',{status:404});return new Response(`<html><head><title>Alpha Hall ${city}</title><script type="application/ld+json">{"@type":"EventVenue","name":"Alpha Hall","address":{"streetAddress":"10 High Street","addressLocality":"${city}","postalCode":"${city==='Bristol'?'BS1 1AA':'YO1 1AA'}"}}</script></head><body><h1>Alpha Hall ${city}</h1><p>Venue hire and conference facilities.</p></body></html>`,{headers:{'content-type':'text/html'}})};
+ const options={policy,approvedPolicyHash:policyHash(policy),secret,store,now:()=>now,fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}],ledger:{reserve:async()=>{reservations++;return true},complete:async(r:{state:string})=>{if(!states.includes(r.state))states.push(r.state)},isQuarantined:async()=>states.includes('QUARANTINED')}};
+ return {options,counts:()=>({requests,reservations,states})};
+}
+
+const forbidden=(what:string)=>async():Promise<never>=>{throw Error('MUST_NOT_'+what)};
+const receipts:DirectoryOutcomeOptions['receipts']=async()=>[{policyId:policy.policyId,state:'RESERVED',requestCount:null,reservedAt:new Date(now).toISOString(),leaseUntil:null,nextAttemptAt:null,completedAt:null}];
+const outcome=(store:DirectoryOutcomeOptions['store'],req:Request,read=receipts)=>handleDirectoryOutcomeRequest(req,{secret,store,receipts:read,now:()=>now});
+
+test('outcome of a verification: nothing stored, then the stored result, with no action of any kind',async()=>{
+ const h=harness();
+ const before=await(await outcome(h.options.store,request())).json();
+ assert.equal(before.outcome,'NOT_STORED');assert.equal(before.urlHistory,'UNKNOWN');assert.equal(before.receipts[0].state,'RESERVED');
+ assert.deepEqual(h.counts(),{requests:0,reservations:0,states:[]});
+ const first=await(await handleDirectoryVerificationRequest(request(),h.options)).json();
+ const spent=h.counts().requests;
+ const reader={get:h.options.store.get.bind(h.options.store),set:forbidden('WRITE')};
+ const after=await(await outcome(reader,request())).json();
+ assert.equal(after.outcome,'STORED',JSON.stringify(after));assert.equal(after.kind,'VERIFY');assert.equal(after.urlHistory,'COMPLETE');
+ assert.equal(after.result.requestId,first.result.requestId);assert.equal(after.verification.state,first.verification.state);
+ assert.equal(h.counts().requests,spent);
+ assert.equal((await outcome(reader,request(payload,{requestBudget:5}))).status,409,'another request may not read this result');
+ assert.equal((await outcome(reader,request(payload,{},false))).status,401);
+ assert.equal((await outcome(reader,request(),forbidden('GUESS'))).status,503,'unreadable receipts are reported, never guessed');
+});
+
+test('the cache-only verify path never reserves, fetches, completes or writes',async()=>{
+ const h=harness();
+ const cacheOnly=()=>{const r=request();r.headers.set('x-nexus-cache-only','true');return r};
+ const locked={...h.options,fetchImpl:forbidden('FETCH'),resolveHost:forbidden('RESOLVE'),ledger:{reserve:forbidden('RESERVE'),complete:forbidden('COMPLETE'),isQuarantined:forbidden('LEDGER')}};
+ const missing=await handleDirectoryVerificationRequest(cacheOnly(),locked);
+ assert.equal(missing.status,409);assert.equal((await missing.json()).code,'DIRECTORY_CACHED_RESULT_REQUIRED');
+ await handleDirectoryVerificationRequest(request(),h.options);
+ const stored={get:h.options.store.get.bind(h.options.store),set:forbidden('WRITE')};
+ const replay=await handleDirectoryVerificationRequest(cacheOnly(),{...locked,store:stored});
+ assert.equal(replay.status,200);assert.equal((await replay.json()).receipt.executed,0);
+});
+
+test('outcome of an enrich request is read by its own key, and says when URL history was not fully written',async()=>{
+ const input={contractVersion:CONTRACTS.SOURCE_DISCOVERY_REQUEST,discoveryRequestId:id,idempotencyKey:id,correlationId:id,originatingProduct:'event_suite_resources',subjectReference:{canonicalEntityId:null,candidateReference:{sourceSystem:'openstreetmap',sourceRecordId:'node/1'},entityType:'VENUE'},verifiedSourceUrl:'https://alpha.example/',requestedExtractors:['PUBLIC_CONTACT'],acquisitionGoal:'VENUE_EMAIL',freshnessRequirements:{maxAgeHours:168},crawlBudget:{maxPages:2,maxRequests:4,maxBytesPerResponse:500000,maxRedirects:2,maxRetries:0,timeoutMs:5000,minRequestDelayMs:1000,maxSitemapFetches:0},existingEvidenceRefs:['osm:node/1'],requestedBy:{actorType:'SYSTEM',actorId:'directory'},createdAt:new Date(now).toISOString()};
+ const envelope=()=>{const body=JSON.stringify({payload:input,directoryContext:{queueId:context.queueId,identityKey:context.identityKey}}),timestamp=String(now/1000);return new Request('https://aire.example/outcome',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body})};
+ const store=new InMemoryNexusResultStore();
+ const missing=await(await outcome(store,envelope())).json();
+ assert.equal(missing.outcome,'NOT_STORED',JSON.stringify(missing));assert.equal(missing.kind,'ENRICH');
+ const result=(warnings:string[])=>({contractVersion:CONTRACTS.SOURCE_DISCOVERY_RESULT_V1,discoveryRequestId:id,idempotencyKey:id,correlationId:id,subjectReference:input.subjectReference,source:{verifiedUrl:input.verifiedSourceUrl,finalUrl:input.verifiedSourceUrl,observedAt:new Date(now).toISOString(),sourceHash:'b'.repeat(64)},crawl:{status:'COMPLETED',warnings,requestCount:2,pageCount:1,bytesRead:100,redirects:0,blockedCount:0,retryable:false},identityFacts:[],publicContacts:[],venueFacts:[],imageCandidates:[],eventCandidates:[],evidenceRefs:[]});
+ const key=sourceDiscoveryExecutionKey(id,undefined,'VENUE_EMAIL');
+ await store.set(key,result([]));
+ const read=await(await outcome(store,envelope())).json();
+ assert.equal(read.outcome,'STORED',JSON.stringify(read));assert.equal(read.urlHistory,'COMPLETE');assert.equal(read.result.crawl.requestCount,2);
+ await store.set(key,result(['Terminal URL history write failed; all crawl work blocked pending operational recovery.']));
+ assert.equal((await(await outcome(store,envelope())).json()).urlHistory,'INCOMPLETE');
+});

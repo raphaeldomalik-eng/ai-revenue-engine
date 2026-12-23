@@ -1,0 +1,61 @@
+// Read-only answer to "what happened to this request?" for Nexus recovery after a lost connection. The body is the
+// stored directory-verify or directory-execute envelope, signed again. It reads the stored result and the receipt
+// rows and nothing else: no reservation, website visit, completion, spend or write exists on this path.
+import {createClient,type SupabaseClient} from '@supabase/supabase-js';
+import {validateResearchRequest,validateResearchResult,validateSourceDiscoveryRequest,validateSourceDiscoveryResult} from '../contracts.ts';
+import {boundStoredCrawlWarnings,retryableProviderFailure,sourceDiscoveryExecutionKey,type NexusResultStore} from '../executor.ts';
+import {SupabaseNexusResultStore} from '../persistence.ts';
+import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
+import {verificationFingerprint} from './continuous-directory-verification.ts';
+import {storedDirectoryVerifierAcquisition} from './stored-directory-verifier.ts';
+import {verificationKey} from './verification-history.ts';
+
+export type ReceiptState={policyId:string;state:string;requestCount:number|null;reservedAt:string;leaseUntil:string|null;nextAttemptAt:string|null;completedAt:string|null};
+export type DirectoryOutcomeOptions={secret:string;store:Pick<NexusResultStore,'get'>;receipts:(identityKey:string,queueId:string)=>Promise<ReceiptState[]>;now?:()=>number};
+
+// A stored result means the crawl finished, and every history write is awaited. A write that failed is named in it.
+const urlHistory=(stored:unknown)=>/TERMINAL_URL_HISTORY_WRITE_FAILED|Terminal URL history write failed/.test(JSON.stringify(stored))?'INCOMPLETE':'COMPLETE';
+
+export async function handleDirectoryOutcomeRequest(request:Request,options:DirectoryOutcomeOptions):Promise<Response>{
+ const nowMs=options.now?.()??Date.now();
+ const body=await request.text();
+ if(Buffer.byteLength(body,'utf8')>NEXUS_MAX_BODY_BYTES)return Response.json({code:'NEXUS_PAYLOAD_TOO_LARGE'},{status:413});
+ if(!options.secret||!verifyNexusSignature(request.headers.get('x-nexus-signature'),request.headers.get('x-nexus-timestamp'),body,options.secret,nowMs))return Response.json({code:'NEXUS_SIGNATURE_INVALID'},{status:401});
+ let kind:'VERIFY'|'ENRICH',key:string,identityKey:string,queueId:string,matches:(stored:Record<string,unknown>)=>boolean,view:(stored:Record<string,unknown>)=>Record<string,unknown>;
+ try{
+  const payload=parseNexusEnvelope(body),context=JSON.parse(body).directoryContext as Record<string,unknown>;
+  if(typeof context?.identityKey!=='string'||typeof context.queueId!=='string')return Response.json({code:'DIRECTORY_QUEUE_CONTEXT_REQUIRED'},{status:400});
+  identityKey=context.identityKey;queueId=context.queueId;
+  if(payload.researchPurpose!==undefined){
+   const input=validateResearchRequest(payload),fingerprint=verificationFingerprint(input,context,context.policySha256);
+   kind='VERIFY';key=verificationKey(input.idempotencyKey);
+   matches=stored=>stored.directoryRequestSha256===fingerprint;
+   view=stored=>{const seen=storedDirectoryVerifierAcquisition(stored,input);return {result:validateResearchResult(seen),verification:seen.directoryVerification}};
+  }else{
+   const input=validateSourceDiscoveryRequest(payload);
+   kind='ENRICH';key=sourceDiscoveryExecutionKey(input.idempotencyKey,undefined,input.acquisitionGoal);
+   matches=stored=>{const result=validateSourceDiscoveryResult(stored);return result.source.verifiedUrl===input.verifiedSourceUrl&&JSON.stringify(result.subjectReference)===JSON.stringify(input.subjectReference)};
+   view=stored=>({result:validateSourceDiscoveryResult(stored)});
+  }
+ }catch{return Response.json({code:'DIRECTORY_REQUEST_INVALID'},{status:400})}
+ try{
+  const found=await options.store.get(key),stored=found?boundStoredCrawlWarnings(found):found;
+  const receipts=await options.receipts(identityKey,queueId);
+  if(!stored)return Response.json({outcome:'NOT_STORED',kind,receipts,urlHistory:'UNKNOWN'});
+  if(!matches(stored))return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});
+  return Response.json({outcome:'STORED',kind,...view(stored),retryableFailure:retryableProviderFailure(stored),urlHistory:urlHistory(stored),receipts});
+ }catch{return Response.json({code:'DIRECTORY_OUTCOME_UNAVAILABLE'},{status:503})}
+}
+
+/** Needs no standing policy: an outcome must stay readable after the policy window that produced it has closed. */
+export async function handleDirectoryOutcome(request:Request,env:Readonly<Record<string,string|undefined>>,deps:{createSupabaseClient?:(url:string,key:string)=>SupabaseClient}={}):Promise<Response>{
+ const url=env.NEXT_PUBLIC_SUPABASE_URL?.trim(),key=(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY)?.trim(),secret=env.NEXUS_HMAC_SECRET?.trim();
+ if(!url||!key||!secret)return Response.json({code:'DIRECTORY_CONFIGURATION_MISSING'},{status:503});
+ const client=(deps.createSupabaseClient??((u,k)=>createClient(u,k,{auth:{persistSession:false,autoRefreshToken:false}})))(url,key);
+ return handleDirectoryOutcomeRequest(request,{secret,store:new SupabaseNexusResultStore(client),receipts:async(identityKey,queueId)=>{
+  const {data,error}=await client.from('nexus_directory_work_receipt').select('policy_id,state,request_count,reserved_at,lease_until,next_attempt_at,completed_at')
+   .eq('identity_key',identityKey).eq('queue_id',queueId).order('reserved_at',{ascending:false}).limit(10);
+  if(error)throw error;
+  return (data??[]).map(row=>({policyId:row.policy_id,state:row.state,requestCount:row.request_count,reservedAt:row.reserved_at,leaseUntil:row.lease_until,nextAttemptAt:row.next_attempt_at,completedAt:row.completed_at}));
+ }});
+}
