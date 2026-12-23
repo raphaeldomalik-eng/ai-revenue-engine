@@ -449,3 +449,50 @@ test("a second kind sent while the first is queued is not accepted, and can be s
   await run();
   assert.equal(executed.length, 2);
 });
+
+// The same job sent again: before it runs, while it is reading the site, and after it finished.
+test("a repeated SUBMIT or RUN never starts a second visit while the first is running or after it finished", async (context) => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, per_origin_active_leases = 2, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const resultStore = new InMemoryNexusResultStore();
+  let visits = 0, release = () => {}, reading = () => {};
+  const started = new Promise<void>((resolve) => { reading = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  context.after(() => release()); // a failure must not leave the first reader waiting
+  const executeSourceDiscovery = async (input: unknown) => { visits += 1; reading(); if (visits === 1) await gate; return syntheticResult(input as SourceDiscoveryRequest, []); };
+  const runner = (worker: string) => runPipelineWorker({ store, resultStore, executeSourceDiscovery, workerId: worker, batchSize: 5, maxBatches: 1, acceptanceRun: "music-acceptance-1", heartbeatMs: 20 });
+  const run = async (worker: string) => ({ claimed: (await runner(worker)).claimed, items: [] });
+  const submit = async () => (await (await handleResearchJobRequest(signed(job()), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now })).json()).state;
+
+  assert.equal(await submit(), "ACCEPTED");
+  assert.equal(await submit(), "DUPLICATE", "before it runs");
+  const first = run("worker-one");
+  await started;
+  // Bring the lease close to expiry, as a read longer than the lease would; the renewal must push it out again.
+  await db.exec("update aire_pipeline_work_item set lease_expires_at = now() + interval '1 second' where state = 'LEASED'");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal(await submit(), "DUPLICATE", "while the first is still running");
+  assert.equal((await run("worker-two")).claimed, 0);
+  release();
+  assert.equal((await first).claimed, 1);
+  assert.equal(await submit(), "DUPLICATE", "after it finished");
+  assert.equal((await run("worker-three")).claimed, 0);
+  assert.equal(visits, 1);
+});
+
+// A process that dies after the read but before the result is stored leaves no record that the site was read.
+test("after a crash mid-read the lease expires and the site is read again", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+  const [dead] = await store.claim("worker-that-dies", 5, 30, "music-acceptance-1");
+  assert.ok(dead);
+  await db.exec("update aire_pipeline_work_item set lease_expires_at = now() - interval '1 second' where state = 'LEASED'");
+  const [again] = await store.claim("worker-after", 5, 30, "music-acceptance-1");
+  assert.equal(again?.id, dead.id);
+  assert.equal(again?.attempt_count, 2);
+});

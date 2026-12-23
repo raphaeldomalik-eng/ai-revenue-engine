@@ -24,6 +24,8 @@ import type { PipelineStore } from "./store.ts";
 export type WorkerDeps = {
   store: PipelineStore;
   resultStore: NexusResultStore;
+  // How often the claim on an item is renewed while its website is being read. Default: a third of the lease.
+  heartbeatMs?: number;
   executorOptions?: SourceDiscoveryExecutorOptions;
   // Defaults to the existing Nexus source-discovery executor; injectable for offline replay tests.
   executeSourceDiscovery?: typeof executeSourceDiscoveryRequest;
@@ -173,6 +175,19 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
   }
 }
 
+// A read can outlast the lease (many slow requests). Without renewal a second RUN would claim the same item and visit
+// the site while the first was still reading it. Renewal stops after 30 minutes so a hung read cannot keep an item.
+const LONGEST_HELD_MS = 30 * 60_000;
+
+async function holdingLease<T>(work: () => Promise<T>, renew: () => Promise<unknown>, everyMs: number): Promise<T> {
+  const started = Date.now();
+  const beat = setInterval(() => {
+    if (Date.now() - started > LONGEST_HELD_MS) clearInterval(beat);
+    else renew().catch(() => {}); // a lost lease is reported by the next checkpoint
+  }, Math.max(5, everyMs));
+  try { return await work(); } finally { clearInterval(beat); }
+}
+
 async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<{ outcome: WorkOutcome; replayed: boolean; expansion?: ExpansionSummary; events?: RegisterSummary; industry?: IndustrySummary | { failed: string } }> {
   const now = deps.now?.() ?? new Date();
   const request = sourceDiscoveryRequestFor(item, now);
@@ -184,7 +199,11 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
   let documents: FetchedDocument[] = [];
   const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
-  const result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore));
+  const result = validateSourceDiscoveryResult(await holdingLease(
+    () => execute(request, executorOptions, deps.resultStore),
+    () => deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed }, leaseSeconds),
+    deps.heartbeatMs ?? (leaseSeconds * 1000) / 3,
+  ));
   // A replayed result made no new requests; charging it again would double count.
   const usage = replayed ? ZERO_USAGE : { requests: result.crawl.requestCount, pages: result.crawl.pageCount, bytes: result.crawl.bytesRead ?? 0, costMicroUsd: 0 };
   const summary = {
