@@ -11,6 +11,16 @@ import {storedDirectoryVerifierAcquisition} from './stored-directory-verifier.ts
 import {verificationKey} from './verification-history.ts';
 
 export type ReceiptState={policyId:string;state:string;requestCount:number|null;reservedAt:string;leaseUntil:string|null;nextAttemptAt:string|null;completedAt:string|null};
+// What is known when the answer is not simply the stored result. Verify and enrich write a receipt before their first
+// website visit. NOT_STORED is claimed only when a receipt taken for this request has ended and left no result; with no
+// such receipt the request may still be on its way, so the answer is UNKNOWN.
+function unfinished(receipts:ReceiptState[],createdAt:string,nowMs:number):{outcome:'RUNNING'|'NOT_STORED'|'UNKNOWN';reason:string}{
+ const open=receipts.find(r=>r.state==='RESERVED');
+ if(open)return Date.parse(open.leaseUntil??'')>nowMs?{outcome:'RUNNING',reason:'RECEIPT_OPEN'}:{outcome:'UNKNOWN',reason:'RECEIPT_NEVER_CLOSED'};
+ if(!receipts.length)return {outcome:'UNKNOWN',reason:'NO_RECEIPT'};
+ return receipts.some(r=>Date.parse(r.reservedAt)>=Date.parse(createdAt))?{outcome:'NOT_STORED',reason:'ATTEMPT_ENDED_WITHOUT_RESULT'}:{outcome:'UNKNOWN',reason:'ONLY_EARLIER_RECEIPTS'};
+}
+
 export type DirectoryOutcomeOptions={secret:string;store:Pick<NexusResultStore,'get'>;receipts:(identityKey:string,queueId:string)=>Promise<ReceiptState[]>;now?:()=>number};
 
 // A stored result means the crawl finished, and every history write is awaited. A write that failed is named in it.
@@ -21,19 +31,19 @@ export async function handleDirectoryOutcomeRequest(request:Request,options:Dire
  const body=await request.text();
  if(Buffer.byteLength(body,'utf8')>NEXUS_MAX_BODY_BYTES)return Response.json({code:'NEXUS_PAYLOAD_TOO_LARGE'},{status:413});
  if(!options.secret||!verifyNexusSignature(request.headers.get('x-nexus-signature'),request.headers.get('x-nexus-timestamp'),body,options.secret,nowMs))return Response.json({code:'NEXUS_SIGNATURE_INVALID'},{status:401});
- let kind:'VERIFY'|'ENRICH',key:string,identityKey:string,queueId:string,matches:(stored:Record<string,unknown>)=>boolean,view:(stored:Record<string,unknown>)=>Record<string,unknown>;
+ let kind:'VERIFY'|'ENRICH',key:string,createdAt:string,identityKey:string,queueId:string,matches:(stored:Record<string,unknown>)=>boolean,view:(stored:Record<string,unknown>)=>Record<string,unknown>;
  try{
   const payload=parseNexusEnvelope(body),context=JSON.parse(body).directoryContext as Record<string,unknown>;
   if(typeof context?.identityKey!=='string'||typeof context.queueId!=='string')return Response.json({code:'DIRECTORY_QUEUE_CONTEXT_REQUIRED'},{status:400});
   identityKey=context.identityKey;queueId=context.queueId;
   if(payload.researchPurpose!==undefined){
    const input=validateResearchRequest(payload),fingerprint=verificationFingerprint(input,context,context.policySha256);
-   kind='VERIFY';key=verificationKey(input.idempotencyKey);
+   kind='VERIFY';key=verificationKey(input.idempotencyKey);createdAt=input.createdAt;
    matches=stored=>stored.directoryRequestSha256===fingerprint;
    view=stored=>{const seen=storedDirectoryVerifierAcquisition(stored,input);return {result:validateResearchResult(seen),verification:seen.directoryVerification}};
   }else{
    const input=validateSourceDiscoveryRequest(payload);
-   kind='ENRICH';key=sourceDiscoveryExecutionKey(input.idempotencyKey,undefined,input.acquisitionGoal);
+   kind='ENRICH';key=sourceDiscoveryExecutionKey(input.idempotencyKey,undefined,input.acquisitionGoal);createdAt=input.createdAt;
    matches=stored=>{const result=validateSourceDiscoveryResult(stored);return result.source.verifiedUrl===input.verifiedSourceUrl&&JSON.stringify(result.subjectReference)===JSON.stringify(input.subjectReference)};
    view=stored=>({result:validateSourceDiscoveryResult(stored)});
   }
@@ -41,8 +51,10 @@ export async function handleDirectoryOutcomeRequest(request:Request,options:Dire
  try{
   const found=await options.store.get(key),stored=found?boundStoredCrawlWarnings(found):found;
   const receipts=await options.receipts(identityKey,queueId);
-  if(!stored)return Response.json({outcome:'NOT_STORED',kind,receipts,urlHistory:'UNKNOWN'});
+  if(!stored)return Response.json({...unfinished(receipts,createdAt,nowMs),kind,receipts,urlHistory:'UNKNOWN'});
   if(!matches(stored))return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});
+  // A stored temporary failure with an open receipt is being tried again: the stored result is not the outcome.
+  if(retryableProviderFailure(stored)&&receipts.some(r=>r.state==='RESERVED'))return Response.json({...unfinished(receipts,createdAt,nowMs),kind,receipts,urlHistory:'UNKNOWN'});
   return Response.json({outcome:'STORED',kind,...view(stored),retryableFailure:retryableProviderFailure(stored),urlHistory:urlHistory(stored),receipts});
  }catch{return Response.json({code:'DIRECTORY_OUTCOME_UNAVAILABLE'},{status:503})}
 }

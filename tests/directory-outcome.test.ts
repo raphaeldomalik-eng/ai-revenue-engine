@@ -23,13 +23,19 @@ function harness(city='Bristol'){
 }
 
 const forbidden=(what:string)=>async():Promise<never>=>{throw Error('MUST_NOT_'+what)};
-const receipts:DirectoryOutcomeOptions['receipts']=async()=>[{policyId:policy.policyId,state:'RESERVED',requestCount:null,reservedAt:new Date(now).toISOString(),leaseUntil:null,nextAttemptAt:null,completedAt:null}];
+const receipt=(state:string,reservedAt=now,leaseUntil=now+3_600_000)=>({policyId:policy.policyId,state,requestCount:null,reservedAt:new Date(reservedAt).toISOString(),leaseUntil:new Date(leaseUntil).toISOString(),nextAttemptAt:null,completedAt:null});
+const receipts:DirectoryOutcomeOptions['receipts']=async()=>[receipt('RESERVED')];
 const outcome=(store:DirectoryOutcomeOptions['store'],req:Request,read=receipts)=>handleDirectoryOutcomeRequest(req,{secret,store,receipts:read,now:()=>now});
 
 test('outcome of a verification: nothing stored, then the stored result, with no action of any kind',async()=>{
  const h=harness();
  const before=await(await outcome(h.options.store,request())).json();
- assert.equal(before.outcome,'NOT_STORED');assert.equal(before.urlHistory,'UNKNOWN');assert.equal(before.receipts[0].state,'RESERVED');
+ assert.equal(before.outcome,'RUNNING');assert.equal(before.urlHistory,'UNKNOWN');assert.equal(before.receipts[0].state,'RESERVED');
+ const answer=async(rows:ReturnType<typeof receipt>[])=>(await(await outcome(h.options.store,request(),async()=>rows)).json()).outcome;
+ assert.equal(await answer([]),'UNKNOWN','no receipt: the request may still be on its way');
+ assert.equal(await answer([receipt('RESERVED',now,now-1)]),'UNKNOWN','a receipt that was never closed');
+ assert.equal(await answer([receipt('RETRYABLE',now-86_400_000)]),'UNKNOWN','only a receipt from before this request');
+ assert.equal(await answer([receipt('RETRYABLE')]),'NOT_STORED','this attempt ended and left no result');
  assert.deepEqual(h.counts(),{requests:0,reservations:0,states:[]});
  const first=await(await handleDirectoryVerificationRequest(request(),h.options)).json();
  const spent=h.counts().requests;
@@ -60,7 +66,7 @@ test('outcome of an enrich request is read by its own key, and says when URL his
  const envelope=()=>{const body=JSON.stringify({payload:input,directoryContext:{queueId:context.queueId,identityKey:context.identityKey}}),timestamp=String(now/1000);return new Request('https://aire.example/outcome',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body})};
  const store=new InMemoryNexusResultStore();
  const missing=await(await outcome(store,envelope())).json();
- assert.equal(missing.outcome,'NOT_STORED',JSON.stringify(missing));assert.equal(missing.kind,'ENRICH');
+ assert.equal(missing.outcome,'RUNNING',JSON.stringify(missing));assert.equal(missing.kind,'ENRICH');
  const result=(warnings:string[])=>({contractVersion:CONTRACTS.SOURCE_DISCOVERY_RESULT_V1,discoveryRequestId:id,idempotencyKey:id,correlationId:id,subjectReference:input.subjectReference,source:{verifiedUrl:input.verifiedSourceUrl,finalUrl:input.verifiedSourceUrl,observedAt:new Date(now).toISOString(),sourceHash:'b'.repeat(64)},crawl:{status:'COMPLETED',warnings,requestCount:2,pageCount:1,bytesRead:100,redirects:0,blockedCount:0,retryable:false},identityFacts:[],publicContacts:[],venueFacts:[],imageCandidates:[],eventCandidates:[],evidenceRefs:[]});
  const key=sourceDiscoveryExecutionKey(id,undefined,'VENUE_EMAIL');
  await store.set(key,result([]));
