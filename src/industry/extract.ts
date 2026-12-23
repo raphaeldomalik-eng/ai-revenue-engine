@@ -10,6 +10,7 @@
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
 import { isStreetAddress } from "../discovery/contracts.ts";
+import { statedNewDate } from "../nexus/source-discovery/extractors/events.ts";
 import { inferPerformersFromEventTitle, namedPerformers } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
 import {
@@ -103,6 +104,9 @@ type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 export const MAX_PROMOTER_LISTINGS = 150;
 export const MAX_LISTING_MENTIONS = 300;
 const WITHDRAWN_EVENT = /cancel|postpon/i;
+// A rescheduled listing with no stated new date is not evidence of an appearance on its old one.
+const notHappeningAsListed = (event: { eventStatus?: string | null; description?: string | null }) =>
+  WITHDRAWN_EVENT.test(event.eventStatus ?? "") ? !statedNewDate(event.description) : /reschedul/i.test(event.eventStatus ?? "") && !statedNewDate(event.description);
 
 // "The Garage, London" or "Blue Note, London (Late Show)" -> venue "The Garage" in London. The city is
 // kept so venues sharing a name in different cities stay separate records.
@@ -398,7 +402,7 @@ export function extractIndustryMentions(params: {
   };
   for (const event of params.result.eventCandidates.slice(0, MAX_MENTIONS_PER_RESULT)) {
     const url = event.sourceEventUrl;
-    if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
+    if (notHappeningAsListed(event)) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
       const listedPerformers = namedPerformers(event.performers);
       const candidatePerformers = listedPerformers.length
@@ -436,7 +440,7 @@ export function extractIndustryMentions(params: {
   if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL") && (!source.declaredType || MAY_PROMOTE.has(source.declaredType))) {
     let listings = 0;
     for (const event of params.result.eventCandidates.slice(0, MAX_PROMOTER_LISTINGS)) {
-      if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
+      if (notHappeningAsListed(event)) continue;
       const venue = event.venueText && !isStreetAddress(event.venueText) ? venueFromListing(event.venueText, sourceLabel) : null;
       if (!venue) continue;
       const url = event.sourceEventUrl || event.sourcePageUrl || source.sourceUrl;

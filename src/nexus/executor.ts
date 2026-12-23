@@ -293,7 +293,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     ? extracted.identityFacts.filter((item) => item.fieldName !== "explicitVenueName")
     : extracted.identityFacts;
   const identityFacts = rawIdentityFacts.map((item) => ({
-    ...sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl)),
+    ...sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl), item.confidence ?? 0.8),
     ...(venueDirectory ? {sourceUrl:item.sourceUrl} : {}),
   }));
   // Retain observed migrations for Nexus's existing website-verification lane.

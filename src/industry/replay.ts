@@ -1,3 +1,4 @@
+import { NAME_CONFIRMED } from "../nexus/source-discovery/extractors/resources.ts";
 // Cache-only replay of retained first-party crawl results into the industry catalogue (Slice 5).
 //
 // Production already holds source-discovery results from earlier first-party crawls. Their keys
@@ -107,6 +108,9 @@ export function selectRetained(rows: RetainedResultRow[], match: string | null) 
 // states it (identity facts), otherwise its host. A promoter is never labelled with a venue's name.
 function identityName(facts: unknown, fields: string[]) {
   const list = (Array.isArray(facts) ? facts : []).filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === "object");
+  // A name the site itself confirms wins; after that the site's name comes before a trading or legal one.
+  const confirmed = list.find((f) => f.fieldName === "siteName" && Number(f.confidence) >= NAME_CONFIRMED && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
+  if (typeof confirmed === "string") return confirmed.trim();
   for (const field of fields) {
     const value = list.find((f) => f.fieldName === field && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
     if (typeof value === "string") return value.trim();
@@ -118,7 +122,7 @@ function identityName(facts: unknown, fields: string[]) {
 const VENUE_NAME_FIELDS = ["explicitVenueName", "placeName", "tradingName", "siteName"];
 
 function labelFor(host: string, entityType: string, events: Array<Record<string, unknown>>, facts: unknown) {
-  if (entityType !== "VENUE") return identityName(facts, ["tradingName", "siteName", "legalName"]) ?? host;
+  if (entityType !== "VENUE") return identityName(facts, ["siteName", "tradingName", "legalName"]) ?? host;
   const counts = new Map<string, number>();
   for (const event of events) {
     const text = typeof event.venueText === "string" ? event.venueText.trim() : "";

@@ -10,7 +10,7 @@ import type { FetchedDocument } from "../types.ts";
 import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
-export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
+export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string; confidence?: number };
 export type ContactPurpose = "ENQUIRIES" | "BOOKINGS" | "SALES_HIRE" | "CORPORATE_SUPPORT" | "GENERAL" | "SWITCHBOARD" | "BOX_OFFICE" | "MESSAGING" | "FORM";
 export type PublicContact = {
   type: string; value: string; sourceUrl: string; confidence: number | null; reviewRequired: boolean; evidenceRef: string;
@@ -39,6 +39,27 @@ function sameOrigin(value: string, base: string): string | null {
   if (target.origin === origin.origin) return result;
   return target.protocol === origin.protocol && target.port === origin.port && wwwCounterpart(target.hostname.toLowerCase()) === origin.hostname.toLowerCase() ? result : null;
 }
+// A name confirmed by the site itself, and one that only a page title gave.
+export const NAME_CONFIRMED = 0.9, NAME_UNCONFIRMED = 0.4;
+const nameKey = (value: string) => value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^the/, "");
+const nameParts = (value: string) => value.split(/\s*[|·•]\s*|\s+[-–—:]\s+/).map((part) => part.trim()).filter(Boolean);
+
+/**
+ * The site's own name, only on clear evidence: a part of what it calls itself that is its domain name, or a whole
+ * site name or structured name that a second place on the page gives too. A tagline is never cut on a guess.
+ */
+function confirmedSiteName(host: string, ogName: string | null, structuredNames: string[], title: string | null, heading: string | null): string | null {
+  const domain = nameKey(host.replace(/^www\./i, "").split(".")[0] ?? "");
+  const sources = [ogName, title, ...structuredNames, heading];
+  const byDomain = sources.flatMap((value) => nameParts(value ?? "")).find((part) => domain.length > 2 && nameKey(part) === domain);
+  if (byDomain) return byDomain;
+  for (const name of [ogName, ...structuredNames]) {
+    if (!name || nameParts(name).length !== 1 || !nameKey(name)) continue;
+    if (sources.some((other, i) => other !== null && !(other === name && sources.indexOf(name) === i) && nameParts(other).some((part) => nameKey(part) === nameKey(name)))) return name;
+  }
+  return null;
+}
+
 function addIdentity(out: ResourceExtraction, doc: FetchedDocument, fieldName: string, value: unknown) {
   if (value == null || value === "") return;
   const evidenceRef = ref(doc, "identity", `${fieldName}:${JSON.stringify(value)}`);
@@ -1288,13 +1309,29 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
       const titleName = cleanVenueNameCandidate(title, venueName);
-      if (title && !/^(?:home|homepage)$/i.test(title) && titleName) addIdentity(out, doc, "siteName", titleName);
+      if (title && !/^(?:home|homepage)$/i.test(title) && titleName) {
+        addIdentity(out, doc, "siteName", titleName);
+        out.identityFacts.at(-1)!.confidence = NAME_UNCONFIRMED;
+      }
       if (title && titleName !== title && !out.identityFacts.some((item) => item.fieldName === "pageTitle")) addIdentity(out, doc, "pageTitle", title);
     }
     // Keep the heading even when structured data already supplied the same site name.
     const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
     const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading, venueName);
     if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", headingName);
+    if (landingPage) {
+      const structuredNames = out.identityFacts.filter((item) => item.sourceUrl === doc.url && (item.fieldName === "siteName" || item.fieldName === "placeName") && item.confidence === undefined).map((item) => String(item.value));
+      const confirmed = confirmedSiteName(parsedDocUrl.hostname, clean(firstMeta(doc.body, "og:site_name")), structuredNames, title, heading);
+      if (confirmed) {
+        const at = out.identityFacts.findIndex((item) => item.fieldName === "siteName" && item.value === confirmed);
+        if (at < 0) addIdentity(out, doc, "siteName", confirmed);
+        // Marked, and first, so it is the site name every reader takes.
+        const [fact] = out.identityFacts.splice(at < 0 ? out.identityFacts.length - 1 : at, 1);
+        out.identityFacts.unshift({ ...fact!, confidence: NAME_CONFIRMED });
+        // Duplicates are removed later and the last one stands, so every copy carries the mark.
+        for (const item of out.identityFacts) if (item.fieldName === "siteName" && item.value === confirmed && item.sourceUrl === doc.url) item.confidence = NAME_CONFIRMED;
+      }
+    }
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash

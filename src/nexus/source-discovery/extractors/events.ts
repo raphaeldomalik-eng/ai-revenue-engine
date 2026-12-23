@@ -343,6 +343,13 @@ export function extractEventsFromDocuments(documents: FetchedDocument[], options
     const inheritsOwnVenue = Boolean(ownVenue) && (!event.venueText || normalizeComparable(event.venueText) === ownVenue);
     event.venueCountryCode ??= countryFromVenueText(event.venueText)
       ?? (inheritsOwnVenue ? ukAddressOnPage(documents.find((document) => document.url === event.sourcePageUrl)) : null);
+    // Moved to a date the page states: the old date is no longer when it happens. No time is carried over.
+    const moved = /reschedul|postpon/i.test(event.eventStatus ?? "") ? statedNewDate(event.description) : null;
+    if (moved && moved !== new Date(event.startAt).toISOString().slice(0, 10)) {
+      event.startAt = `${moved}T00:00:00.000Z`;
+      event.endAt = null;
+      event.timePrecision = "DATE_ONLY";
+    }
     event.sourceFingerprint = createHash("sha256").update(JSON.stringify({
       sourceEventUrl: event.sourceEventUrl, sourceExternalId: event.sourceExternalId ?? null,
       title: normalizeComparable(event.title), startAt: new Date(event.startAt).toISOString(),
@@ -354,6 +361,19 @@ export function extractEventsFromDocuments(documents: FetchedDocument[], options
     if (source) evidenceRefs.push(`source:${source.sourceHash}:event:${event.sourceFingerprint.slice(0, 16)}`);
   }
   return { eventCandidates: [...unique.values()], warnings: [...new Set(warnings)], evidenceRefs: [...new Set(evidenceRefs)] };
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const MOVED_TO = /\b(?:re-?scheduled|postponed|moved)\b[^.!?]{0,40}?\b(?:to|until)\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\.?,?\s+(\d{4})\b/i;
+
+/** The new date a rescheduled or postponed event's own words give, day and year included; otherwise nothing. */
+export function statedNewDate(description: string | null | undefined): string | null {
+  const match = MOVED_TO.exec(description ?? "");
+  if (!match) return null;
+  const word = match[2]!.toLowerCase();
+  const month = MONTHS.findIndex((name) => name === word || name.slice(0, 3) === word || (word === "sept" && name === "september"));
+  const date = new Date(Date.UTC(Number(match[3]), month, Number(match[1])));
+  return month >= 0 && date.getUTCDate() === Number(match[1]) ? date.toISOString().slice(0, 10) : null;
 }
 
 function blankEvent(title: string, startAt: string, eventUrl: string, document: FetchedDocument): EventEvidence {
