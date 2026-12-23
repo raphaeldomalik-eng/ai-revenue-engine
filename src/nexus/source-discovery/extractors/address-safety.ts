@@ -1,5 +1,5 @@
 import { decodeHtml } from "../html.ts";
-import { elements, type DomElement, type DomNode } from "../dom.ts";
+import { elements, parseHtml, type DomElement, type DomNode } from "../dom.ts";
 
 /**
  * A venue address must look like an address and come from published venue markup. It must never come from visitor
@@ -24,14 +24,19 @@ const WHOLE_TOKEN = /^(?:cookies?|newsletter|subscribe|widget-recent|recent-post
 const nameParts = (token: string) => token.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const holdsMainContent = (element: DomElement) => element.tag === "main" || elements(element, (el) => el.tag === "h1" || el.tag === "main").length > 0;
 
-export function excludedFromAddress(element: DomElement): boolean {
-  if (EXCLUDED_TAGS.has(element.tag) || "hidden" in element.attrs || element.attrs["aria-hidden"] === "true") return true;
+/** A comment, review, testimonial, feedback or reply container (by name part or schema type) that does not hold the page's main content. */
+export function visitorContainer(element: DomElement): boolean {
   if (element.tag === "html" || element.tag === "body" || element.tag === "main") return false;
   const marker = `${element.attrs.itemprop ?? ""} ${element.attrs.itemtype ?? ""}`;
   const tokens = `${element.attrs.id ?? ""} ${element.attrs.class ?? ""}`.split(/\s+/).filter(Boolean);
   const named = /\b(?:review|comment)\b|schema\.org\/(?:review|comment|usercomments)/i.test(marker) || tokens.some((token) => WHOLE_TOKEN.test(token)) ||
     tokens.some((token) => { const parts = nameParts(token); const triggered = parts.some((part) => TRIGGER_PART.test(part)); const isComment = parts.some((part) => /^comments?$/.test(part)); return triggered && !parts.some((part) => NEUTRAL_PART.test(part) || (part === "template" && !isComment)); });
   return named && !holdsMainContent(element);
+}
+
+export function excludedFromAddress(element: DomElement): boolean {
+  if (EXCLUDED_TAGS.has(element.tag) || "hidden" in element.attrs || element.attrs["aria-hidden"] === "true") return true;
+  return visitorContainer(element);
 }
 
 export function insideExcluded(element: DomElement): boolean {
@@ -144,5 +149,51 @@ export function vetAddress(raw: string | null | undefined, options: { structured
     if (!(/\d/.test(before) || STREET_WORD.test(before) || before.split(",").filter((part) => part.trim()).length >= 2 || wordCount >= 3)) return null;
     if (CONTACT_CTA.test(text)) return null;
   }
+  return text;
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const escapeAttr = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
+/**
+ * The page with visitor containers (comments, reviews, testimonials, replies) removed, as HTML. Forms, scripts and
+ * the rest stay, because other readers still need them. A page with no visitor container is returned unchanged,
+ * byte for byte.
+ */
+export function withoutVisitorText(html: string): string {
+  if (!/comment|review|testimonial|feedback|guestbook|respond|repl(?:y|ies)|disqus|rating/i.test(html)) return html;
+  const root = parseHtml(html);
+  if (!elements(root, visitorContainer).length) return html;
+  const out: string[] = [];
+  const visit = (node: DomNode) => {
+    if (node.type === "text") { out.push(node.text); return; }
+    if (visitorContainer(node)) return;
+    const attrs = Object.entries(node.attrs).map(([key, value]) => ` ${key}="${escapeAttr(value)}"`).join("");
+    out.push(`<${node.tag}${attrs}>`);
+    if (VOID_TAGS.has(node.tag)) return;
+    for (const child of node.children) visit(child);
+    out.push(`</${node.tag}>`);
+  };
+  for (const child of root.children) visit(child);
+  return out.join("");
+}
+
+/** Contact furniture that ends a facility fact: it is where the facility text stops and the page's contact block starts. */
+const FACT_STOP = new RegExp(`(?:[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+|\\+?\\d[\\d ()-]{8,}\\d|\\b(?:find us|call us|ring us|email us|e-mail us|contact us|get in touch|find out more|learn more|read more|get directions|view in maps)\\b|\\b(?:address|tel|telephone|phone|email)\\s*:|\\b[A-Z]{1,2}\\d[A-Z\\d]?\\s*\\d[A-Z]{2}\\b)`, "i");
+const TRANSPORT_WORD = /\b(?:station|stop|tram|train|tube|underground|bus(?:es)?|route|routes|minutes?|mins?|walk|metro|rail|coach|taxi|links?)\b/i;
+
+/**
+ * A facility fact's text stops at contact furniture (find us, call us, an email, a phone number, a postcode) and at
+ * a sentence-ending "!" or "?". Returns null when what is left is not a fact: "public transport" followed only by
+ * a phone list or a provider name states nothing about transport.
+ */
+export function trimFactText(field: string, statement: string): string | null {
+  let text = statement;
+  const stop = FACT_STOP.exec(text);
+  if (stop && (stop.index ?? 0) > 0) text = text.slice(0, stop.index);
+  else if (stop) return null;
+  text = text.split(/[!?]/)[0]!.replace(/[\s,;:|\-–/]+$/, "").trim();
+  if (!text) return null;
+  if (field === "publicTransport" && !TRANSPORT_WORD.test(text.replace(/^public transport(?:ation)?\b/i, ""))) return null;
   return text;
 }

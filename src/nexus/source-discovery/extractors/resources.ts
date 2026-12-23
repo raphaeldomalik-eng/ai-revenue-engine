@@ -8,7 +8,7 @@ import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
 import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
-import { addressSourceText, insideExcluded, vetAddress } from "./address-safety.ts";
+import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
 export type ContactPurpose = "ENQUIRIES" | "BOOKINGS" | "SALES_HIRE" | "CORPORATE_SUPPORT" | "GENERAL" | "SWITCHBOARD" | "BOX_OFFICE" | "MESSAGING" | "FORM";
@@ -494,7 +494,7 @@ function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: s
   // A labelled mailto can point to a different mailbox. Neither side of
   // that link proves routing. Keep independent occurrences on this or other
   // pages, and leave the original document and evidence hash untouched.
-  const doc = { ...source, body: source.body.replace(/<!--[\s\S]*?-->/g, " ")
+  const doc = { ...source, body: withoutVisitorText(source.body.replace(/<!--[\s\S]*?-->/g, " "))
     .replace(/<a\b([^>]*\bmailto:[^>]*)>([\s\S]*?)<\/a>/gi, (anchor, attrs: string, inner: string) => {
       const href = attributes(attrs).href?.trim();
       const label = visibleText(inner).trim().toLowerCase();
@@ -797,6 +797,7 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
         addFact(out,doc,field,clean(context)??context,.8,true);continue;
       }
     }
+    if(statement&&field!=='outdoorSpace'&&field!=='accessibility'){const trimmed=trimFactText(field,statement);if(trimmed===null)continue;statement=trimmed;}
     if(statement&&!/^no\s/i.test(statement))addFact(out,doc,field,statement);
   }
   let html = doc.body;
@@ -1325,7 +1326,7 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     if (landingPage && canonicalUrl) addIdentity(out, doc, "canonicalUrl", canonicalUrl);
   }
   if (extractors.includes("PUBLIC_CONTACT")) { const first = out.publicContacts.length; contacts(doc, out, venueName); flagSiblingPropertyMailboxes(doc, out, first, venueName); flagOtherPropertyMailboxes(out, first, venueName); }
-  if (extractors.includes("VENUE_FACTS")) venueFacts(doc, out, root, venueName);
+  if (extractors.includes("VENUE_FACTS")) { const safeBody = withoutVisitorText(doc.body); venueFacts(safeBody === doc.body ? doc : { ...doc, body: safeBody }, out, root && safeBody !== doc.body ? parseHtml(safeBody) : root, venueName); }
   if (extractors.includes("SOURCE_CLASSIFICATION")) classificationEvidence(doc, out);
   if (extractors.includes("IMAGE_CANDIDATES")) images(doc, out, root, venueName);
   return out;
