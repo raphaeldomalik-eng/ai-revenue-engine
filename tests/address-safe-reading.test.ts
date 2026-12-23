@@ -109,3 +109,44 @@ test("replay shapes: sign-up form text, form-label prefix, hours suffix, registe
     "564 email us Carnegie Drive Testfermline, Fife, AB1 2CD",
   ]) { const got = vetAddress(value); assert.ok(got === null || (!/@|\d{4} \d{3}|email us|get in touch/i.test(got)), `${value} -> ${got}`); }
 });
+
+// ---- One rule for every reader: each excluded container x each page shape must give a blank address ----
+test("MATRIX: comment, review, testimonial, blockquote, form and registered-office text never gives an address, whichever reader sees it", () => {
+  const street = "12 Sample Road, Testville AB1 2CD";
+  const shapes = [
+    (s: string) => `<p>${s}</p>`,
+    (s: string) => `<address>${s}</address>`,
+    (s: string) => `<div class="address">${s}</div>`,
+    (s: string) => `<p>Find us at ${s}</p>`,
+    (s: string) => `<p>Address: ${s}</p>`,
+    (s: string) => `<p>Alex Example, ${s}</p>`,
+    (s: string) => `<p>Contact Alex Example at ${s}</p>`,
+  ];
+  const containers: Array<[string, (inner: string) => string]> = [
+    ["comment", (i) => `<div class="comment">${i}</div>`],
+    ["comments id", (i) => `<section id="comments">${i}</section>`],
+    ["review", (i) => `<div class="review">${i}</div>`],
+    ["testimonial", (i) => `<div class="testimonials">${i}</div>`],
+    ["blockquote", (i) => `<blockquote>${i}</blockquote>`],
+    ["form", (i) => `<form>${i}</form>`],
+    ["hidden", (i) => `<div hidden>${i}</div>`],
+  ];
+  for (const [name, wrap] of containers) for (const [index, shape] of shapes.entries()) {
+    const got = addressesOf(`<html><body><h1>Example Hall</h1>${wrap(shape(street))}</body></html>`);
+    assert.deepEqual(got, [], `${name} / shape ${index}: ${JSON.stringify(got)}`);
+  }
+  for (const [index, shape] of shapes.entries()) {
+    const got = addressesOf(`<html><body><h1>Example Hall</h1><footer>Registered office: ${shape("9 Finance Street, Testford EC1A 1BB")}</footer></body></html>`);
+    assert.deepEqual(got, [], `registered office / shape ${index}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><footer><p>Registered office: 9 Finance Street, Testford EC1A 1BB</p></footer></body></html>`), []);
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div class="comment"><p>Alex Example, 12 Sample Road, Testville AB1 2CD</p></div></body></html>`), []);
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><blockquote><p>Contact Alex Example at 12 Sample Road, Testville AB1 2CD</p></blockquote></body></html>`), []);
+});
+
+test("MATRIX control: the same address in an ordinary venue block is still read", () => {
+  const got = addressesOf(`<html><body><h1>Example Hall</h1><p>Find us at 12 Sample Road, Testville AB1 2CD</p></body></html>`);
+  assert.ok(got.some((value) => value.includes("12 Sample Road, Testville AB1 2CD")), JSON.stringify(got));
+  const footer = addressesOf(`<html><body><h1>Example Hall</h1><footer><p>Example Hall, 1 High Street, Testville AB1 2CD</p></footer></body></html>`);
+  assert.ok(footer.length >= 1, JSON.stringify(footer));
+});

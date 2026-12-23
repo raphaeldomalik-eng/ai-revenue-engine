@@ -13,7 +13,7 @@ const NATION_END = /,\s*(?:England|Scotland|Wales|Northern Ireland|United Kingdo
 const COUNTRY_TAIL = /^(?:[,\s]+(?:United Kingdom|UK|England|Scotland|Wales|Northern Ireland|GB|Great Britain))?/i;
 const NOT_AN_ADDRESS = /\b(?:first name|last name|surname|sign up|subscribe|mailing list|newsletter|enter your|submit|your (?:name|email|comment)|leave a (?:reply|comment)|posted by|says:|reply|comments?|opening (?:hours|times)|box office|mon(?:day)?\s*[-–]|am\s*[-–]|pm\b|cookie|privacy|terms|copyright|all rights|registered (?:office|address|in)|company (?:no|number)|charity|vat\b|©)/i;
 /** Containers whose text is visitor-supplied or machine-facing, so never a venue's own published address. */
-const EXCLUDED_TAGS = new Set(["form", "textarea", "select", "option", "input", "button", "script", "style", "template", "noscript", "head", "iframe", "svg"]);
+const EXCLUDED_TAGS = new Set(["form", "textarea", "select", "option", "input", "button", "script", "style", "template", "noscript", "head", "iframe", "svg", "blockquote", "q"]);
 const EXCLUDED_NAMES = /(?:^|[\s_-])(?:comments?|respond|reply|replies|disqus|reviews?|testimonials?|guestbook|commentlist|comment-list|widget-recent|recent-posts|cookie|newsletter|subscribe)(?:$|[\s_-])/i;
 
 export function excludedFromAddress(element: DomElement): boolean {

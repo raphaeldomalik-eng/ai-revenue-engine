@@ -1216,13 +1216,26 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const addressElements = root ? elements(root, (el) => el.tag === "address" || (el.attrs.class ?? "").split(/\s+/).includes("address")).filter((el) => !insideExcluded(el)) : [];
     const publishedBody = commentFree.replace(/<(form|script|style|textarea|select|noscript|template)\b[\s\S]*?<\/\1>/gi, " ");
     // Visible text, even inside an <address> tag, is never "structured data": it must pass the postcode test (address-safety.ts).
-    const address = vetAddress(root ? visiblePostalBlock(root) : null, { venueName })
+    // One rule for every reader: the candidate must appear in the cleaned page text (so comment, review, testimonial,
+    // blockquote and form containers cannot supply it), and must not follow a registered-office or company-details label.
+    const flat = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const flatPage = ` ${flat(pageText)} `;
+    const LEGAL_LEAD = /registered\s+(?:office|address)|company\s+(?:no|number|details)|head\s+office|correspondence|invoice|charity\s+(?:no|number)|vat\s+(?:no|number)/;
+    const published = (candidate: string | null): string | null => {
+      if (!candidate) return null;
+      const key = flat(candidate);
+      const at = key.length >= 6 ? flatPage.indexOf(` ${key.split(" ").slice(0, 4).join(" ")}`) : -1;
+      if (root && at < 0) return null;
+      if (at >= 0 && LEGAL_LEAD.test(flatPage.slice(Math.max(0, at - 70), at))) return null;
+      return candidate;
+    };
+    const address = published(vetAddress(root ? visiblePostalBlock(root) : null, { venueName })
       ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { venueName, numberedStreet: true })
       ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "", { venueName })
       ?? vetAddress(completePublishedUkAddress(pageText, venueName), { venueName })
       ?? vetAddress(completePublishedUkAddress(footerText), { venueName })
       ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName), { venueName })
-      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), { venueName });
+      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), { venueName }));
     // The follow-up venue contract requests IDENTITY without necessarily
     // requesting classification. Keep title provenance on that path too.
     if (venueName && extractors.includes("VENUE_FACTS") && !extractors.includes("SOURCE_CLASSIFICATION")) {
