@@ -34,6 +34,10 @@ export function listPageKind(url: string): ListKind | null {
 const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "option", "label", "button", "svg", "script", "style", "template", "noscript", "head"]);
 const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|agents?[-_ ]?list|staff|team|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
 const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|meet the team|staff)\b|^contact\b/i;
+// People who work for the organisation are not its acts, whatever the page is called.
+const PEOPLE_SECTION = /^(?:(?:our|the|meet(?: the| our)?)\s+)?(?:(?:booking )?agents?|team|staff|contacts?|people|management team)\b|\b(?:team|contacts?)$/i;
+const JOB_TITLE = /\b(?:agent|booker|bookings|manager|director|assistant|co-?ordinator|founder|owner|partner|head of|publicist|accounts|accountant|administrator|executive|intern|associate|ceo|md)\b/i;
+const CONTACT_DETAIL = /[\w.+-]+@[\w-]+\.\w|(?:\+?\d[\s().-]*){9,}/;
 const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z|various artists|tba|tbc|and more|more (?:acts )?(?:tba|soon|to be announced))$/i;
 const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:friday|saturday|sunday)$/i;
 const SOCIAL_HOST = /(?:^|\.)(?:instagram|facebook|twitter|x|tiktok|youtube)\.com$/i;
@@ -62,6 +66,17 @@ const tidy = (text: string) => text
   // A tour or stage note after an act is not part of its name.
   .replace(/\s*\([^()]*\b(?:tour|stage|set|dj set|solo)\b[^()]*\)\s*$/i, "")
   .replace(/\s+/g, " ").trim();
+
+// An entry with its own e-mail, telephone number or job title is a person to contact. The title is looked for in the
+// short text left beside the name, so a long act biography that mentions a manager is not read as one.
+function isContactEntry(item: DomElement, name: string): boolean {
+  if (elements(item, (e) => e.tag === "a" && /^(?:mailto|tel):/i.test(e.attrs.href ?? "")).length) return true;
+  if (/^(?:mailto|tel):/i.test(item.attrs.href ?? "")) return true;
+  const text = textContent(item);
+  if (CONTACT_DETAIL.test(text)) return true;
+  const beside = tidy(text).replace(name, " ").trim();
+  return beside.length > 0 && beside.length <= 80 && JOB_TITLE.test(beside);
+}
 
 // One name for one item: its heading, else its link text, else its picture's description, else its own short text.
 function itemName(item: DomElement): { name: string; href: string | null } | null {
@@ -121,13 +136,18 @@ export function readListedNames(document: { url: string; body?: string | null })
       if (/^(?:p|h[1-6]|br|span)$/.test(group[0]!.tag) && !group.every((item) => elements(item, (e) => e.tag === "a").length)) continue;
       const heading = precedingHeading(root, group[0]!);
       if (heading && OTHER_SECTION.test(textContent(heading))) continue;
+      // A heading inside a filter panel or menu labels that control, not this list.
+      if (heading && !inChrome(heading) && PEOPLE_SECTION.test(textContent(heading).trim())) continue;
       const items = group.map(itemName);
       const named = items.filter((item): item is NonNullable<typeof item> => Boolean(item));
       // Most members of a real list carry a name; layout rows and filter buttons mostly do not.
       if (named.length < MIN_ITEMS || named.length * 2 < group.length) continue;
+      // Where any sizeable share of a group are contacts it is a staff list, and none of it is taken.
+      const contacts = group.filter((item, i) => items[i] && isContactEntry(item, items[i]!.name)).length;
+      if (contacts * 4 >= named.length) continue;
       const newsLinks = named.filter((item) => item.href && /\/(?:news|blog|posts?|articles?|20\d\d\/\d\d)\//i.test(item.href)).length;
       if (newsLinks * 2 >= named.length) continue;
-      for (const item of named) {
+      for (const item of named.filter((entry) => !isContactEntry(group[items.indexOf(entry)]!, entry.name))) {
         const key = item.name.toLowerCase();
         if (found.has(key)) continue;
         if (found.size >= MAX_LISTED_NAMES) return [...found.values()];

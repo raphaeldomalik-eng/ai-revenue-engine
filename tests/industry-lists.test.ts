@@ -68,6 +68,24 @@ test("staff and contact blocks are skipped, and one exact heading may name the l
   assert.deepEqual(names("https://agency.example/roster", `<h3>Contact</h3>${list}`), []);
   assert.deepEqual(names("https://agency.example/who", `<h1>Our artists</h1>${list}`), acts);
   const tagged = acts.map((act, i) => `<div class="act agent-${i} tag${act.length}x folk-${i}"><h3>${act}</h3></div>`).join("");
-  assert.deepEqual(names("https://agency.example/roster", `<h2>Agents</h2><div class="grid">${tagged}</div>`), acts);
+  assert.deepEqual(names("https://agency.example/roster", `<h2>Our roster</h2><div class="grid">${tagged}</div>`), acts);
   assert.deepEqual(names("https://agency.example/who", `<h1>Artists announced for summer</h1>${list}`), []);
+});
+
+test("people with a job title, e-mail, telephone or under a people heading are never roster entries", () => {
+  const people = ["Rowan Ashe", "Priya Lund", "Theo Marsh", "Nell Carden"];
+  const cards = (extra: (person: string, i: number) => string) => people.map((person, i) => `<li><h3>${person}</h3>${extra(person, i)}</li>`).join("");
+  for (const body of [
+    `<ul>${cards(() => "<p>Booking Agent</p>")}</ul>`,
+    `<ul>${cards((_, i) => `<a href="mailto:p${i}@agency.example">Email</a>`)}</ul>`,
+    `<ul>${cards((_, i) => `<p>0117 496 000${i}</p>`)}</ul>`,
+    ...["Agents", "Our Team", "Meet the team", "Contacts"].map((heading) => `<h2>${heading}</h2><ul>${cards(() => "")}</ul>`),
+  ]) assert.deepEqual(names("https://agency.example/roster", body), [], body);
+  // One contact entry among acts is dropped; the acts stay. A biography may mention a manager.
+  const mixed = `<ul>${[...acts, ...acts.map((act) => `${act} Two`)].map((act) => `<li><h3>${act}</h3><p>A band from the coast whose songs about tides, night ferries and a long suffering tour manager have travelled well.</p></li>`).join("")}<li><h3>Rowan Ashe</h3><p>Booking Agent</p></li></ul>`;
+  const read = names("https://agency.example/roster", mixed);
+  assert.equal(read.length, 8);
+  assert.ok(!read.includes("Rowan Ashe"));
+  // A heading inside a filter panel does not describe the list beside it.
+  assert.deepEqual(names("https://agency.example/roster", `<div class="filters"><h4>Agents</h4></div><ul>${acts.map((act) => `<li>${act}</li>`).join("")}</ul>`), acts);
 });
