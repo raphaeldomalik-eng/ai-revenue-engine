@@ -183,11 +183,12 @@ test("capacity-linked proper names and containsPlace stay confirmed while a cate
   assert.ok(evidence.spaces.some((item) => item.name === "The Porter Tun" && item.status === "confirmed"));
   assert.ok(evidence.spaces.some((item) => item.name === "The Nave" && item.status === "confirmed"));
   assert.equal(evidence.spaces.some((item) => item.name === "Guest Accommodation"), false);
-  assert.ok(evidence.reviewSpaces.some((item) => item.name === "Guest Accommodation"));
+  // Safe reading: an accommodation heading is never kept as a space, not even for review (name-safety.ts).
+  assert.equal(evidence.reviewSpaces.some((item) => item.name === "Guest Accommodation"), false);
   const porter = evidence.capacities.find((item) => item.space === "The Porter Tun");
   assert.equal(porter?.count, 1000);
   assert.equal(porter?.layout, "standing");
-  assert.ok(evidence.capacities.some((item) => item.space === "Guest Accommodation" && item.count === 50));
+  assert.equal(evidence.capacities.some((item) => item.space === "Guest Accommodation"), false);
   const menu = page("/conference", `<p>2 x Three-Course Dinner 2 x Country Breakfasts</p><h2>Grand Hall</h2><p>Banquet capacity 180.</p>`);
   const menuEvidence = buildVenueEvidencePackage(extractFromFetchedDocuments([menu], ["VENUE_FACTS"]));
   assert.equal(menuEvidence.capacities.some((item) => item.count === 2), false);

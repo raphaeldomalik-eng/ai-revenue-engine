@@ -10,6 +10,7 @@ import {createPublicWebProvider,withVerifiedNexusOrigin} from '../public-web.ts'
 import {assessWebsiteIdentity,candidateRejection} from '../official-website-discovery.ts';
 import {cleanVenueName} from '../search/discovery-ladder.ts';
 import {visibleText} from './html.ts';
+import {withoutVisitorText} from './extractors/address-safety.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
 import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
 import {extractFromFetchedDocuments,type CrawlOutput,type FetchLike,type ResolveHost} from './crawler.ts';
@@ -186,7 +187,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
       contactObservationsOmitted:Math.max(0,observed.length-100)};
     const retryable=!assessment.verified&&disposition.retryable;
     const observedFacts=assessment.verified?value.facts.map(f=>f.fieldName==='officialWebsite'?{...f,value:verifiedUrl,confidence:0.95}:f):[];
-    if(assessment.verified&&siteEvidence)observedFacts.push({subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,fieldName:'sourceTextExcerpt',value:crawl.documents.map(d=>visibleText(d.body)).join('\n').slice(0,6000),evidenceRef:siteEvidence.evidenceRef,confidence:1,observedAt:now});
+    if(assessment.verified&&siteEvidence)observedFacts.push({subjectEntityType:'UNKNOWN',canonicalEntityId:input.subject.canonicalEntityId,fieldName:'sourceTextExcerpt',value:crawl.documents.map(d=>visibleText(withoutVisitorText(d.body))).join('\n').slice(0,6000),evidenceRef:siteEvidence.evidenceRef,confidence:1,observedAt:now});
     // Preserve structured observations from THIS crawl for Nexus's existing
     // classified acquisition consumer. Verification does not grant publication
     // or canonical authority, and an unverified site exports no such handoff.
