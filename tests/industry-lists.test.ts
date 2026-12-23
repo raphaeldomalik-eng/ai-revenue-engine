@@ -154,3 +154,11 @@ test("the pages of one job share one time limit, and pages after it give no list
   assert.deepEqual(limits, [1_500, 1_500, 1_500, 500]);
   assert.equal(found.length, 4);
 });
+
+test("heavily indented markup and long picture labels give whole names, not cut ones", () => {
+  const gap = `\n${" ".repeat(400)}`;
+  const indented = acts.map((act) => `<li>${gap}<div>${gap}<a href="${own(act)}">${gap}<span>${gap}${act.split(" ").join(`</span>${gap}<span>${gap}`)}</span></a>${gap}</div></li>`).join(gap);
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${indented}</ul>`), acts);
+  const pictured = acts.map((act) => `<li><a href="${own(act)}"><img alt="${gap}${act.split(" ").join(gap)}${gap}photo"></a></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${pictured}</ul>`), acts);
+});

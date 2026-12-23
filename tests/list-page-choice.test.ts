@@ -47,3 +47,29 @@ test("only Nexus research on a non-venue source turns list pages on", () => {
   assert.equal(readsListPages({ originating_product: "prestige_nexus", subject_entity_type: "VENUE" }), false);
   assert.equal(readsListPages({ originating_product: "event_suite_resources", subject_entity_type: "CREATIVE_ENTITY" }), false);
 });
+
+// Invented site: the pages a roster and a news index list are only reachable through those index pages.
+test("pages behind a roster or news index are opened ahead of other links, inside the same page limit", async () => {
+  const link = (path: string, text: string) => `<a href="${path}">${text}</a>`;
+  const acts = ["copper-lanterns", "mara-vell", "low-tide-choir", "paper-kites-club"];
+  const fillers = Array.from({ length: 20 }, (_, i) => link(`/about-booking-${i}`, `About booking ${i}`)).join("");
+  const site: Record<string, string> = {
+    "/": `${fillers}${link("/roster", "Roster")}${link("/news", "News")}`,
+    "/roster": `<h1>Roster</h1><ul>${acts.map((a) => `<li>${link(`/roster/${a}`, a.replace(/-/g, " "))}</li>`).join("")}</ul>`,
+    "/news": `<h1>News</h1>${link("/news/spring-shows", "Spring shows")}`,
+  };
+  const opened: string[] = [];
+  const fetchImpl = async (input: unknown) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/robots.txt") return new Response("User-agent: *\nAllow: /\n", { headers: { "content-type": "text/plain" } });
+    opened.push(url.pathname);
+    return new Response(`<html><head><title>Invented Agency</title></head><body>${site[url.pathname] ?? "<p>Invented page.</p>"}</body></html>`, { headers: { "content-type": "text/html" } });
+  };
+  await crawlVerifiedSource({
+    verifiedUrl: "https://agency.example/", requestedExtractors: ["IDENTITY", "PUBLIC_CONTACT"], listPages: true,
+    budget: { maxPages: 12, maxRequests: 20, maxBytesPerResponse: 1_000_000, maxRedirects: 2, maxRetries: 0, timeoutMs: 5_000, minRequestDelayMs: 0, maxSitemapFetches: 0 },
+    fetchImpl: fetchImpl as never, resolveHost: async () => [{ address: "93.184.216.34", family: 4 }], sleep: async () => {},
+  } as never);
+  assert.ok(opened.length <= 12, String(opened));
+  for (const path of ["/roster", "/news", "/news/spring-shows", ...acts.map((a) => `/roster/${a}`)]) assert.ok(opened.includes(path), `${path} not opened: ${opened}`);
+});

@@ -23,6 +23,9 @@ const MAX_BODY = 3_000_000;
 // Nodes looked at across all entries of one page. A page that needs more is not a readable list.
 const MAX_WORK = 600_000;
 const MAX_TEXT = 300;
+// Raw characters looked at before white space is collapsed: an indented page is mostly white space.
+const MAX_RAW_TEXT = 20_000;
+const squeeze = (text: string) => text.slice(0, MAX_RAW_TEXT).replace(/\s+/g, " ");
 const MAX_ATTRIBUTE = 300;
 // The longest one page may take. Real pages take milliseconds.
 export const PAGE_TIME_LIMIT_MS = 1_500;
@@ -91,7 +94,7 @@ function decodeNames(text: string): string {
 
 /** Capped, decoded, with a tour or stage note after an act removed. */
 function tidy(text: string): string {
-  const value = decodeNames(text.slice(0, MAX_TEXT)).replace(/\s+/g, " ").trim();
+  const value = decodeNames(squeeze(text).trim().slice(0, MAX_TEXT)).replace(/\s+/g, " ").trim();
   const note = /\(([^()]{0,80})\)$/.exec(value);
   const bare = note && /\b(?:tour|stage|set|dj set|solo)\b/i.test(note[1]!) ? value.slice(0, note.index).trim() : value;
   // Control characters and half a surrogate pair cannot be stored.
@@ -113,17 +116,19 @@ type Budget = { left: number };
 /** The first few hundred characters of visible text under a node. */
 function shortText(node: DomNode, budget: Budget): string {
   let out = "";
+  // White space is collapsed as the text is gathered, so the limit counts only what a reader sees.
+  const add = (text: string) => { const next = squeeze(text); out += !out || out.endsWith(" ") ? next.replace(/^ /, "") : next; };
   const visit = (part: DomNode) => {
     if (out.length > MAX_TEXT || budget.left <= 0) return;
     budget.left -= 1;
-    if (part.type === "text") { out += part.text.slice(0, MAX_TEXT + 1); return; }
+    if (part.type === "text") { add(part.text); return; }
     if (["script", "style", "template", "noscript"].includes(part.tag) || "hidden" in part.attrs || part.attrs["aria-hidden"] === "true") return;
-    out += " ";
+    add(" ");
     for (const child of part.children) visit(child);
-    out += " ";
+    add(" ");
   };
   visit(node);
-  return out.slice(0, MAX_TEXT).replace(/\s+/g, " ").trim();
+  return out.slice(0, MAX_TEXT).trim();
 }
 
 /** One bounded walk over an entry. */
@@ -134,7 +139,7 @@ function scan(item: DomElement, budget: Budget): Entry {
     if (budget.left <= 0 || depth > 40) return;
     budget.left -= 1;
     if (/^h[1-6]$/.test(node.tag)) entry.headings.push(short(node));
-    if (node.tag === "img" && node.attrs.alt) entry.images.push(node.attrs.alt.slice(0, MAX_TEXT));
+    if (node.tag === "img" && node.attrs.alt) entry.images.push(squeeze(node.attrs.alt).trim().slice(0, MAX_TEXT));
     if (node.tag === "a" && node.attrs.href) {
       const href = node.attrs.href.slice(0, 2_000);
       if (/^(?:mailto|tel):/i.test(href)) entry.contactLink = true;

@@ -21,7 +21,7 @@ import { acceptVenueEmail } from "../venue-email.ts";
 import { conventionalSitemapUrls, inflateSitemap, parseSitemap, rankChildSitemaps, robotsSitemapDirectives, SITEMAP_LIMITS } from "./sitemap.ts";
 import { assessStaticRetrieval, hydrationMarkup } from "./spa.ts";
 import { assessWebsiteOpportunity } from "./website-opportunity.ts";
-import { listPageKind } from "../../industry/lists.ts";
+import { listPageKind, readListedNames } from "../../industry/lists.ts";
 import type { CachedDocument, CrawlBudget, CrawlInput, CrawlObservability, CrawlOutput, CrawlStats, CrawlStopReason, FetchLike, FetchedDocument, ResolveHost } from "./types.ts";
 
 export { assertPublicNetworkTarget, canonicalHttpsUrl, isPublicHttpsUrl, isPublicNetworkAddress } from "./network.ts";
@@ -624,16 +624,43 @@ const LIST_LABEL: Array<[string, RegExp]> = [
   ["roster", /^(?:nav )?(?:our )?(?:roster|artists|acts|clients)$/i],
   ["lineup", /^(?:nav )?(?:20\d\d )?line[- ]?up(?: 20\d\d)?$/i],
   ["releases", /^(?:nav )?(?:our |latest )?(?:releases|discography|catalogue)$/i],
+  ["shows", /^(?:nav )?(?:our |upcoming |latest )?(?:events|shows|gigs|tour|tour dates|live dates|what[’']?s on)$/i],
+  ["articles", /^(?:nav )?(?:our |latest )?(?:news|blog|articles|features|interviews|reviews|stories|journal|magazine)$/i],
 ];
+// Index pages of shows and writing are named by their last part; a single show or story lives below one.
+const INDEX_PATH: Array<[string, RegExp]> = [
+  ["shows", /\/(?:events|shows|gigs|tour|tour-dates|live|dates|whats-on|what-s-on)\/?$/i],
+  ["articles", /\/(?:news|blog|articles|features|interviews|reviews|stories|journal|magazine)\/?$/i],
+];
+const indexKind = (url: string): string | null => listPageKind(url) ?? INDEX_PATH.find(([, pattern]) => pattern.test(new URL(url).pathname))?.[0] ?? null;
+const MAX_ENTRIES_PER_INDEX = 12;
+
+/** A link a music-research crawl may open: on the site, plannable and admitted by the same rules as any other. */
+function plannedLink(href: string, document: FetchedDocument, site: SiteIdentity): string | null {
+  const url = site.canonicalize(href, document.url);
+  return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? url : null;
+}
+
+/** The pages an index page lists: its named entries, then any other link that sits below it. */
+function indexEntryLinks(document: FetchedDocument, site: SiteIdentity): string[] {
+  if (!indexKind(document.url)) return [];
+  const below = `${new URL(document.url).pathname.replace(/\/$/, "")}/`;
+  const listed = readListedNames({ url: document.url, body: `${document.body}${document.derivedMarkup ?? ""}` });
+  const links = [
+    ...listed.flatMap((entry) => entry.url ? [entry.url] : []),
+    ...anchorLinks(document).map((anchor) => anchor.href).filter((href) => { try { return new URL(href, document.url).pathname.startsWith(below); } catch { return false; } }),
+  ];
+  return [...new Set(links.flatMap((href) => plannedLink(href, document, site) ?? []))].slice(0, MAX_ENTRIES_PER_INDEX);
+}
 function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set<string>): string[] {
   const links = anchorLinks(document).flatMap((anchor) => {
-    const url = site.canonicalize(anchor.href, document.url);
     // A link the site rules would refuse must not use up its kind.
-    return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? [{ url, label: anchor.label.trim() }] : [];
+    const url = plannedLink(anchor.href, document, site);
+    return url ? [{ url, label: anchor.label.trim() }] : [];
   });
   const found: string[] = [];
   // An address that names the list is surer than a label, so addresses choose first.
-  for (const kindOf of [(link: { url: string }) => listPageKind(link.url), (link: { label: string }) => LIST_LABEL.find(([, pattern]) => pattern.test(link.label))?.[0]]) {
+  for (const kindOf of [(link: { url: string }) => indexKind(link.url), (link: { label: string }) => LIST_LABEL.find(([, pattern]) => pattern.test(link.label))?.[0]]) {
     for (const link of links) {
       const kind = kindOf(link);
       if (!kind || taken.has(kind)) continue;
@@ -646,7 +673,9 @@ function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set
 
 async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: string): Promise<CrawlOutput> {
   const documents: FetchedDocument[] = [];
-  const queue: Array<{ url: string; calendar: boolean }> = [{ url: verifiedUrl, calendar: false }];
+  // `rank` only matters for a music-research crawl (listPages): the lowest is opened next.
+  const queue: Array<{ url: string; calendar: boolean; rank?: number }> = [{ url: verifiedUrl, calendar: false, rank: 0 }];
+  let pagesTried = 0;
   const queuedPages = new Set([verifiedUrl]);
   const queuedCalendars = new Set<string>();
   let calendarBudgetTruncated = false;
@@ -654,8 +683,19 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
   const rendered = { count: 0 };
   const listKinds = new Set<string>();
   while (queue.length && ctx.stats.requestCount < args.budget.maxRequests) {
-    const item = queue.shift()!;
+    // Music research: a page a list names can be queued after many other links, so the next page is chosen by rank
+    // and the same page limit is applied when a page is opened, not when it is queued.
+    let chosen = 0;
+    if (args.listPages) {
+      for (let i = 1; i < queue.length; i += 1) if ((queue[i]!.rank ?? 0) < (queue[chosen]!.rank ?? 0)) chosen = i;
+      if (!queue[chosen]!.calendar && pagesTried >= args.budget.maxPages) {
+        for (let i = queue.length - 1; i >= 0; i -= 1) if (!queue[i]!.calendar) queue.splice(i, 1);
+        continue;
+      }
+    }
+    const item = queue.splice(chosen, 1)[0]!;
     const next = item.url;
+    if (!item.calendar) pagesTried += 1;
     const robotsText = ctx.robots.get(new URL(next).origin)?.text ?? "";
     if (ctx.robots.has(new URL(next).origin) && !robotsAllows(robotsText, next, ctx.userAgent)) {
       ctx.stats.blockedCount += 1;
@@ -680,14 +720,24 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       const detailLinks = args.requestedExtractors.includes("EVENTS") && !extractEventsFromDocuments([document]).eventCandidates.length
         ? discoverLikelyEventDetailUrls(document, ctx.site)
         : [];
-      // Music research on a non-venue source: one roster, line-up and release page take a turn ahead of the lower
-      // ranked links, inside the same page limit. The highest ranked links keep their turn.
-      const listLinks = args.listPages ? listPageLinks(document, ctx.site, listKinds) : [];
-      for (const link of [...new Set([...sourceLinks.slice(0, LINKS_KEPT_AHEAD_OF_LISTS), ...listLinks, ...sourceLinks, ...detailLinks])]) {
+      // Music research on a non-venue source, inside the same page limit: first the highest ranked links of the entry
+      // page, then one roster, line-up, release, show and article index, then what those list (one from each in turn),
+      // then everything else.
+      const ranked: Array<[string, number]> = [];
+      if (args.listPages) {
+        if (documents.length === 1) sourceLinks.slice(0, LINKS_KEPT_AHEAD_OF_LISTS).forEach((link) => ranked.push([link, 1]));
+        listPageLinks(document, ctx.site, listKinds).forEach((link) => ranked.push([link, 2]));
+        indexEntryLinks(document, ctx.site).forEach((link, i) => ranked.push([link, 3 + i / 100]));
+      }
+      for (const link of [...sourceLinks, ...detailLinks]) ranked.push([link, args.listPages ? 4 : 0]);
+      const queueLimit = args.listPages ? args.budget.maxPages * 8 : args.budget.maxPages;
+      for (const [link, rank] of ranked) {
         if (/\.ics(?:$|\?)|[?&]format=ical(?:&|$)/i.test(link)) continue;
-        if (!queuedPages.has(link) && queuedPages.size < args.budget.maxPages && ctx.site.admitUrl(link, document.url)) {
+        const waiting = args.listPages ? queue.find((entry) => entry.url === link) : undefined;
+        if (waiting) waiting.rank = Math.min(waiting.rank ?? rank, rank);
+        else if (!queuedPages.has(link) && queuedPages.size < queueLimit && ctx.site.admitUrl(link, document.url)) {
           queuedPages.add(link);
-          queue.push({ url: link, calendar: false });
+          queue.push({ url: link, calendar: false, rank });
         }
       }
       if (args.requestedExtractors.includes("EVENTS")) {
@@ -700,7 +750,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
             continue;
           }
           queuedCalendars.add(url);
-          queue.push({ url, calendar: true });
+          queue.push({ url, calendar: true, rank: 5 });
         }
       }
     } catch (error) {

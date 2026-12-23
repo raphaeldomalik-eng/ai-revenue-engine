@@ -54,7 +54,9 @@ const ZERO_USAGE = { requests: 0, pages: 0, bytes: 0, costMicroUsd: 0 };
 // and repeat submissions reuse the stored evidence instead of crawling again.
 export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
   const verifiedSourceUrl = String(item.payload.verifiedSourceUrl ?? "");
-  const extractors = Array.isArray(item.payload.requestedExtractors) ? (item.payload.requestedExtractors as string[]).slice().sort() : ["IDENTITY"];
+  const requested = Array.isArray(item.payload.requestedExtractors) ? (item.payload.requestedExtractors as string[]) : ["IDENTITY"];
+  // A declared music organisation (label, agency, radio and so on) is read for its shows and events too.
+  const extractors = [...new Set(item.payload.declaredSubjectType ? [...requested, "EVENTS"] : requested)].sort();
   const freshnessBucket = Math.floor(now.getTime() / (item.freshness_hours * 3_600_000));
   const idempotencyKey = uuidFrom(`aire-pipeline:${item.subject_key}:${verifiedSourceUrl}:${extractors.join(",")}:${freshnessBucket}`);
   const venueName = typeof item.payload.venueName === "string" && item.payload.venueName.trim() ? item.payload.venueName.trim() : null;
