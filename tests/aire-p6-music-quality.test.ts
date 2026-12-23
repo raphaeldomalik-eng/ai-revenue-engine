@@ -17,6 +17,9 @@ import { buildNexusEnvelope } from "../src/nexus/transport.ts";
 import { PipelineStore, sqlRpc } from "../src/pipeline/store.ts";
 
 const secret = "p6-quality-test-secret";
+// Nothing recorded yet: every read answers with no rows.
+const emptyQuery: any = { eq: () => emptyQuery, neq: () => emptyQuery, in: () => emptyQuery, lte: () => emptyQuery, then: (resolve: any) => resolve({ data: [], error: null }) };
+const emptyStore = { from: () => ({ select: () => emptyQuery }) };
 const now = Date.parse("2026-12-15T03:30:00.000Z");
 
 const signed = (path: string, payload: Record<string, unknown>) => {
@@ -46,7 +49,7 @@ test("P6 music quality: LIVE_LISTINGS omits VENUE_FACTS, prioritises event paths
     source: { url: "https://hotboxlive.co.uk/", identity: "hotboxlive.co.uk", type: "VENUE_CALENDAR", objective: "LIVE_LISTINGS" },
     discovery: { origin: "SEED", parentJobKey: null, depth: 0 },
     expansion: { maxDepth: 1, maxSpawned: 1, maxRequests: 40, maxPages: 25, providers: ["PUBLIC_WEB"], paidProviders: false, scheduledCrawl: false },
-  }), { enabled: true, secret, store, readTree: researchJobReader({ from: () => ({ select: () => ({}) }) } as any), run: null, now: () => now });
+  }), { enabled: true, secret, store, readTree: researchJobReader(emptyStore as any), run: null, now: () => now });
 
   assert.equal(res.status, 202);
   const { rows } = await db.query<{ payload: { requestedExtractors: string[] }; requested_outputs: string[] }>(

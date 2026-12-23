@@ -1,6 +1,7 @@
 // Read side of the Nexus research-job lane, over the service-role client the hosted worker already uses.
 // Reads only: the job's observation, its work tree (root plus everything charged to its expansion budget),
 // the budget, and the industry relationships recorded from those work items.
+import type { SubjectHistory } from "../pipeline/intake.ts";
 import type { JobTree, JobWorkRow } from "./research-job.ts";
 
 type Result<T> = PromiseLike<{ data: T | null; error: { message: string } | null; count?: number | null }>;
@@ -26,10 +27,26 @@ async function rows<T>(query: Result<T[]>): Promise<T[]> {
 }
 
 export function researchJobReader(client: ReadClient) {
-  // The kinds a subject has already been researched as: finished, tried for good, or still on the queue.
-  const kindsRead = async (subjectKey: string): Promise<string[]> => (await rows<{ subject_entity_type: string }>(client.from("aire_pipeline_work_item")
-    .select("subject_entity_type").eq("subject_key", subjectKey).eq("purpose", "SOURCE_DISCOVERY")
-    .in("state", ["QUEUED", "LEASED", "HELD", "SUCCEEDED", "NO_FURTHER_ACTION", "DEAD"]))).map((row) => row.subject_entity_type);
+  const history: SubjectHistory = {
+    // What a subject was researched as, newest first: finished, tried for good, or still on the queue.
+    async work(subjectKey) {
+      const found = await rows<{ id: string; subject_entity_type: string; created_at: string | Date }>(client.from("aire_pipeline_work_item")
+        .select("id, subject_entity_type, created_at").eq("subject_key", subjectKey).eq("purpose", "SOURCE_DISCOVERY")
+        .in("state", ["QUEUED", "LEASED", "HELD", "SUCCEEDED", "NO_FURTHER_ACTION", "DEAD"]));
+      return found.sort((x, y) => new Date(y.created_at).getTime() - new Date(x.created_at).getTime()).map((row) => ({ workId: row.id, type: row.subject_entity_type }));
+    },
+    // The subjects already recorded for this website, however they were keyed. Nexus candidate refs come and go; the
+    // address of the site does not.
+    async keysFor(sourceUrl) {
+      const url = new URL(sourceUrl);
+      const host = url.hostname.replace(/^www\./, "");
+      const path = url.pathname.replace(/\/+$/, "");
+      const addresses = ["https", "http"].flatMap((scheme) => [host, `www.${host}`].flatMap((name) => [`${scheme}://${name}${path}`, `${scheme}://${name}${path}/`]));
+      const found = await rows<{ subject_key: string; created_at: string | Date }>(client.from("aire_pipeline_observation")
+        .select("subject_key, created_at").eq("originating_product", "prestige_nexus").neq("identity_state", "DUPLICATE_OBSERVATION").in("source_url", addresses));
+      return [...new Set(found.sort((x, y) => new Date(x.created_at).getTime() - new Date(y.created_at).getTime()).map((row) => row.subject_key))].slice(0, 5);
+    },
+  };
   return Object.assign(async function readTree(observationKey: string): Promise<JobTree | null> {
     const [observation] = await rows<any>(client.from("aire_pipeline_observation")
       .select("next_action, next_action_reason, identity_state, work_item_id, created_at").eq("idempotency_key", observationKey));
@@ -65,7 +82,7 @@ export function researchJobReader(client: ReadClient) {
       relationships.push({ work_item_id: e.work_item_id, relation: r.relation, source_url: e.source_url, from, to });
     }
     return { observation: observation ?? null, items, budget: budget ?? null, relationships };
-  }, { kindsRead });
+  }, { history });
 }
 
 // Claimable or running work that is not Prestige Nexus research. The RUN action refuses while there is any,

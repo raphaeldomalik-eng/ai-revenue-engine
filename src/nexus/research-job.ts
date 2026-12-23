@@ -14,6 +14,7 @@
 //  published and no canonical identity is asserted (Nexus decides identity).
 import type { PipelineStore } from "../pipeline/store.ts";
 import type { ExpansionPolicy } from "../pipeline/contracts.ts";
+import type { SubjectHistory } from "../pipeline/intake.ts";
 import { intakeObservation } from "../pipeline/intake.ts";
 import { PipelineInputError } from "../pipeline/contracts.ts";
 import { REVISIT_REASONS, type RevisitIntent, type RevisitReason } from "../pipeline/routing.ts";
@@ -41,6 +42,7 @@ const VENUE: SubjectKind = { entityType: "VENUE", businessType: "MUSIC_VENUE", r
 const ARTIST: SubjectKind = { entityType: "CREATIVE_ENTITY", businessType: null, roles: ["ARTIST"], declaredType: null };
 // A festival is not its organiser: an organiser is recorded only when the festival's own pages name one.
 const FESTIVAL = organisation("FESTIVAL", "FESTIVAL");
+const SOURCE_IDENTITY = /^[a-z0-9.-]{3,200}(?:\/[a-z0-9._~%-]+)*$/;
 const PROMOTER = organisation("PROMOTER", "PROMOTER");
 const LABEL = organisation("RECORD_LABEL", "RECORD_LABEL");
 const AGENCY = organisation("BOOKING_AGENCY", "BOOKING_AGENCY");
@@ -92,7 +94,7 @@ export type ResearchJobDeps = {
   enabled: boolean;
   secret: string;
   store: PipelineStore | null;
-  readTree: (((observationKey: string) => Promise<JobTree | null>) & { kindsRead?: (subjectKey: string) => Promise<string[]> }) | null;
+  readTree: (((observationKey: string) => Promise<JobTree | null>) & { history?: SubjectHistory }) | null;
   run: ((workerId: string, batchSize: number, acceptanceRun: string) => Promise<{ claimed: number; items: unknown[] }>) | null;
   now?: () => number;
 };
@@ -168,7 +170,11 @@ export function researchJobIntake(p: Record<string, unknown>) {
       subjectEntityType: kind.entityType,
       subjectLabel: typeof subject.name === "string" ? subject.name.slice(0, 300) : null,
       // Nexus asserts no canonical identity here: the refs are Nexus research candidates, kept as references.
-      externalRefs: refs.map((id) => ({ system: "prestige_nexus_research", id })),
+      // The site identity is the stable key; the candidate refs (several per site, and they change) follow it.
+      externalRefs: [
+        ...(typeof source.identity === "string" && SOURCE_IDENTITY.test(source.identity) ? [{ system: "prestige_nexus_source", id: source.identity }] : []),
+        ...refs.slice(0, 9).map((id) => ({ system: "prestige_nexus_research", id })),
+      ],
       sourceUrl: source.url,
       // A Nexus-verified site, or a site whose host carries the subject's name (the rule AIRE's own expansion
       // already applies to performer sites), is crawled as first-party; promotion stays a Nexus decision.
@@ -277,13 +283,17 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType, deps.readTree.kindsRead);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType, deps.readTree.history);
     const duplicate = result.observationOutcome !== "CREATED";
-    return json(duplicate ? 200 : 202, {
+    // Honest answer when earlier research of this site as another kind will answer instead: nothing was queued for
+    // this job, and Nexus may send it again afterwards. Nexus has no "held" reply state.
+    const held = !duplicate && result.heldBehindType
+      ? `AIRE_HELD_BEHIND_EARLIER_RESEARCH: this site is queued or was just read as ${result.heldBehindType}. Send again after that research is 12 hours old.` : null;
+    return json(duplicate || held ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,
       // NO_ACTION: the observation was recorded but routed to no work, so nothing was researched (nextAction says why).
-      state: duplicate ? "DUPLICATE" : result.work ? "ACCEPTED" : "NO_ACTION",
-      reason: result.work ? null : result.nextActionReason,
+      state: duplicate ? "DUPLICATE" : result.work && !held ? "ACCEPTED" : "NO_ACTION",
+      reason: held ?? (result.work ? null : result.nextActionReason),
       aireRequestRef: result.work ? `aire_pipeline_work_item:${result.work.workId}` : `aire_pipeline_observation:${result.observationId}`,
       nextAction: result.nextAction, identityState: result.identityState,
       work: result.work ? { workId: result.work.workId, state: result.work.state, outcome: result.work.outcome, expansionBudgetId: result.work.expansionBudgetId ?? null } : null,

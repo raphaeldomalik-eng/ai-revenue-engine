@@ -396,3 +396,52 @@ test("a site first read as an artist and now sent as a company is read again und
   const sales = await rows(db, "select commercial_disposition->>'fit' as fit, commercial_disposition->>'readiness' as readiness from aire_pipeline_observation");
   assert.ok(sales.every((s) => s.fit === "NOT_RELEVANT" && s.readiness === "NONE"), JSON.stringify(sales));
 });
+
+// Invented sites. Nexus candidate refs change; the website does not.
+test("a site is found again when its refs change, and it is compared with the kind last read", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string, refs: string[], site: string, identity = site) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: `https://${site}/`, identity, type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs, name: "Invented Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  const age = () => db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  const one = "11111111-1111-4111-8111-111111111111", two = "22222222-2222-4222-8222-222222222222";
+
+  // An earlier record keyed on a candidate ref, as the sites already on record are.
+  await send("1", "artist", [one], "invented-collective.example", "");
+  await run(); await age();
+  assert.equal((await send("2", "company", [two], "invented-collective.example")).state, "ACCEPTED");
+  await run(); await age();
+  assert.equal((await send("3", "company", [], "invented-collective.example")).state, "NO_ACTION");
+  assert.equal((await send("4", "artist", [two], "invented-collective.example")).state, "ACCEPTED", "last read as a company, so an artist job reads again");
+  await run();
+  assert.equal(executed.length, 3);
+  const keys = await rows(db, "select distinct subject_key from aire_pipeline_work_item where depth = 0");
+  assert.equal(keys.length, 1, JSON.stringify(keys));
+
+  // A new record is keyed on the source identity, not on a ref.
+  await send("5", "company", [one], "fresh-collective.example");
+  const [fresh] = await rows(db, "select subject_key from aire_pipeline_observation where idempotency_key = $1", [`nexus-research:${"5".repeat(32)}:1`]);
+  assert.equal(fresh.subject_key, "ext:prestige_nexus_source:fresh-collective.example");
+});
+
+test("a second kind sent while the first is queued is not accepted, and can be sent again later", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: "https://queued-collective.example/", identity: "queued-collective.example", type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs: [], name: "Queued Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  assert.equal((await send("1", "artist")).state, "ACCEPTED");
+  const second = await send("2", "company");
+  assert.equal(second.state, "NO_ACTION", JSON.stringify(second));
+  assert.match(second.reason, /AIRE_HELD_BEHIND_EARLIER_RESEARCH/);
+  await run();
+  await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("3", "company")).state, "ACCEPTED");
+  await run();
+  assert.equal(executed.length, 2);
+});

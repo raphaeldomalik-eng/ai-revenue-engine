@@ -48,8 +48,14 @@ export function domainKeyFor(url: string | null): string | null {
 export function candidateSubjectKeys(observation: ObservationInput): string[] {
   const keys: string[] = [];
   if (observation.canonicalEntityId) keys.push(`canonical:${observation.canonicalEntityId.toLowerCase()}`);
-  for (const ref of observation.externalRefs) keys.push(`ext:${ref.system}:${ref.id.toLowerCase()}`);
-  const domain = domainKeyFor(observation.sourceUrl);
+  // Where Nexus names the site itself, its candidate refs are references only: several candidates share a site, and a
+  // candidate can move to another one, so a ref must not join two sites.
+  const bySite = observation.externalRefs.find((ref) => ref.system === "prestige_nexus_source");
+  for (const ref of observation.externalRefs) {
+    if (!bySite || ref.system !== "prestige_nexus_research") keys.push(`ext:${ref.system}:${ref.id.toLowerCase()}`);
+  }
+  // A site that is one property under a shared host is not the whole host.
+  const domain = bySite?.id.includes("/") ? null : domainKeyFor(observation.sourceUrl);
   if (domain) keys.push(`domain:${domain}`);
   if (observation.subjectLabel) {
     const name = slug(observation.subjectLabel);
@@ -60,8 +66,9 @@ export function candidateSubjectKeys(observation: ObservationInput): string[] {
 
 const KEY_STRENGTH: Record<string, IdentityResolution["matchedBy"]> = { canonical: "CANONICAL_ID", ext: "EXTERNAL_REF", domain: "DOMAIN", name: "NAME_LOCALITY" };
 
-export function resolveIdentity(observation: ObservationInput, lookup: IdentityLookup): IdentityResolution {
-  const keys = candidateSubjectKeys(observation);
+export function resolveIdentity(observation: ObservationInput, lookup: IdentityLookup, priorKeys: readonly string[] = []): IdentityResolution {
+  // Keys already recorded for this website come first, so a record made under another key is found again.
+  const keys = [...priorKeys, ...candidateSubjectKeys(observation)];
   if (!keys.length) {
     return { subjectKey: `observation:${observation.idempotencyKey}`, identityState: "UNRESOLVED", canonicalEntityId: null, duplicateOf: null, matchedBy: null, conflictingCanonicalIds: [], freshResult: null };
   }
