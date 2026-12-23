@@ -19,7 +19,7 @@ import { selectVenueProfile } from "./source-discovery/venue/profile-synthesis.t
 export const VENUE_PROFILE_FACT = "venueProfile";
 export const VENUE_PROFILE_VERSION = "aire.venue-profile.v1";
 import { crawlLogLine, extractorYields } from "./source-discovery/observability.ts";
-import type { CrawlInput, CrawlOutput, DocumentCache, TerminalUrlHistory } from "./source-discovery/types.ts";
+import type { CrawlInput, CrawlOutput, DocumentCache, FetchedDocument, TerminalUrlHistory } from "./source-discovery/types.ts";
 import { storeWithWebsiteOpportunity } from "./source-discovery/website-opportunity.ts";
 import { propertyScopeFor } from "./source-discovery/property-scope.ts";
 
@@ -34,7 +34,9 @@ export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHos
   /** AIRE-local: the pipeline worker's claim on this work. Once lost the crawl stops and nothing is stored. */
   claimLost?: () => boolean;
   // Asked before anything is stored: it throws when another worker may hold the work. Without it claimLost decides.
-  confirmClaim?: () => Promise<void> };
+  confirmClaim?: () => Promise<void>;
+  // Given a replayable result and its pages before the result is stored: what only the pages can say is kept here.
+  beforeStore?: (result: ReturnType<typeof validateSourceDiscoveryResult>, documents: FetchedDocument[]) => Promise<void> };
 
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
@@ -379,6 +381,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   });
   const coverage = contentCoverage(extracted, { requestedExtractors, stopReason: crawl.observability?.stopReason, retrievalStatus: crawl.stats.status, documentCount: crawl.documents.length });
   if (crawl.observability) await reportCrawlObservability({ ...crawl.observability, extractorYields: extractorYields(extracted), contentCoverage: coverage }, options);
+  if (sourceDiscoveryReplayable(result)) await options.beforeStore?.(result, crawl.documents);
   await storeWithWebsiteOpportunity(store, versionedKey, result, crawl.websiteOpportunity, coverage);
   return result;
 }

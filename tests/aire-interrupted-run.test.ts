@@ -1,0 +1,99 @@
+// A run can die after any database write. Invented booking agency: three gigs and a roster.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createPreviewDatabase } from "../scripts/lead-preview/database.ts";
+import { DiscoveryStore } from "../src/discovery/store.ts";
+import { IndustryStore } from "../src/industry/store.ts";
+import { InMemoryNexusResultStore } from "../src/nexus/executor.ts";
+import { intakeObservation } from "../src/pipeline/intake.ts";
+import { PipelineStore, sqlRpc } from "../src/pipeline/store.ts";
+import { runPipelineWorker } from "../src/pipeline/worker.ts";
+
+const gigs = ["2027-03-04", "2027-03-05", "2027-03-06"].map((date, i) => ({ "@context": "https://schema.org", "@type": "MusicEvent", name: `Invented Night ${i}`,
+  startDate: `${date}T20:00:00Z`, location: { "@type": "Place", name: "Harbour Rooms" }, performer: { "@type": "MusicGroup", name: `The Invented Act ${i}` }, url: `/events/night-${i}` }));
+const home = `<html><head><title>Lantern Booking Agency</title></head><body><h1>Lantern Booking Agency</h1><p>We are a booking agency. We book The Paper Boats, Marsh Lights and Copper Weather.</p>
+<a href="/roster">Our roster</a><script type="application/ld+json">${JSON.stringify(gigs)}</script></body></html>`;
+const roster = `<html><body><h1>Our roster</h1><ul>${["The Paper Boats", "Marsh Lights", "Copper Weather"].map((n) => `<li><a href="/roster/${n.toLowerCase().replace(/ /g, "-")}">${n}</a></li>`).join("")}</ul></body></html>`;
+
+let base: Awaited<ReturnType<typeof createPreviewDatabase>> | null = null;
+
+// Runs the job once, dying at the given write (everything after it fails too), then once more.
+async function job(dieAt: number, oldRun = false) {
+  base ??= await createPreviewDatabase();
+  const db = await base.clone() as typeof base;
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const inner = sqlRpc((sql, params) => db.query(sql, params) as any);
+  let writes = 0, armed = false, dead = false;
+  const write = () => {
+    if (armed && ++writes >= dieAt) dead = true;
+    if (dead) throw new Error("invented death");
+  };
+  const rpc = (async (...args: Parameters<typeof inner>) => { write(); return inner(...args); }) as typeof inner;
+  const store = new PipelineStore(rpc);
+  const resultStore = new InMemoryNexusResultStore();
+  const set = resultStore.set.bind(resultStore);
+  resultStore.set = async (key, value) => { write(); await set(key, value); };
+  let visits = 0;
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === "/robots.txt") return new Response("", { status: 404 });
+    if (pathname === "/") visits += 1;
+    return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? home : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  };
+  await intakeObservation({ idempotencyKey: "interrupted-run-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
+    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+  const discovery = new DiscoveryStore(rpc), industry = new IndustryStore(rpc);
+  const keep = industry.retainExtraction.bind(industry), record = discovery.recordEvent.bind(discovery);
+  // As before the fix: nothing keeps the page facts, and the run dies at its first event.
+  if (oldRun) {
+    industry.retainExtraction = async (ref, extraction) => { if (!armed) await keep(ref, extraction); };
+    discovery.recordEvent = async (input) => { if (armed) dead = true; write(); return record(input); };
+  }
+  const run = () => runPipelineWorker({ store, discovery, industry, resultStore, workerId: "interrupted-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  armed = true;
+  await run().catch(() => {});
+  const died = dead;
+  armed = dead = false;
+  // The dead run's claim runs out, or its retry comes due.
+  await db.exec("update aire_pipeline_work_item set lease_expires_at = now() - interval '1 second' where state = 'LEASED'; update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  const second = died ? await run() : null;
+  const list = async (sql: string) => (await db.query<any>(sql)).rows.map((row) => Object.values(row).join(" | ")).sort();
+  const held = {
+    events: await list("select title, local_date::text from aire_discovery_event"),
+    links: await list("select from_label, relation, to_label from aire_discovery_relationship"),
+    entities: await list("select kind, label from aire_industry_entity"),
+    facts: await list("select a.label, r.relation, b.label as other from aire_industry_relationship r join aire_industry_entity a on a.id = r.from_entity_id join aire_industry_entity b on b.id = r.to_entity_id"),
+  };
+  const states = await list("select state from aire_pipeline_work_item where purpose = 'SOURCE_DISCOVERY' and subject_label = 'Lantern Booking Agency'");
+  await db.close();
+  return { held, states, writes, died, visits, second };
+}
+
+test("a run that dies after any write is finished by the next one with the same rows", async () => {
+  const whole = await job(Number.POSITIVE_INFINITY);
+  assert.deepEqual(whole.states, ["SUCCEEDED"]);
+  assert.equal(whole.visits, 1);
+  assert.equal(whole.held.events.length, 3);
+  assert.ok(whole.held.links.length >= 6, JSON.stringify(whole.held.links));
+  assert.ok(whole.held.facts.length >= 3, JSON.stringify(whole.held));
+  const wrong: string[] = [];
+  for (let at = 1; at <= whole.writes; at += 1) {
+    const cut = await job(at);
+    assert.equal(cut.died, true, `write ${at}`);
+    if (cut.states[0] !== "SUCCEEDED" || JSON.stringify(cut.held) !== JSON.stringify(whole.held)) {
+      wrong.push(`write ${at}/${whole.writes}: ${cut.states[0]} visits=${cut.visits} ${Object.entries(cut.held).map(([k, v]) => `${k}=${v.length}/${whole.held[k as keyof typeof whole.held].length}`).join(" ")}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a read stopped before its page facts were ever kept is held, not reported done", async () => {
+  const cut = await job(Number.POSITIVE_INFINITY, true);
+  assert.deepEqual(cut.states, ["HELD"]);
+  assert.equal(cut.visits, 1);
+  assert.equal(cut.held.events.length, 3);
+  assert.equal(cut.held.facts.length, 0);
+});

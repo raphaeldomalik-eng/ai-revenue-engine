@@ -58,6 +58,8 @@ export async function registerEvents(params: {
   claimLost?: () => boolean;
   /** Asked between batches; it throws when another worker may hold the item. */
   confirmClaim?: () => Promise<void>;
+  /** A run taking over an unfinished one: links are recorded again for evidence already held, as it may have none. */
+  resume?: boolean;
 }): Promise<RegisterSummary> {
   const { store, discovery, context } = params;
   const summary: RegisterSummary = {
@@ -177,7 +179,7 @@ export async function registerEvents(params: {
     else summary.evidenceReused += 1;
     if (recorded.conflicts?.length) summary.conflicts += 1;
     // Repeat evidence adds nothing new to the graph, unless it now names a corrected line-up.
-    if (recorded.outcome === "EVIDENCE_REUSED") continue;
+    if (recorded.outcome === "EVIDENCE_REUSED" && !params.resume) continue;
 
     const eventKey = `event:${recorded.eventId}`;
     await relate(eventKey, "EVENT", event.title, "OCCURS_AT", venueKey, "VENUE", venue.label, event.evidenceRef, event.sourceKind);

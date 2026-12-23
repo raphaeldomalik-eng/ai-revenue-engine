@@ -128,6 +128,7 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
     context,
     claimLost: claim.claimLost,
     confirmClaim: claim.confirm,
+    resume: item.attempt_count > 1,
     // Performer sites the crawl expansion already routed are linked, not routed a second time.
     knownPerformerSubjects: new Map((expansion.performerSubjects ?? []).map((entry) => [entry.performer, entry.subjectKey])),
     expansion: item.expansion_budget_id && item.depth < maxDepth
@@ -138,46 +139,64 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
 
 // Industry statements from the pages this crawl fetched (or, on replay, the extraction retained when
 // they were first fetched), processed into profiles and relationships under the same budget as
-// event expansion. A failure here never discards the stored crawl result.
-async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, documents: FetchedDocument[]): Promise<IndustrySummary | { failed: string } | undefined> {
+// event expansion.
+const PAGE_FACTS_NOT_HELD = "AIRE_INDUSTRY_PAGES_NOT_HELD";
+type SourceResult = ReturnType<typeof validateSourceDiscoveryResult>;
+const industrySource = (item: WorkItem, result: SourceResult) => ({
+  subjectKey: item.subject_key, entityType: item.subject_entity_type, label: item.subject_label,
+  sourceUrl: result.source.verifiedUrl, locality: typeof item.payload.locality === "string" ? item.payload.locality : null,
+  declaredType: typeof item.payload.declaredSubjectType === "string" ? item.payload.declaredSubjectType : null,
+});
+const nothingToExtract = (result: SourceResult, documents: FetchedDocument[]) => !documents.length && !result.eventCandidates.length && !result.publicContacts.length;
+const extractFor = (item: WorkItem, result: SourceResult, resultRef: string, documents: FetchedDocument[]) =>
+  extractIndustryMentions({ documents, result, source: industrySource(item, result), resultRef, observedAt: result.source.observedAt });
+const industryFailure = (error: unknown) => {
+  const code = (error as { code?: unknown })?.code;
+  return { failed: typeof code === "string" ? code : "AIRE_INDUSTRY_PROCESSING_FAILED" };
+};
+
+// Kept before the result is stored: a run stopped later is finished from the stored result, which has no pages.
+async function keepPageFacts(item: WorkItem, deps: WorkerDeps, result: SourceResult, resultRef: string, documents: FetchedDocument[]) {
+  if (!deps.industry || nothingToExtract(result, documents)) return;
+  let extraction: ReturnType<typeof extractIndustryMentions>;
+  // A page the extractor cannot read is reported when the extraction is processed; failing to save one stops the run.
+  try { extraction = extractFor(item, result, resultRef, documents); } catch { return; }
+  await deps.industry.retainExtraction(resultRef, extraction);
+}
+
+// Database errors are not caught: the item is tried again from the stored result and never reported done without these.
+async function processIndustry(item: WorkItem, deps: WorkerDeps, result: SourceResult, resultRef: string, documents: FetchedDocument[], replayed: boolean): Promise<IndustrySummary | { failed: string } | undefined> {
   if (!deps.industry) return undefined;
-  try {
-    const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
-    const source = {
-      subjectKey: item.subject_key, entityType: item.subject_entity_type, label: item.subject_label,
-      sourceUrl: result.source.verifiedUrl, locality: typeof item.payload.locality === "string" ? item.payload.locality : null,
-      declaredType: typeof item.payload.declaredSubjectType === "string" ? item.payload.declaredSubjectType : null,
-    };
-    let extraction = await deps.industry.retained(resultRef);
-    if (!extraction) {
-      if (!documents.length && !result.eventCandidates.length && !result.publicContacts.length) return undefined;
-      extraction = extractIndustryMentions({ documents, result, source, resultRef, observedAt: result.source.observedAt });
-      await deps.industry.retainExtraction(resultRef, extraction);
-    }
-    if (!extraction.mentions.length && !extraction.source.roles.length) return undefined;
-    const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
-    const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
-    const terminal = deps.resultStore.terminalUrlHistory ?? resultStoreTerminalUrlHistory(deps.resultStore);
-    return await processIndustryExtraction({
-      store: deps.store,
-      industry: deps.industry,
-      extraction,
-      context: {
-        originatingProduct: item.originating_product,
-        market,
-        workItemId: item.id,
-        rootKey: item.expansion_budget_id ? `budget:${item.expansion_budget_id}` : `subject:${item.subject_key}`,
-        source,
-        expansion: item.expansion_budget_id && item.depth < maxDepth
-          ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth, acceptanceRun }
-          : null,
-        isTerminalUrl: async (url) => { try { return Boolean(await terminal.get(url)); } catch { return false; } },
-      },
-    });
-  } catch (error) {
-    const code = (error as { code?: unknown })?.code;
-    return { failed: typeof code === "string" ? code : "AIRE_INDUSTRY_PROCESSING_FAILED" };
+  const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
+  const source = industrySource(item, result);
+  let extraction = await deps.industry.retained(resultRef);
+  if (!extraction) {
+    // A read of pages leaves its extraction behind. Without it, what the pages said cannot be rebuilt from the result.
+    if (replayed && !documents.length && result.crawl.pageCount > 0) return { failed: PAGE_FACTS_NOT_HELD };
+    if (nothingToExtract(result, documents)) return undefined;
+    try { extraction = extractFor(item, result, resultRef, documents); } catch (error) { return industryFailure(error); }
+    await deps.industry.retainExtraction(resultRef, extraction);
   }
+  if (!extraction.mentions.length && !extraction.source.roles.length) return undefined;
+  const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
+  const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
+  const terminal = deps.resultStore.terminalUrlHistory ?? resultStoreTerminalUrlHistory(deps.resultStore);
+  return await processIndustryExtraction({
+    store: deps.store,
+    industry: deps.industry,
+    extraction,
+    context: {
+      originatingProduct: item.originating_product,
+      market,
+      workItemId: item.id,
+      rootKey: item.expansion_budget_id ? `budget:${item.expansion_budget_id}` : `subject:${item.subject_key}`,
+      source,
+      expansion: item.expansion_budget_id && item.depth < maxDepth
+        ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth, acceptanceRun }
+        : null,
+      isTerminalUrl: async (url) => { try { return Boolean(await terminal.get(url)); } catch { return false; } },
+    },
+  });
 }
 
 export { LONGEST_HELD_MS };
@@ -198,7 +217,8 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     () => deps.store.checkpoint(item.id, workerId, stage, leaseSeconds),
     leaseSeconds * 1000, deps.heartbeatMs ?? (leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS,
   );
-  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.stopReading, confirmClaim: claim.confirm, onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
+  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.stopReading, confirmClaim: claim.confirm,
+    beforeStore: (stored: SourceResult, pages: FetchedDocument[]) => keepPageFacts(item, deps, stored, resultRef, pages), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
   let result: ReturnType<typeof validateSourceDiscoveryResult>;
   try {
   result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore));
@@ -221,7 +241,10 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
     const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion, claim);
-    const industry = await processIndustry(item, deps, result, resultRef, documents);
+    const industry = await processIndustry(item, deps, result, resultRef, documents, replayed);
+    if (industry && "failed" in industry && industry.failed === PAGE_FACTS_NOT_HELD) {
+      return { replayed, expansion, events, industry, outcome: { kind: "HELD", holdReason: "PAGE_FACTS_NOT_HELD", errorCode: PAGE_FACTS_NOT_HELD, resultSummary: { ...summary, expansion, ...(events ? { events } : {}), industry }, usage } };
+    }
     const industryFound = Boolean(industry && "mentions" in industry && industry.mentions > 0);
     const evidenceFound = summary.identityFacts + summary.publicContacts + summary.venueFacts + summary.eventCandidates > 0 || industryFound;
     return {

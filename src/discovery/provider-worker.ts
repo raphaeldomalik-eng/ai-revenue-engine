@@ -71,6 +71,7 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
       : null,
     claimLost: claim.claimLost,
     confirmClaim: claim.confirm,
+    resume: item.attempt_count > 1,
   });
   } finally { claim.release(); }
   const resultSummary = {
