@@ -1,3 +1,4 @@
+import { normaliseFirstPartyEvents } from "../src/discovery/first-party.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -336,4 +337,25 @@ test("scope validation bounds geography, products, providers and expansion", () 
   const capped = validateScope({ ...bristolScope, maxProviderPages: 5, expansion: { maxDepth: 9, maxSpawned: 1000 } });
   assert.deepEqual([capped.expansion.maxDepth, capped.expansion.maxSpawned], [2, 100]);
   assert.throws(() => validateScope({ ...bristolScope, maxProviderPages: 6 }), /DISCOVERY_SCOPE_GEO_INVALID|DISCOVERY_SCOPE/);
+});
+
+// Invented venues. A venue's site is the official address of that venue only.
+const onVenueSite = (venueText: string | null, venueLocality: string | null = null) => normaliseFirstPartyEvents({ eventCandidates: [{ title: "An Invented Night", startAt: "2027-03-04T20:00:00Z", timePrecision: "DATE_TIME", timezone: null, performers: [], organiser: null, ticketUrl: null, venueText, venueLocality, venueCountryCode: null, sourceEventUrl: "https://harbour-rooms.example/events/one", sourceExternalId: null, sourceFingerprint: "f", observedAt: "2026-12-23T00:00:00Z", eventStatus: null }] } as any,
+  { originatingProduct: "prestige_nexus", scopeKey: null, market: "GB", workItemId: "w", resultRef: "result-ref", sourceSubject: { subjectKey: "ext:source", entityType: "VENUE", label: "The Harbour Rooms", locality: "Exampleton", sourceUrl: "https://harbour-rooms.example/" } } as any, "Europe/London").events[0]!.venue!;
+
+test("another venue named on a venue's site takes no official address from that site", () => {
+  for (const other of ["Quayside Hall", "Harbour Theatre", "The Harbour Inn", "Old Harbour Rooms"]) assert.equal(onVenueSite(other).officialUrl, null, other);
+  assert.equal(onVenueSite("Quayside Hall").label, "Quayside Hall");
+});
+
+test("a different spelling or a room of the same venue keeps the site's address", () => {
+  for (const same of [null, "Harbour Rooms", "the harbour-rooms", "The HarbourRooms", "Harbour Rooms, 12 Quay Street", "Upstairs at The Harbour Rooms", "The Harbour Rooms - Main Room", "Main Room, Harbour Rooms", "The Harbour Rooms Bar", "Harbour Rooms (Cellar)"]) {
+    assert.equal(onVenueSite(same).officialUrl, "https://harbour-rooms.example/", String(same));
+  }
+});
+
+test("when it is unclear whether it is the same venue there is no address", () => {
+  for (const unclear of ["Harbour", "Harbour Room Two", "12 Quay Street", "Rooms"]) assert.equal(onVenueSite(unclear).officialUrl, null, unclear);
+  assert.equal(onVenueSite("Harbour Rooms", "Otherville").officialUrl, null, "same name in another town");
+  assert.equal(onVenueSite("Harbour Rooms", "Exampleton").officialUrl, "https://harbour-rooms.example/");
 });
