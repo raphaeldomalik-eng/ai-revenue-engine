@@ -18,7 +18,10 @@ import {
 import { listeningIdentifiersFrom } from "./listening.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
-export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null };
+export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null; declaredType?: string | null };
+// Declared organisation types whose own listings may show that they promote. Anyone else listing shows
+// (a label, a radio station, a festival) is not thereby a promoter.
+const MAY_PROMOTE = new Set(["PROMOTER", "ORGANISATION"]);
 
 const ENTITIES: Record<string, string> = { amp: "&", nbsp: " ", quot: '"', apos: "'", "#39": "'", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘" };
 
@@ -262,6 +265,11 @@ export function extractIndustryMentions(params: {
   };
 
   const sourceKind = source.entityType;
+  // A declared festival is read as one (line-up, organiser) even when no line on its pages says "festival".
+  if (sourceKind === "ORGANISATION" && source.declaredType === "FESTIVAL") {
+    sourceRoles.add("FESTIVAL");
+    roleEvidence = `${params.resultRef}#industry-role:declared`;
+  }
   for (const document of params.documents.slice(0, 30)) {
     if (document.kind === "PDF" || !/html|^$/i.test(document.contentType ?? "")) continue;
     const html = document.body ?? "";
@@ -416,7 +424,7 @@ export function extractIndustryMentions(params: {
   // keeps the crawl's observation date, not the show date. Promoter, act and venue stay three
   // separate identities; a venue is keyed by name and city, so same-named venues in different
   // cities never merge. Withdrawn (cancelled or postponed) listings are not evidence.
-  if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL")) {
+  if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL") && (!source.declaredType || MAY_PROMOTE.has(source.declaredType))) {
     let listings = 0;
     for (const event of params.result.eventCandidates.slice(0, MAX_PROMOTER_LISTINGS)) {
       if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;

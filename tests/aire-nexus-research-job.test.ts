@@ -340,3 +340,28 @@ test("result mapping: relationships become discovered references without identit
   assert.deepEqual(r.discovered.map((d: any) => [d.name, d.category, d.relation]), [["Cairn Echo", "ARTIST", "PERFORMED_AT:Harbour Rooms"], ["Harbour Rooms", "VENUE", "PERFORMED_AT:Cairn Echo"]]);
   assert.deepEqual(r.usage, { requests: 21, pages: 9, paidProviderCalls: 0 });
 });
+
+test("the job's subject type reaches the queued work; unknown types queue nothing", async () => {
+  const { call, db } = await setup();
+  for (const [index, category] of ["venue", "artist", "festival", "promoter", "label", "radio"].entries()) {
+    const jobKey = String(index + 1).repeat(32);
+    const reply = await call(signed(job({
+      jobKey, idempotencyKey: `nexus-research:${jobKey}:1`,
+      subject: { refs: [], name: `Invented ${category}`, category, siteIdentityStatus: "VERIFIED" },
+      source: { url: `https://invented-${category}.example/`, type: "VENUE_CALENDAR", objective: "LIVE_LISTINGS" },
+    })));
+    assert.equal(reply.body.state, "ACCEPTED", category);
+  }
+  const queued = await rows(db, "select subject_label, subject_entity_type, payload from aire_pipeline_work_item order by subject_label");
+  assert.deepEqual(queued.map((w) => [w.subject_label, w.subject_entity_type, w.payload.declaredSubjectType ?? null, w.payload.requestedExtractors.includes("EVENTS")]), [
+    ["Invented artist", "CREATIVE_ENTITY", null, true],
+    ["Invented festival", "ORGANISATION", "FESTIVAL", true],
+    ["Invented label", "ORGANISATION", "RECORD_LABEL", false],
+    ["Invented promoter", "ORGANISATION", "PROMOTER", true],
+    ["Invented radio", "ORGANISATION", "RADIO", false],
+    ["Invented venue", "VENUE", null, true],
+  ]);
+  const refusal = await call(signed(job({ subject: { refs: [], name: "Invented", category: "studio", siteIdentityStatus: "VERIFIED" } })));
+  assert.deepEqual([refusal.status, refusal.body.state, refusal.body.reason], [422, "REFUSED", "RESEARCH_JOB_SUBJECT_TYPE_UNKNOWN"]);
+  assert.equal((await rows(db, "select count(*)::int as n from aire_pipeline_work_item"))[0].n, 6);
+});

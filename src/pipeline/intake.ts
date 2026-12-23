@@ -58,6 +58,7 @@ export async function intakeObservation(
   acceptanceRun?: string | null,
   narrowedExtractors?: readonly string[] | null,
   revisit?: RevisitIntent | null,
+  declaredSubjectType?: string | null,
 ): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
@@ -117,6 +118,7 @@ export async function intakeObservation(
         ...(effectiveExtractors?.length ? { requestedExtractors: effectiveExtractors } : {}),
         expansionMaxDepth: expansion ? expansion.expansionMaxDepth : root.expansion?.maxDepth ?? 0,
         ...(effectiveRun ? { acceptanceRun: effectiveRun } : {}),
+        ...(declaredSubjectType ? { declaredSubjectType } : {}),
       },
     };
     work = await store.submitWork(submission);

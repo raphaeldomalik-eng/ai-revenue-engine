@@ -26,6 +26,53 @@ const PROGRAMMES = new Set(["MUSIC_INTELLIGENCE"]);
 const KEY = /^nexus-research:[0-9a-f]{32}:[1-9][0-9]{0,3}$/;
 const RUN = /^[a-z0-9][a-z0-9-]{2,63}$/;
 
+// Every subject type a job may name, and what AIRE records it as. Nothing is guessed: a category that is not
+// listed here is refused. Only an artist is a performer and only a venue is a venue; everyone else is an
+// organisation. `declaredType` travels with the work so the page reader does not read, say, a festival's or a
+// radio station's listings as a promoter's. Venue and artist jobs carry none and behave as they always have.
+type SubjectKind = {
+  entityType: "VENUE" | "CREATIVE_ENTITY" | "ORGANISATION";
+  businessType: string | null;
+  roles: readonly string[];
+  declaredType: string | null;
+};
+const organisation = (declaredType: string, ...roles: string[]): SubjectKind => ({ entityType: "ORGANISATION", businessType: null, roles, declaredType });
+const VENUE: SubjectKind = { entityType: "VENUE", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"], declaredType: null };
+const ARTIST: SubjectKind = { entityType: "CREATIVE_ENTITY", businessType: null, roles: ["ARTIST"], declaredType: null };
+const FESTIVAL = organisation("FESTIVAL", "FESTIVAL_ORGANISER");
+const PROMOTER = organisation("PROMOTER", "PROMOTER");
+const LABEL = organisation("RECORD_LABEL", "RECORD_LABEL");
+const AGENCY = organisation("BOOKING_AGENCY", "BOOKING_AGENCY");
+const MANAGEMENT = organisation("MANAGEMENT_COMPANY", "MANAGEMENT_COMPANY");
+const PR = organisation("PR_AGENCY", "PR_AGENCY");
+const OTHER = organisation("ORGANISATION");
+// Nexus's ROSTER_SITE says who it represents, not which kind of company it is: AIRE reads that from its pages.
+const ROSTER = organisation("ROSTER_ORGANISATION");
+const SUBJECT_KINDS: Readonly<Record<string, SubjectKind>> = {
+  VENUE, ARTIST, FESTIVAL, PROMOTER,
+  LABEL, RECORD_LABEL: LABEL,
+  AGENCY, BOOKING_AGENCY: AGENCY,
+  MANAGEMENT, MANAGEMENT_COMPANY: MANAGEMENT,
+  PR, PR_AGENCY: PR,
+  PUBLICATION: organisation("PUBLICATION", "PUBLICATION"),
+  RADIO: organisation("RADIO", "RADIO"),
+  BRAND: organisation("BRAND", "BRAND"),
+  ORGANISATION: OTHER, OTHER_ORGANISATION: OTHER, COMPANY: OTHER,
+};
+
+function subjectKind(category: unknown, sourceType: unknown): SubjectKind {
+  const name = typeof category === "string" ? category.trim().toUpperCase() : "";
+  if (!name) throw new PipelineInputError("RESEARCH_JOB_SUBJECT_TYPE_MISSING");
+  if (!Object.hasOwn(SUBJECT_KINDS, name)) throw new PipelineInputError("RESEARCH_JOB_SUBJECT_TYPE_UNKNOWN");
+  // Nexus sends "company" for both promoter calendars and roster sites; the source type tells them apart.
+  if (name === "COMPANY") {
+    const source = String(sourceType ?? "").toUpperCase();
+    if (source === "PROMOTER_CALENDAR") return PROMOTER;
+    if (source === "ROSTER_SITE") return ROSTER;
+  }
+  return SUBJECT_KINDS[name]!;
+}
+
 export type JobWorkRow = {
   id: string; idempotency_key: string; depth: number; parent_work_id: string | null; state: string;
   subject_label: string | null; subject_entity_type: string; payload: Record<string, unknown>;
@@ -89,8 +136,8 @@ export function researchJobIntake(p: Record<string, unknown>) {
     }
     revisit = { reason: r.reason as RevisitReason, ref: r.ref, attempt };
   }
-  const category = String(subject.category ?? "").toUpperCase();
-  const venue = category === "VENUE";
+  const kind = subjectKind(subject.category, source.type);
+  const venue = kind.entityType === "VENUE";
   const refs = Array.isArray(subject.refs) ? subject.refs.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
   const policy: ExpansionPolicy = {
     marketScope: "GB",
@@ -112,11 +159,12 @@ export function researchJobIntake(p: Record<string, unknown>) {
     narrowedExtractors,
     revisit,
     policy,
+    declaredType: kind.declaredType,
     observation: {
       idempotencyKey: p.idempotencyKey,
       originatingProduct: "prestige_nexus",
       observationKind: "SOURCE_URL",
-      subjectEntityType: venue ? "VENUE" : "CREATIVE_ENTITY",
+      subjectEntityType: kind.entityType,
       subjectLabel: typeof subject.name === "string" ? subject.name.slice(0, 300) : null,
       // Nexus asserts no canonical identity here: the refs are Nexus research candidates, kept as references.
       externalRefs: refs.map((id) => ({ system: "prestige_nexus_research", id })),
@@ -125,8 +173,8 @@ export function researchJobIntake(p: Record<string, unknown>) {
       // already applies to performer sites), is crawled as first-party; promotion stays a Nexus decision.
       sourceClass: "OFFICIAL_FIRST_PARTY_PAGE",
       evidenceRefs: [`nexus-research-job:${p.jobKey}`],
-      businessType: venue ? "MUSIC_VENUE" : null,
-      roles: venue ? ["LIVE_MUSIC"] : ["ARTIST"],
+      businessType: kind.businessType,
+      roles: [...kind.roles],
       marketScope: "GB",
     },
   };
@@ -228,7 +276,7 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType);
     const duplicate = result.observationOutcome !== "CREATED";
     return json(duplicate ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,

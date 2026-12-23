@@ -131,6 +131,7 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
     const source = {
       subjectKey: item.subject_key, entityType: item.subject_entity_type, label: item.subject_label,
       sourceUrl: result.source.verifiedUrl, locality: typeof item.payload.locality === "string" ? item.payload.locality : null,
+      declaredType: typeof item.payload.declaredSubjectType === "string" ? item.payload.declaredSubjectType : null,
     };
     let extraction = await deps.industry.retained(resultRef);
     if (!extraction) {
