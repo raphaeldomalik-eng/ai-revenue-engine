@@ -21,6 +21,7 @@ import { acceptVenueEmail } from "../venue-email.ts";
 import { conventionalSitemapUrls, inflateSitemap, parseSitemap, rankChildSitemaps, robotsSitemapDirectives, SITEMAP_LIMITS } from "./sitemap.ts";
 import { assessStaticRetrieval, hydrationMarkup } from "./spa.ts";
 import { assessWebsiteOpportunity } from "./website-opportunity.ts";
+import { listPageKind } from "../../industry/lists.ts";
 import type { CachedDocument, CrawlBudget, CrawlInput, CrawlObservability, CrawlOutput, CrawlStats, CrawlStopReason, FetchLike, FetchedDocument, ResolveHost } from "./types.ts";
 
 export { assertPublicNetworkTarget, canonicalHttpsUrl, isPublicHttpsUrl, isPublicNetworkAddress } from "./network.ts";
@@ -617,6 +618,32 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   }
 }
 
+// A link is a list link when its address names a list, or its own words are exactly the name of one.
+const LINKS_KEPT_AHEAD_OF_LISTS = 3;
+const LIST_LABEL: Array<[string, RegExp]> = [
+  ["roster", /^(?:nav )?(?:our )?(?:roster|artists|acts|clients)$/i],
+  ["lineup", /^(?:nav )?(?:20\d\d )?line[- ]?up(?: 20\d\d)?$/i],
+  ["releases", /^(?:nav )?(?:our |latest )?(?:releases|discography|catalogue)$/i],
+];
+function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set<string>): string[] {
+  const links = anchorLinks(document).flatMap((anchor) => {
+    const url = site.canonicalize(anchor.href, document.url);
+    // A link the site rules would refuse must not use up its kind.
+    return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? [{ url, label: anchor.label.trim() }] : [];
+  });
+  const found: string[] = [];
+  // An address that names the list is surer than a label, so addresses choose first.
+  for (const kindOf of [(link: { url: string }) => listPageKind(link.url), (link: { label: string }) => LIST_LABEL.find(([, pattern]) => pattern.test(link.label))?.[0]]) {
+    for (const link of links) {
+      const kind = kindOf(link);
+      if (!kind || taken.has(kind)) continue;
+      taken.add(kind);
+      found.push(link.url);
+    }
+  }
+  return found;
+}
+
 async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: string): Promise<CrawlOutput> {
   const documents: FetchedDocument[] = [];
   const queue: Array<{ url: string; calendar: boolean }> = [{ url: verifiedUrl, calendar: false }];
@@ -625,6 +652,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
   let calendarBudgetTruncated = false;
   let requiredTraversalIncomplete = false;
   const rendered = { count: 0 };
+  const listKinds = new Set<string>();
   while (queue.length && ctx.stats.requestCount < args.budget.maxRequests) {
     const item = queue.shift()!;
     const next = item.url;
@@ -652,7 +680,10 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       const detailLinks = args.requestedExtractors.includes("EVENTS") && !extractEventsFromDocuments([document]).eventCandidates.length
         ? discoverLikelyEventDetailUrls(document, ctx.site)
         : [];
-      for (const link of [...new Set([...sourceLinks, ...detailLinks])]) {
+      // Music research on a non-venue source: one roster, line-up and release page take a turn ahead of the lower
+      // ranked links, inside the same page limit. The highest ranked links keep their turn.
+      const listLinks = args.listPages ? listPageLinks(document, ctx.site, listKinds) : [];
+      for (const link of [...new Set([...sourceLinks.slice(0, LINKS_KEPT_AHEAD_OF_LISTS), ...listLinks, ...sourceLinks, ...detailLinks])]) {
         if (/\.ics(?:$|\?)|[?&]format=ical(?:&|$)/i.test(link)) continue;
         if (!queuedPages.has(link) && queuedPages.size < args.budget.maxPages && ctx.site.admitUrl(link, document.url)) {
           queuedPages.add(link);

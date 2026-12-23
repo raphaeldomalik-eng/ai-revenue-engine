@@ -200,6 +200,8 @@ export type CrawlInput = {
   /** Hard host allowlist for an owner-authorized batch; checked for every network request, including redirects and robots. */
   allowedHosts?: string[];
   venueName?: string;
+  /** Non-venue music research only: also plan the source's roster, line-up and release pages. */
+  listPages?: boolean;
   /**
    * Path-prefix scope (HTTPS URL ending in "/") for a venue page on a multi-property operator website. Every static,
    * rendered, redirected and seeded page must stay under it, apart from operator-shared contact/brochure/terms pages
