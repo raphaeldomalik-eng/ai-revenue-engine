@@ -27,4 +27,12 @@ test("the one title part the address bears out is the name when none is held", (
   assert.equal(titlePartNamingSite("Lantern Live | Booking Agents", "https://lanternlive.example/"), "Lantern Live");
   assert.equal(titlePartNamingSite("Trees | 2000trees Festival", "https://2000trees.example/"), "Trees | 2000trees Festival");
   assert.equal(titlePartNamingSite("Booking Agents | Bristol", "https://lanternlive.example/"), "Booking Agents | Bristol");
+  // A place or a second word of the name is never cut off, and the name is never cut down to it.
+  for (const [title, url] of [
+    ["The Lantern Rooms | Bristol", "https://lanternroomsbristol.example/"],
+    ["Tin Roof | Margate", "https://margate.example/"],
+    ["Lantern Live | Leeds", "https://leedsmusic.example/"],
+    ["Salt | Pepper", "https://pepper.example/"],
+    ["Mango | Midnight Records", "https://midnightrecords.example/"],
+  ]) assert.equal(titlePartNamingSite(title!, url!), title);
 });

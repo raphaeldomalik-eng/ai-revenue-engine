@@ -76,17 +76,21 @@ export function headingNamesSite(heading: string, title: string | null | undefin
   return words.some((word) => titled.has(word) || (word.length >= 4 && host.includes(word)));
 }
 
+// Words that say what a business does. Only a title part carrying one may be dropped from beside the name.
+const BUSINESS_WORD = /\b(?:agency|agents?|bookings?|management|records?|recordings|label|pr|publicity|promoters?|promotions?|touring|publishing|consultancy|company|studios?|magazine|radio)\b/i;
+
 /**
  * A title often joins the name to what the business does ("Lantern Live | Booking Agents"). With no held subject name,
- * the one part the web address bears out is the name. None or several matching parts leave the title name as it was.
+ * the first part is the name when the web address bears out that part and no other, and every part after it says what
+ * the business does. Anything less certain (a place, a second word of the name) keeps the whole title.
  */
 export function titlePartNamingSite(titleName: string, url: string): string {
-  const parts = titleName.split(/\s*\|\s*/).filter(Boolean);
+  const [first, ...rest] = titleName.split(/\s*\|\s*/).filter(Boolean);
   let host = "";
   try { host = new URL(url).hostname.replace(/^www\./, "").split(".")[0]!.replace(/[^a-z0-9]/g, ""); } catch { return titleName; }
-  const borne = parts.filter((part) => {
+  const borne = (part: string) => {
     const compact = part.toLowerCase().replace(/[^a-z0-9]/g, "");
     return compact.length >= 4 && host.length >= 4 && (host.includes(compact) || compact.includes(host));
-  });
-  return parts.length > 1 && borne.length === 1 ? borne[0]! : titleName;
+  };
+  return first && rest.length && borne(first) && rest.every((part) => BUSINESS_WORD.test(part) && !borne(part)) ? first : titleName;
 }

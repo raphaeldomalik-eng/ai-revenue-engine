@@ -32,7 +32,7 @@ export function listPageKind(url: string): ListKind | null {
 
 // Controls and drawings repeat like lists too: filter buttons, drop-down options and icon sprites are not names.
 const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "option", "label", "button", "svg", "script", "style", "template", "noscript", "head"]);
-const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|agents?[-_ ]?list|staff|team|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
+const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|staff|team|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
 const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|meet the team|staff)\b|^contact\b/i;
 // People who work for the organisation are not its acts, whatever the page is called.
 const PEOPLE_SECTION = /^(?:(?:our|the|meet(?: the| our)?)\s+)?(?:(?:booking )?agents?|team|staff|contacts?|people|management team)\b|\b(?:team|contacts?)$/i;
