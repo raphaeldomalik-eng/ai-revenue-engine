@@ -75,7 +75,10 @@ const PERSONAL = /(?:\bI\b|\bI['’](?:m|ve|d|ll)\b|\b(?:my|me|we|we['’]re|our
 /** A job title or byline role: the text names a person, not a place. */
 const ROLE_WORD = /\b(?:editor|writer|author|journalist|reporter|correspondent|contributor|reviewer|photographer|columnist|blogger|founder|owner|manager|director|producer|presenter|by)\b/i;
 const CONTACT_CTA = /\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|send us|follow us|click here|read more)\b/i;
-const CONTACT_TOKEN = /(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?\(?\d[\d ()-]{8,}\d|\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|get directions|view in maps|message send|send us)\b)/gi;
+const PHONE_NUMBER = /(?:\+\s?\d{1,3}[\s-]?\(?0?\)?|\(?0)\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}\b/;
+const CONTACT_TOKEN = new RegExp(`(?:[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+|${PHONE_NUMBER.source}|\\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|get directions|view in maps|message send|send us)\\b)`, "gi");
+/** Wording that makes the text a visitor, byline or company line: if the part cut away holds any, the whole text is refused. */
+const REFUSE_IF_CUT = /\b(?:says?|said|wrote|posted|written|comments?|repl(?:y|ies)|registered|company|charity|vat|opening|hours)\b/i;
 const STREET_WORD = /\b(?:street|st|road|rd|lane|ln|avenue|ave|square|place|drive|close|way|green|hill|park|court|row|terrace|gardens|mews|esplanade|crescent|parade|walk|yard|mill|mills|hall|house|centre|center|quay|wharf|bridge|market|promenade|broadway|boulevard|arcade|gate|rise|view|fields?|common|circus|embankment|wynd|brae|street\.)\b/i;
 
 /**
@@ -86,7 +89,7 @@ export function vetAddress(raw: string | null | undefined, options: { structured
   if (!raw) return null;
   let text = raw.replace(/[•·|]/g, ", ").replace(/\s+/g, " ").trim();
   text = text.replace(/^(?:(?:physical|street|postal|our|venue)\s+)?address\s*(?:is\s+|[:\-–]\s*)?/i, "").replace(/^(?:is|at|:)\s+/i, "");
-  text = text.replace(/^(?:tel(?:ephone)?|phone|call)?\s*[:.]?\s*\+?\(?\d[\d ()-]{8,}\d\s*,?\s*/i, "");
+  text = text.replace(new RegExp(String.raw`^(?:tel(?:ephone)?|phone|call)?\s*[:.]?\s*${PHONE_NUMBER.source}\s*,?\s*`, "i"), "");
   // Contact furniture before the address ("* Get in Touch 01584 878 141 admin@x.test Assembly Rooms, 1 Mill Street ...",
   // "564 email us Carnegie Drive ...", "get directions 42 Jamaica Street ..."): keep only what follows the last such token.
   UK_POSTCODE.lastIndex = 0;
@@ -94,7 +97,12 @@ export function vetAddress(raw: string | null | undefined, options: { structured
   const limit = firstPostcode ? firstPostcode.index : text.length;
   let afterContact = 0;
   for (const token of text.slice(0, limit).matchAll(CONTACT_TOKEN)) afterContact = Math.max(afterContact, (token.index ?? 0) + token[0].length);
-  if (afterContact > 0) text = text.slice(afterContact).replace(/^[\s,:;.\-–*]+/, "");
+  if (afterContact > 0) {
+    // Only plain contact furniture may be cut: if the discarded part is personal, a comment, a byline or company wording, refuse it all.
+    const cut0 = text.slice(0, afterContact).replace(CONTACT_TOKEN, " ");
+    if (!options.structured && (PERSONAL.test(cut0) || REFUSE_IF_CUT.test(cut0))) return null;
+    text = text.slice(afterContact).replace(/^[\s,:;.\-–*]+/, "");
+  }
   UK_POSTCODE.lastIndex = 0;
   const first = UK_POSTCODE.exec(text);
   if (first) {

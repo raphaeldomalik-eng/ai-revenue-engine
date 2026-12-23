@@ -197,3 +197,20 @@ test("one refused candidate never stops the search, and a legal label binds only
   good(`<p>Example Hall &amp; Bar<br>1 High Street<br>Testville<br>AB1 2CD</p>`);
   assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1>${R}</body></html>`), [], "the registered office alone is still refused");
 });
+
+test("only plain contact furniture is cut: a discarded personal, comment, byline or company part refuses the whole text; a house number after a phone survives", () => {
+  for (const text of [
+    "Email me Alex Example, 12 Sample Road, Testville AB1 2CD",
+    "I live nearby, call me on 07700 900123 12 Sample Road, Testville AB1 2CD",
+    "Leave a comment name email Alex Example 12 Sample Road Testville AB1 2CD",
+    "Registered office email us 9 Finance Street, Testford EC1A 1BB",
+    "Company No 123 email us 9 Finance Street, Testford EC1A 1BB",
+    "Alex says find us 12 Sample Road, Testville AB1 2CD",
+    "posted by Alex 10:42 get directions 12 Sample Road, Testville AB1 2CD",
+  ]) assert.equal(vetAddress(text), null, text);
+  assert.equal(vetAddress("Get in touch 1 High Street, Testville AB1 2CD"), "1 High Street, Testville AB1 2CD");
+  assert.equal(vetAddress("Mon-Fri 9am-5pm email us 1 High Street, Testville AB1 2CD"), "1 High Street, Testville AB1 2CD");
+  assert.equal(vetAddress("0114 123 4567 12 Peak Square, Testfield AB1 2CD"), "12 Peak Square, Testfield AB1 2CD");
+  assert.equal(vetAddress("Tel 07700 900123 12 Peak Square, Testfield AB1 2CD"), "12 Peak Square, Testfield AB1 2CD");
+  assert.equal(vetAddress("call us on 01234 567 890 42 Jamaica Street, Testgow AB1 2CD"), "42 Jamaica Street, Testgow AB1 2CD");
+});
