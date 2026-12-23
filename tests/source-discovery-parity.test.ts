@@ -205,6 +205,7 @@ test("shared event extraction normalizes nested Event and MusicEvent data withou
     sourceEventUrl: "https://venue.org/events/autumn-jazz",
     sourcePageUrl: "https://venue.org/",
     venueText: "Grand Hall",
+    venueCountryCode: null,
     startAt: "2026-10-22T19:30:00Z",
     endAt: "2026-10-22T22:00:00Z",
     timezone: null,
