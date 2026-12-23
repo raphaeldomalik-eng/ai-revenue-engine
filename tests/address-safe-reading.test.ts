@@ -150,3 +150,11 @@ test("MATRIX control: the same address in an ordinary venue block is still read"
   const footer = addressesOf(`<html><body><h1>Example Hall</h1><footer><p>Example Hall, 1 High Street, Testville AB1 2CD</p></footer></body></html>`);
   assert.ok(footer.length >= 1, JSON.stringify(footer));
 });
+
+test("contact furniture before an address is dropped and the address kept (invented text)", () => {
+  assert.equal(vetAddress("* Get in Touch 01234 567 890 hello@example.test Sample Rooms, 1 Mill Street, Testlow, AB1 2CD"), "Sample Rooms, 1 Mill Street, Testlow, AB1 2CD");
+  assert.equal(vetAddress("564 email us Carnegie Drive Testfermline, Fife, AB1 2CD"), "Carnegie Drive Testfermline, Fife, AB1 2CD");
+  assert.equal(vetAddress("· get directions 42 Jamaica Street, Testgow AB1 2CD"), "42 Jamaica Street, Testgow AB1 2CD");
+  assert.equal(vetAddress("Message Send  Find Us Pier Place, Heerengracht Street Testtown, 8001 South Africa"), "Pier Place, Heerengracht Street Testtown, 8001 South Africa");
+  assert.equal(vetAddress("12 Sample Road, Testville, AB1 2CD 01234 567 890 hello@example.test"), "12 Sample Road, Testville, AB1 2CD");
+});

@@ -8,7 +8,7 @@ import type { DomElement, DomNode } from "../dom.ts";
  */
 
 const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/gi;
-const SA_POSTAL_END = /,?\s+\d{4}\s*$/;
+const SA_POSTAL_END = /,?\s+\d{4}(?:\s+South Africa)?\s*$/i;
 const NATION_END = /,\s*(?:England|Scotland|Wales|Northern Ireland|United Kingdom)\s*$/i;
 const COUNTRY_TAIL = /^(?:[,\s]+(?:United Kingdom|UK|England|Scotland|Wales|Northern Ireland|GB|Great Britain))?/i;
 const NOT_AN_ADDRESS = /\b(?:first name|last name|surname|sign up|subscribe|mailing list|newsletter|enter your|submit|your (?:name|email|comment)|leave a (?:reply|comment)|posted by|says:|reply|comments?|opening (?:hours|times)|box office|mon(?:day)?\s*[-–]|am\s*[-–]|pm\b|cookie|privacy|terms|copyright|all rights|registered (?:office|address|in)|company (?:no|number)|charity|vat\b|©)/i;
@@ -62,6 +62,7 @@ const PERSONAL = /(?:\bI\b|\bI['’](?:m|ve|d|ll)\b|\b(?:my|me|we|we['’]re|our
 /** A job title or byline role: the text names a person, not a place. */
 const ROLE_WORD = /\b(?:editor|writer|author|journalist|reporter|correspondent|contributor|reviewer|photographer|columnist|blogger|founder|owner|manager|director|producer|presenter|by)\b/i;
 const CONTACT_CTA = /\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|send us|follow us|click here|read more)\b/i;
+const CONTACT_TOKEN = /(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\+?\(?\d[\d ()-]{8,}\d|\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|get directions|view in maps|message send|send us)\b)/gi;
 const STREET_WORD = /\b(?:street|st|road|rd|lane|ln|avenue|ave|square|place|drive|close|way|green|hill|park|court|row|terrace|gardens|mews|esplanade|crescent|parade|walk|yard|mill|mills|hall|house|centre|center|quay|wharf|bridge|market|promenade|broadway|boulevard|arcade|gate|rise|view|fields?|common|circus|embankment|wynd|brae|street\.)\b/i;
 
 /**
@@ -73,6 +74,14 @@ export function vetAddress(raw: string | null | undefined, options: { structured
   let text = raw.replace(/[•·|]/g, ", ").replace(/\s+/g, " ").trim();
   text = text.replace(/^(?:(?:physical|street|postal|our|venue)\s+)?address\s*(?:is\s+|[:\-–]\s*)?/i, "").replace(/^(?:is|at|:)\s+/i, "");
   text = text.replace(/^(?:tel(?:ephone)?|phone|call)?\s*[:.]?\s*\+?\(?\d[\d ()-]{8,}\d\s*,?\s*/i, "");
+  // Contact furniture before the address ("* Get in Touch 01584 878 141 admin@x.test Assembly Rooms, 1 Mill Street ...",
+  // "564 email us Carnegie Drive ...", "get directions 42 Jamaica Street ..."): keep only what follows the last such token.
+  UK_POSTCODE.lastIndex = 0;
+  const firstPostcode = UK_POSTCODE.exec(text);
+  const limit = firstPostcode ? firstPostcode.index : text.length;
+  let afterContact = 0;
+  for (const token of text.slice(0, limit).matchAll(CONTACT_TOKEN)) afterContact = Math.max(afterContact, (token.index ?? 0) + token[0].length);
+  if (afterContact > 0) text = text.slice(afterContact).replace(/^[\s,:;.\-–*]+/, "");
   UK_POSTCODE.lastIndex = 0;
   const first = UK_POSTCODE.exec(text);
   if (first) {
@@ -102,7 +111,7 @@ export function vetAddress(raw: string | null | undefined, options: { structured
   if (!options.structured && PERSONAL.test(text)) return null;
   if (text.length < 8 || text.length > 200 || NOT_AN_ADDRESS.test(text) || /@|https?:|www\./i.test(text) || PHONE_INSIDE.test(text.replace(UK_POSTCODE, " "))) return null;
   const segments = text.replace(UK_POSTCODE, "").split(",").map((part) => part.trim()).filter(Boolean);
-  if (!segments.length || segments.length > 8 || segments.some((part) => part.length > 70 || part.split(/\s+/).length > 7)) return null;
+  if (!segments.length || segments.length > 8 || segments.some((part) => part.length > 70 || part.split(/\s+/).length > 11)) return null;
   if (!/[a-z]{3}/i.test(text)) return null;
   if (!options.structured) {
     // An address starts with a number or a capitalised name, never mid-sentence lowercase prose.
