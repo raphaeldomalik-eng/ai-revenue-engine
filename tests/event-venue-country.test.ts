@@ -55,3 +55,19 @@ test("Ticketmaster: the venue record's country, never the scope's", () => {
   assert.equal(without.venue!.countryCode, null);
   assert.equal(without.market, "GB", "market stays the scope market");
 });
+
+test("ordinary page text is not a UK postcode", () => {
+  for (const text of ["Download MP3 2nd single", "Q4 1st release", "v2 3rd edition", "Track B2 5th", "St Helier JE2 4WD", "St Peter Port GY1 1AA", "Douglas IM1 1EE"]) {
+    const inherited = ld({ name: "Own Night", url: "https://uk.example/own" }) + `<footer>${text}</footer>`;
+    assert.equal(extractFromFetchedDocuments([doc("https://uk.example/gigs", inherited)], ["EVENTS"], "The Hall").eventCandidates[0]!.venueCountryCode, null, text);
+    const named = ld({ name: "Named", url: "https://uk.example/n", location: { name: `Stage, ${text}` } });
+    assert.equal(extractFromFetchedDocuments([doc("https://uk.example/gigs2", named)], ["EVENTS"]).eventCandidates[0]!.venueCountryCode, null, text);
+  }
+});
+
+test("real UK addresses are recognised", () => {
+  for (const text of ["The Hall, 1 High Street, Leeds LS1 4AB", "10 Downing Street, London SW1A 2AA", "Cardiff CF10 1AA", "Belfast BT1 5GS"]) {
+    const named = ld({ name: "Named", url: "https://uk.example/n", location: { name: `Stage, ${text}` } });
+    assert.equal(extractFromFetchedDocuments([doc("https://uk.example/gigs2", named)], ["EVENTS"]).eventCandidates[0]!.venueCountryCode, "GB", text);
+  }
+});

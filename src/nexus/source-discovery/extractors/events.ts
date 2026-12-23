@@ -108,7 +108,8 @@ function normaliseCountryCode(raw: string | null): string | null {
   return COUNTRY_NAME_TO_ISO[trimmed.toLowerCase()] ?? null;
 }
 
-const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i;
+/** A real UK postcode: an existing postcode area (so not JE, GY or IM), capitals only, and no C, I, K, M, O or V in the last two letters. */
+const UK_POSTCODE = /\b(?:AB|AL|B|BA|BB|BD|BH|BL|BN|BR|BS|BT|CA|CB|CF|CH|CM|CO|CR|CT|CV|CW|DA|DD|DE|DG|DH|DL|DN|DT|DY|E|EC|EH|EN|EX|FK|FY|G|GL|GU|HA|HD|HG|HP|HR|HS|HU|HX|IG|IP|IV|KA|KT|KW|KY|L|LA|LD|LE|LL|LN|LS|LU|M|ME|MK|ML|N|NE|NG|NN|NP|NR|NW|OL|OX|PA|PE|PH|PL|PO|PR|RG|RH|RM|S|SA|SE|SG|SK|SL|SM|SN|SO|SP|SR|SS|ST|SW|SY|TA|TD|TF|TN|TQ|TR|TS|TW|UB|W|WA|WC|WD|WF|WN|WR|WS|WV|YO|ZE)\d[A-Z\d]?[ ]?\d[ABD-HJLNP-UW-Z]{2}\b/;
 
 /** A country the venue text itself names: a UK postcode, or a final ", Country" segment from the known list. Otherwise null. */
 function countryFromVenueText(raw: string | null): string | null {
