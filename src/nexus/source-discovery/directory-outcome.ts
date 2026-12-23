@@ -14,6 +14,10 @@ export type ReceiptState={policyId:string;state:string;requestCount:number|null;
 // What is known when the answer is not simply the stored result. Verify and enrich write a receipt before their first
 // website visit. NOT_STORED is claimed only when a receipt taken for this request has ended and left no result; with no
 // such receipt the request may still be on its way, so the answer is UNKNOWN.
+// NOT_STORED speaks of an ended attempt only. Receipts are held per identity and queue, not per send, so a later send
+// of the same request may still be in flight, and a visit whose result failed to store reads the same way. A caller
+// acts on it only once its last send is older than the signature age plus the run limit, and never reads it as
+// "nothing was spent".
 function unfinished(receipts:ReceiptState[],createdAt:string,nowMs:number):{outcome:'RUNNING'|'NOT_STORED'|'UNKNOWN';reason:string}{
  const open=receipts.find(r=>r.state==='RESERVED');
  if(open)return Date.parse(open.leaseUntil??'')>nowMs?{outcome:'RUNNING',reason:'RECEIPT_OPEN'}:{outcome:'UNKNOWN',reason:'RECEIPT_NEVER_CLOSED'};
