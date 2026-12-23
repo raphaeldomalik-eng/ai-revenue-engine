@@ -136,7 +136,7 @@ test("MATRIX: comment, review, testimonial, blockquote, form and registered-offi
     assert.deepEqual(got, [], `${name} / shape ${index}: ${JSON.stringify(got)}`);
   }
   for (const [index, shape] of shapes.entries()) {
-    const got = addressesOf(`<html><body><h1>Example Hall</h1><footer>Registered office: ${shape("9 Finance Street, Testford EC1A 1BB")}</footer></body></html>`);
+    const got = addressesOf(`<html><body><h1>Example Hall</h1><footer>${shape("Registered office: 9 Finance Street, Testford EC1A 1BB")}</footer></body></html>`);
     assert.deepEqual(got, [], `registered office / shape ${index}: ${JSON.stringify(got)}`);
   }
   assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><footer><p>Registered office: 9 Finance Street, Testford EC1A 1BB</p></footer></body></html>`), []);
@@ -157,4 +157,43 @@ test("contact furniture before an address is dropped and the address kept (inven
   assert.equal(vetAddress("· get directions 42 Jamaica Street, Testgow AB1 2CD"), "42 Jamaica Street, Testgow AB1 2CD");
   assert.equal(vetAddress("Message Send  Find Us Pier Place, Heerengracht Street Testtown, 8001 South Africa"), "Pier Place, Heerengracht Street Testtown, 8001 South Africa");
   assert.equal(vetAddress("12 Sample Road, Testville, AB1 2CD 01234 567 890 hello@example.test"), "12 Sample Road, Testville, AB1 2CD");
+});
+
+// ---- Name-part exclusion, per-candidate search, and bound legal labels (invented text) ----
+test("MATRIX: visitor-text containers are recognised by name part, whatever the naming style", () => {
+  const P = "<p>Alex Example, 12 Sample Road, Testville AB1 2CD</p>";
+  for (const cls of ["comment__body", "comment-body", "commentBody", "user-comment", "user-review", "review__text", "customer-reviews", "google-reviews", "tripadvisor-review", "testimonial__quote", "testimonials-slider", "wp-block-comment-content", "wp-block-latest-comments", "elementor-testimonial-content", "elementor-widget-testimonial", "reviews-carousel", "feedback", "guest-reviews"]) {
+    assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div class="${cls}">${P}</div></body></html>`), [], cls);
+  }
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div itemprop="review" itemscope>${P}</div></body></html>`), [], "itemprop review");
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><ol class="comment-list"><li class="comment even"><p>12 Sample Road, Testville AB1 2CD</p></li></ol></body></html>`), [], "comment list");
+});
+
+test("wrappers that only mention a word, or hold the main content, do not blank the page", () => {
+  const G = "<p>Example Hall, 1 High Street, Testville AB1 2CD</p>";
+  const good = (html: string, bodyAttr = "") => { const got = addressesOf(`<html><body${bodyAttr}><h1>Example Hall</h1>${html}</body></html>`); assert.ok(got.some((value) => value.includes("1 High Street")), `${html} => ${JSON.stringify(got)}`); };
+  good(G, ' class="comments-closed single no-comments"');
+  good(`<main class="review-page">${G}</main>`);
+  good(`<div class="newsletter-popup-enabled">${G}</div>`);
+  good(`<div class="cookie-accepted">${G}</div>`);
+  const wrapped = addressesOf(`<html><body><div class="reviews-layout"><h1>Example Hall</h1>${G}</div></body></html>`);
+  assert.ok(wrapped.some((value) => value.includes("1 High Street")), "an element holding the h1 is never excluded");
+});
+
+test("one refused candidate never stops the search, and a legal label binds only to the address it introduces", () => {
+  const G = "<p>Example Hall, 1 High Street, Testville AB1 2CD</p>", R = "<p>Registered office: 9 Finance Street, Testford EC1A 1BB</p>";
+  const good = (html: string) => { const got = addressesOf(`<html><body><h1>Example Hall</h1>${html}</body></html>`); assert.ok(got.some((value) => value.includes("1 High Street")) && !got.some((value) => /Sample|Finance/.test(value)), `${html} => ${JSON.stringify(got)}`); };
+  good(R + G);
+  good(G + R);
+  good(`<address>Registered office: 9 Finance Street, Testford EC1A 1BB</address>${G}`);
+  good(`<p>Registered office: 1 High Street, Testville AB1 2CD</p>${G}`);
+  good(`<footer><p>Company No 01234567. Example Hall, 1 High Street, Testville AB1 2CD</p></footer>`);
+  good(`<footer><p>Example Hall, 1 High Street, Testville AB1 2CD. Company No 01234567</p></footer>`);
+  good(`<p>We can invoice companies.</p>${G}`);
+  good(`<p>Head office: 9 Finance Street, Testford EC1A 1BB</p><address>1 High Street, Testville AB1 2CD</address>`);
+  good(`<div class="comment"><p>Alex Example, 12 Sample Road, Testville AB1 2CD</p></div>${G}`);
+  good(`${G}<div class="comment"><p>Alex Example, 12 Sample Road, Testville AB1 2CD</p></div>`);
+  good(`<address><span>1 High Street</span><span>Testville</span><span>AB1 2CD</span></address>`);
+  good(`<p>Example Hall &amp; Bar<br>1 High Street<br>Testville<br>AB1 2CD</p>`);
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1>${R}</body></html>`), [], "the registered office alone is still refused");
 });

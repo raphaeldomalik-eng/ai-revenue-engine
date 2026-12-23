@@ -1,5 +1,5 @@
 import { decodeHtml } from "../html.ts";
-import type { DomElement, DomNode } from "../dom.ts";
+import { elements, type DomElement, type DomNode } from "../dom.ts";
 
 /**
  * A venue address must look like an address and come from published venue markup. It must never come from visitor
@@ -14,13 +14,24 @@ const COUNTRY_TAIL = /^(?:[,\s]+(?:United Kingdom|UK|England|Scotland|Wales|Nort
 const NOT_AN_ADDRESS = /\b(?:first name|last name|surname|sign up|subscribe|mailing list|newsletter|enter your|submit|your (?:name|email|comment)|leave a (?:reply|comment)|posted by|says:|reply|comments?|opening (?:hours|times)|box office|mon(?:day)?\s*[-–]|am\s*[-–]|pm\b|cookie|privacy|terms|copyright|all rights|registered (?:office|address|in)|company (?:no|number)|charity|vat\b|©)/i;
 /** Containers whose text is visitor-supplied or machine-facing, so never a venue's own published address. */
 const EXCLUDED_TAGS = new Set(["form", "textarea", "select", "option", "input", "button", "script", "style", "template", "noscript", "title", "meta", "link", "iframe", "svg", "blockquote", "q"]);
-// Whole class or id tokens only: a body class such as "comments-closed" or "no-comments" must not exclude the page.
-const EXCLUDED_NAME = /^(?:comments?|comment-[\w-]+|comments-(?:area|list|section|wrapper|container)|respond|reply|replies|disqus|disqus_thread|reviews?|review-[\w-]+|testimonials?|testimonial-[\w-]+|guestbook|commentlist|widget-recent|recent-posts|cookie|cookies|cookie-[\w-]+|newsletter|newsletter-[\w-]+|subscribe|subscribe-[\w-]+)$/i;
+// Class and id names are read by word ("comment__body", "commentBody", "wp-block-latest-comments", "google-reviews",
+// "testimonial__quote", "elementor-widget-testimonial"). A wrapper that only mentions the word ("review-page",
+// "comments-closed", "newsletter-popup-enabled") is not a visitor-text container, and neither is any element that
+// holds the page's main content (the h1, main, or the site footer).
+const TRIGGER_PART = /^(?:comments?|reviews?|testimonials?|feedback|guestbook|respond|replies|reply|disqus|ratings?)$/;
+const NEUTRAL_PART = /^(?:page|template|closed|disabled|enabled|active|open|popup|accepted|single|archive|allowed|no|off|on|layout|header|footer|nav|menu)$/;
+const WHOLE_TOKEN = /^(?:cookies?|newsletter|subscribe|widget-recent|recent-posts)$/i;
+const nameParts = (token: string) => token.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const holdsMainContent = (element: DomElement) => element.tag === "main" || elements(element, (el) => el.tag === "h1" || el.tag === "main" || el.tag === "footer").length > 0;
 
 export function excludedFromAddress(element: DomElement): boolean {
   if (EXCLUDED_TAGS.has(element.tag) || "hidden" in element.attrs || element.attrs["aria-hidden"] === "true") return true;
-  if (element.tag === "html" || element.tag === "body") return false;
-  return `${element.attrs.id ?? ""} ${element.attrs.class ?? ""}`.split(/\s+/).some((token) => token && EXCLUDED_NAME.test(token));
+  if (element.tag === "html" || element.tag === "body" || element.tag === "main") return false;
+  const marker = `${element.attrs.itemprop ?? ""} ${element.attrs.itemtype ?? ""}`;
+  const tokens = `${element.attrs.id ?? ""} ${element.attrs.class ?? ""}`.split(/\s+/).filter(Boolean);
+  const named = /\b(?:review|comment)\b|schema\.org\/(?:review|comment|usercomments)/i.test(marker) || tokens.some((token) => WHOLE_TOKEN.test(token)) ||
+    tokens.some((token) => { const parts = nameParts(token); return parts.some((part) => TRIGGER_PART.test(part)) && !parts.some((part) => NEUTRAL_PART.test(part)); });
+  return named && !holdsMainContent(element);
 }
 
 export function insideExcluded(element: DomElement): boolean {
@@ -36,10 +47,12 @@ export function addressSourceText(root: DomElement, includeFooter = true): strin
   const visit = (node: DomNode) => {
     if (node.type === "text") { parts.push(decodeHtml(node.text)); return; }
     if (excludedFromAddress(node) || (!includeFooter && node.tag === "footer")) return;
-    if (node.tag === "br") { parts.push(" "); return; }
+    if (node.tag === "br") { parts.push(", "); return; }
     const block = BLOCKS.has(node.tag);
     if (block) parts.push(" \n ");
     for (const child of node.children) visit(child);
+    // Spans inside an address are its lines ("<span>1 High Street</span><span>Leeds</span>"): keep them apart.
+    if (node.tag === "span" && node.parent && (node.parent.tag === "address" || /\baddress\b/i.test(node.parent.attrs.class ?? ""))) parts.push(", ");
     if (block) parts.push(" \n ");
   };
   visit(root);

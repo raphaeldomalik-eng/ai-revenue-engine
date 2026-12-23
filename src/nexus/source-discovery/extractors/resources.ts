@@ -222,28 +222,38 @@ function explicitPublishedAddress(text:string):string|null{
 // sentence it sits in is not first-person ("I live at ..."). Otherwise a visitor's home address could be read as the venue's.
 const ADDRESS_CUE = /\b(?:find us|contact|visit us|visit|address|located|location|where to find|getting here|directions|our venue|come and see|postal|write to|you can find|based at|situated)\b/i;
 const FIRST_PERSON = /(?:\bI\b|\bI['’](?:m|ve|d|ll)\b|\b(?:my|me|we['’]re|hello|dear|thanks|thank you)\b|^\s*hi\b)/;
-function completePublishedUkAddress(text: string, cueVenueName?: string): string | null {
+// A registered-office, head-office or similar label directly before an address (same block, short gap) means the address
+// belongs to the company, not the venue. A company number, VAT number or the word "invoice" elsewhere does not.
+const LEGAL_LABEL_BEFORE = /(?:registered\s+(?:office|address)|head\s+office|correspondence\s+address|invoice\s+address|company\s+(?:address|details)|box\s+office|car\s+park|parking|stage\s+door|deliver(?:y|ies)|loading\s+bay)[^.\n]{0,45}$/i;
+export const ledByLegalLabel = (sameBlockPrefix: string): boolean => LEGAL_LABEL_BEFORE.test(sameBlockPrefix);
+const ADDRESS_PATTERN = /(?<![\d-])((?:\d{1,5}[a-z]?\s*[-–]\s*)?\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/gi;
+/** Every complete numbered UK address in the text that is not company-labelled and (for free text) cued, in page order. */
+function completePublishedUkAddresses(text: string, cueVenueName?: string): string[] {
   const normalized = clean(text)?.replace(/[•·]/g, ", ") ?? "";
   // Require a numbered street, a named locality, and either a UK postcode or a UK nation.
   // A street-number range ("87-88 Bank Street") is kept whole, never cut to its last number.
-  const match = normalized.match(/(?<![\d-])((?:\d{1,5}[a-z]?\s*[-–]\s*)?\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/i);
-  if (match && /registered\s+(?:office|address)|company\s+(?:no|number)|head\s+office|correspondence|invoice|charity/i.test(normalized.slice(Math.max(0, (match.index ?? 0) - 60), match.index ?? 0))) return null;
-  if (match && cueVenueName !== undefined) {
-    // Keep line breaks (clean() flattens them) so a heading above the sentence is not part of it.
-    const lined = text.replace(/[ \t\u00a0]+/g, " ").replace(/[•·]/g, ", ");
-    const found = lined.indexOf(match[1]!);
-    const [source, at] = found >= 0 ? [lined, found] : [normalized, match.index ?? 0];
+  // Keep line breaks (clean() flattens them) so a heading above the sentence is not part of it.
+  const lined = text.replace(/[ \t\u00a0]+/g, " ").replace(/[•·]/g, ", ");
+  const found: string[] = [];
+  for (const match of normalized.matchAll(ADDRESS_PATTERN)) {
+    const at0 = lined.indexOf(match[1]!);
+    const [source, at] = at0 >= 0 ? [lined, at0] : [normalized, match.index ?? 0];
     const window = source.slice(Math.max(0, at - 160), at);
-    const sentenceStart = Math.max(window.lastIndexOf("."), window.lastIndexOf("\n"), window.lastIndexOf("!"), window.lastIndexOf("?"));
-    const venue = cueVenueName.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    // The cue must sit in the same sentence as the address, not merely in a heading somewhere above it.
-    let sentence = window.slice(sentenceStart + 1);
-    // An address that opens its own block takes its cue from the line above it (the venue heading or a "Find us" label).
-    if (!sentence.trim()) sentence = window.slice(0, sentenceStart + 1).trimEnd().split("\n").at(-1)?.slice(-120) ?? "";
-    const hasCue = ADDRESS_CUE.test(sentence) || (venue.length >= 4 && sentence.toLowerCase().replace(/[^a-z0-9]+/g, " ").includes(venue));
-    if (!hasCue || FIRST_PERSON.test(sentence)) return null;
+    if (ledByLegalLabel(window.split("\n").at(-1) ?? "")) continue;
+    if (cueVenueName !== undefined) {
+      const sentenceStart = Math.max(window.lastIndexOf("."), window.lastIndexOf("\n"), window.lastIndexOf("!"), window.lastIndexOf("?"));
+      const venue = cueVenueName.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+      // The cue must sit in the same sentence as the address, not merely in a heading somewhere above it.
+      let sentence = window.slice(sentenceStart + 1);
+      // An address that opens its own block takes its cue from the line above it (the venue heading or a "Find us" label).
+      if (!sentence.trim()) sentence = window.slice(0, sentenceStart + 1).trimEnd().split("\n").at(-1)?.slice(-120) ?? "";
+      const hasCue = ADDRESS_CUE.test(sentence) || (venue.length >= 4 && sentence.toLowerCase().replace(/[^a-z0-9]+/g, " ").includes(venue));
+      if (!hasCue || FIRST_PERSON.test(sentence)) continue;
+    }
+    const value = clean(match[1] ?? null);
+    if (value) found.push(value);
   }
-  return clean(match?.[1] ?? null);
+  return found;
 }
 const UK_POSTCODE_END = /,?\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
 /**
@@ -254,6 +264,10 @@ const UK_POSTCODE_END = /,?\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
  * that names the venue is preferred over another address on the same page.
  */
 export function standalonePostcodeAddress(html: string, venueName = ""): string | null {
+  return standalonePostcodeAddresses(html, venueName)[0] ?? null;
+}
+/** Every qualifying block, the one naming the venue first, so a refused first block does not hide a later good one. */
+export function standalonePostcodeAddresses(html: string, venueName = ""): string[] {
   const blocks: string[] = [];
   for (const m of html.matchAll(/<(p|div|span|li|address|td|h[1-6])\b[^>]*>((?:(?!<\/?(?:p|div|li|address|td|section|ul|ol|table|h[1-6])\b)[\s\S]){8,400}?)<\/\1>/gi)) {
     const text = clean(visibleText(m[2]!.replace(/<br\s*\/?>/gi, ", ")).replace(/\s*,\s*(?:,\s*)+/g, ", "));
@@ -265,7 +279,7 @@ export function standalonePostcodeAddress(html: string, venueName = ""): string 
   }
   const target = venueName.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, " ").trim();
   const named = target ? blocks.find((text) => text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").includes(target)) : undefined;
-  return named ?? blocks[0] ?? null;
+  return named ? [named, ...blocks.filter((text) => text !== named)] : blocks;
 }
 const validCount = (value: unknown) => {
   const text = String(value ?? "").trim();
@@ -1216,27 +1230,39 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const addressElements = root ? elements(root, (el) => el.tag === "address" || (el.attrs.class ?? "").split(/\s+/).includes("address")).filter((el) => !insideExcluded(el)) : [];
     const publishedBody = commentFree.replace(/<(form|script|style|textarea|select|noscript|template)\b[\s\S]*?<\/\1>/gi, " ");
     // Visible text, even inside an <address> tag, is never "structured data": it must pass the postcode test (address-safety.ts).
-    // One rule for every reader: the candidate must appear in the cleaned page text (so comment, review, testimonial,
-    // blockquote and form containers cannot supply it), and must not follow a registered-office or company-details label.
-    // Compared with spaces and punctuation removed, because adjacent spans join without a separator in the page text.
-    const compact = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
-    const compactPage = compact(pageText);
-    const LEGAL_LEAD = /registered(?:office|address)|company(?:no|number|details)|headoffice|correspondence|invoice|charity(?:no|number)|vat(?:no|number)/;
+    // One rule for every reader, applied to EACH candidate (a refused candidate never stops the search): it must appear in the
+    // cleaned page text (so comment, review, testimonial, blockquote and form containers cannot supply it), and at least one
+    // occurrence must not be introduced by a registered-office or head-office label in its own block.
     const published = (candidate: string | null): string | null => {
       if (!candidate) return null;
-      const key = compact(candidate).slice(0, 24);
-      const at = key.length >= 6 ? compactPage.indexOf(key) : -1;
-            if (root && at < 0) return null;
-      if (at >= 0 && LEGAL_LEAD.test(compactPage.slice(Math.max(0, at - 60), at))) return null;
-      return candidate;
+      const words = candidate.toLowerCase().match(/[a-z0-9]+/g)?.slice(0, 3) ?? [];
+      if (!root || words.join("").length < 6) return candidate;
+      // Adjacent spans join without a separator in the page text, so the gap between words may be empty.
+      const find = new RegExp(words.join("[^a-z0-9]*"), "gi");
+      let present = false;
+      for (const hit of pageText.matchAll(find)) {
+        present = true;
+        const prefix = pageText.slice(Math.max(0, (hit.index ?? 0) - 120), hit.index ?? 0).split("\n").at(-1) ?? "";
+        if (!ledByLegalLabel(prefix)) return candidate;
+      }
+      void present;
+      return null;
     };
-    const address = published(vetAddress(root ? visiblePostalBlock(root) : null, { venueName })
-      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { venueName, numberedStreet: true })
-      ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "", { venueName })
-      ?? vetAddress(completePublishedUkAddress(pageText, venueName), { venueName })
-      ?? vetAddress(completePublishedUkAddress(footerText), { venueName })
-      ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName), { venueName })
-      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), { venueName }));
+    const labelled = [...pageText.matchAll(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/gi)].map((hit) => hit[1] ?? "");
+    const readers: Array<() => Array<[string | null, { numberedStreet?: boolean }]>> = [
+      () => [[root ? visiblePostalBlock(root) : null, {}]],
+      () => addressElements.map((el): [string, { numberedStreet: boolean }] => [addressSourceText(el), { numberedStreet: true }]),
+      () => labelled.map((value): [string, {}] => [value, {}]),
+      () => completePublishedUkAddresses(pageText, venueName).map((value): [string, {}] => [value, {}]),
+      () => completePublishedUkAddresses(footerText).map((value): [string, {}] => [value, {}]),
+      () => standalonePostcodeAddresses(publishedBody, venueName).map((value): [string, {}] => [value, {}]),
+      () => [[clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), {}]],
+    ];
+    let address: string | null = null;
+    for (const read of readers) {
+      for (const [candidate, options] of read()) { address = published(vetAddress(candidate, { venueName, ...options })); if (address) break; }
+      if (address) break;
+    }
     // The follow-up venue contract requests IDENTITY without necessarily
     // requesting classification. Keep title provenance on that path too.
     if (venueName && extractors.includes("VENUE_FACTS") && !extractors.includes("SOURCE_CLASSIFICATION")) {
