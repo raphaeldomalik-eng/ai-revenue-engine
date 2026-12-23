@@ -50,12 +50,12 @@ test("only Nexus research on a non-venue source turns list pages on", () => {
 });
 
 // Invented site: the pages a roster and a news index list are only reachable through those index pages.
-test("pages behind a roster or news index are opened ahead of other links, inside the same page limit", async () => {
+test("contact pages come before index entries, and entries are opened only when the index gave nothing", async () => {
   const link = (path: string, text: string) => `<a href="${path}">${text}</a>`;
   const acts = ["copper-lanterns", "mara-vell", "low-tide-choir", "paper-kites-club"];
   const fillers = Array.from({ length: 20 }, (_, i) => link(`/about-booking-${i}`, `About booking ${i}`)).join("");
   const site: Record<string, string> = {
-    "/": `${fillers}${link("/roster", "Roster")}${link("/news", "News")}`,
+    "/": `${fillers}${link("/roster", "Roster")}${link("/news", "News")}${link("/bookings", "Bookings")}`,
     "/roster": `<h1>Roster</h1><ul>${acts.map((a) => `<li>${link(`/roster/${a}`, a.replace(/-/g, " "))}</li>`).join("")}</ul>`,
     "/news": `<h1>News</h1>${link("/news/spring-shows", "Spring shows")}`,
   };
@@ -72,7 +72,10 @@ test("pages behind a roster or news index are opened ahead of other links, insid
     fetchImpl: fetchImpl as never, resolveHost: async () => [{ address: "93.184.216.34", family: 4 }], sleep: async () => {},
   } as never);
   assert.ok(opened.length <= 12, String(opened));
-  for (const path of ["/roster", "/news", "/news/spring-shows", ...acts.map((a) => `/roster/${a}`)]) assert.ok(opened.includes(path), `${path} not opened: ${opened}`);
+  for (const path of ["/roster", "/news", "/bookings", "/news/spring-shows"]) assert.ok(opened.includes(path), `${path} not opened: ${opened}`);
+  assert.ok(opened.indexOf("/bookings") < opened.indexOf("/news/spring-shows"), String(opened));
+  // The roster page already listed its acts, so their own pages are not needed for that.
+  assert.ok(!opened.some((path) => path.startsWith("/roster/")), String(opened));
 });
 
 // Invented label: with many ordinary links ahead of them, the roster and releases pages are opened and their names read,

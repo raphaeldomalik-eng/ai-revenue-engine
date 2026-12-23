@@ -641,15 +641,23 @@ function plannedLink(href: string, document: FetchedDocument, site: SiteIdentity
   return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? url : null;
 }
 
-/** The pages an index page lists: its named entries, then any other link that sits below it. */
+// How to reach, book or send work to the organisation. These pages are opened before any entry of an index.
+const REACH_PATH = /\/(?:contact(?:-us)?|get-in-touch|bookings?|book-us|submissions?|submit(?:-(?:music|a-demo|demos?))?|demos?)\/?$/i;
+const REACH_LABEL = /^(?:nav )?(?:contact(?: us)?|get in touch|bookings?|book us|submissions?|submit (?:music|a demo|demos?)|demos?)$/i;
+const reachLinks = (document: FetchedDocument, site: SiteIdentity): string[] => [...new Set(anchorLinks(document).flatMap((anchor) => {
+  const url = plannedLink(anchor.href, document, site);
+  return url && (REACH_PATH.test(new URL(url).pathname) || REACH_LABEL.test(anchor.label.trim())) ? [url] : [];
+}))].slice(0, 3);
+
+/**
+ * The pages below an index page, wanted only when the index itself gave nothing: no listed names and no events.
+ */
 function indexEntryLinks(document: FetchedDocument, site: SiteIdentity): string[] {
   if (!indexKind(document.url)) return [];
   const below = `${new URL(document.url).pathname.replace(/\/$/, "")}/`;
-  const listed = readListedNames({ url: document.url, body: `${document.body}${document.derivedMarkup ?? ""}` });
-  const links = [
-    ...listed.flatMap((entry) => entry.url ? [entry.url] : []),
-    ...anchorLinks(document).map((anchor) => anchor.href).filter((href) => { try { return new URL(href, document.url).pathname.startsWith(below); } catch { return false; } }),
-  ];
+  if (readListedNames({ url: document.url, body: `${document.body}${document.derivedMarkup ?? ""}` }).length) return [];
+  if (extractEventsFromDocuments([document], { venueName: "" }).eventCandidates.length) return [];
+  const links = anchorLinks(document).map((anchor) => anchor.href).filter((href) => { try { return new URL(href, document.url).pathname.startsWith(below); } catch { return false; } });
   return [...new Set(links.flatMap((href) => plannedLink(href, document, site) ?? []))].slice(0, MAX_ENTRIES_PER_INDEX);
 }
 function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set<string>): string[] {
@@ -727,6 +735,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       if (args.listPages) {
         if (documents.length === 1) sourceLinks.slice(0, LINKS_KEPT_AHEAD_OF_LISTS).forEach((link) => ranked.push([link, 1]));
         listPageLinks(document, ctx.site, listKinds).forEach((link) => ranked.push([link, 2]));
+        reachLinks(document, ctx.site).forEach((link) => ranked.push([link, 2.5]));
         indexEntryLinks(document, ctx.site).forEach((link, i) => ranked.push([link, 3 + i / 100]));
       }
       for (const link of [...sourceLinks, ...detailLinks]) ranked.push([link, args.listPages ? 4 : 0]);
