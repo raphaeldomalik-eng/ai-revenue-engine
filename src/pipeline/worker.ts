@@ -197,7 +197,7 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     () => deps.store.checkpoint(item.id, workerId, stage, leaseSeconds),
     leaseSeconds * 1000, deps.heartbeatMs ?? (leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS,
   );
-  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.claimLost, onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
+  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.stopReading, confirmClaim: claim.confirm, onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
   let result: ReturnType<typeof validateSourceDiscoveryResult>;
   try {
   result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore));

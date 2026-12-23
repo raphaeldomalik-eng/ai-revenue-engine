@@ -499,7 +499,7 @@ test("after a crash mid-read the lease expires and the site is read again", asyn
 });
 
 // The real crawl with an invented site: once the claim is lost nothing more is requested and nothing is stored.
-test("a read whose claim is taken over, or that runs too long, stops and stores nothing", async () => {
+test("a claim taken over stores nothing; a read over the longest hold stops asking and keeps what it read", async () => {
   for (const how of ["taken over", "too long"] as const) {
     const db = await createPreviewDatabase();
     await db.query("select set_config('app.preview_role','service_role',false)");
@@ -525,9 +525,16 @@ test("a read whose claim is taken over, or that runs too long, stops and stores 
       executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} },
       heartbeatMs: 20, ...(how === "too long" ? { longestReadMs: 1500 } : {}),
     });
-    assert.equal(report.items[0]!.leaseLost, true, `${how}: ${JSON.stringify(report.items)}`);
     assert.deepEqual(asked.filter((path) => path !== "/robots.txt"), ["/"], how);
-    assert.deepEqual(stored.filter((key) => !key.startsWith("terminal-url:")), [], how);
+    const results = stored.filter((key) => !key.startsWith("terminal-url:"));
+    if (how === "taken over") {
+      assert.equal(report.items[0]!.leaseLost, true, JSON.stringify(report.items));
+      assert.deepEqual(results, []);
+    } else {
+      assert.equal(report.items[0]!.leaseLost ?? false, false, JSON.stringify(report.items));
+      assert.equal(results.length, 1);
+      assert.equal(report.items[0]!.state, "SUCCEEDED", JSON.stringify(report.items));
+    }
   }
 });
 

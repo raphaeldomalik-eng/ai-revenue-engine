@@ -32,7 +32,9 @@ export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHos
   /** AIRE-local: hands the pages this crawl fetched to in-process extractors (no extra request, not part of the result contract). */
   onDocuments?: (documents: CrawlOutput["documents"]) => void;
   /** AIRE-local: the pipeline worker's claim on this work. Once lost the crawl stops and nothing is stored. */
-  claimLost?: () => boolean };
+  claimLost?: () => boolean;
+  // Asked before anything is stored: it throws when another worker may hold the work. Without it claimLost decides.
+  confirmClaim?: () => Promise<void> };
 
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
@@ -208,7 +210,8 @@ export function boundStoredCrawlWarnings<T>(value: T): T {
   return walk(value) as T;
 }
 // Whoever holds the work now will read the site and store its own result, so this read leaves nothing behind.
-function stillClaimed(options: SourceDiscoveryExecutorOptions) {
+async function stillClaimed(options: SourceDiscoveryExecutorOptions) {
+  if (options.confirmClaim) return options.confirmClaim();
   if (options.claimLost?.()) throw Object.assign(new Error("AIRE_PIPELINE_LEASE_LOST"), { code: "AIRE_PIPELINE_LEASE_LOST" });
 }
 export async function executeSourceDiscoveryRequest(input: unknown, options: SourceDiscoveryExecutorOptions = {}, store: NexusResultStore = new InMemoryNexusResultStore()) {
@@ -273,11 +276,11 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       crawl: { status: "FAILED", warnings: boundCrawlWarnings([error instanceof Error ? error.message : "Source discovery failed safely."]), requestCount: 0, pageCount: 0, bytesRead: 0, redirects: 0, blockedCount: 1, retryable: true, emailOutcome: emailGoal ? "TRANSIENT_FAILURE" : "EMAIL_NOT_REQUESTED", evidenceManifest: { version: 1, attemptedRequests: 0, requests: [], requestsOmitted: 0, unrecordedRequests: 0, pages: [] } },
       identityFacts: [], publicContacts: [], venueFacts: [], imageCandidates: [], eventCandidates: [], evidenceRefs: [], guideEmailReady: false,
     });
-    stillClaimed(options);
+    await stillClaimed(options);
     await store.set(versionedKey, result);
     return result;
   }
-  stillClaimed(options);
+  await stillClaimed(options);
   options.onDocuments?.(crawl.documents);
   const venueDirectory = request.originatingProduct === "event_suite_resources" && requestedExtractors.includes("VENUE_FACTS") && requestedExtractors.includes("IDENTITY");
   const extracted = extractFromFetchedDocuments(crawl.documents, requestedExtractors, venueName);
