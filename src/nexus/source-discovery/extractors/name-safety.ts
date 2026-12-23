@@ -75,3 +75,18 @@ export function headingNamesSite(heading: string, title: string | null | undefin
   try { host = new URL(url).hostname.replace(/^www\./, "").split(".")[0]!.replace(/[^a-z0-9]/g, ""); } catch { /* no address to compare */ }
   return words.some((word) => titled.has(word) || (word.length >= 4 && host.includes(word)));
 }
+
+/**
+ * A title often joins the name to what the business does ("Lantern Live | Booking Agents"). With no held subject name,
+ * the one part the web address bears out is the name. None or several matching parts leave the title name as it was.
+ */
+export function titlePartNamingSite(titleName: string, url: string): string {
+  const parts = titleName.split(/\s*\|\s*/).filter(Boolean);
+  let host = "";
+  try { host = new URL(url).hostname.replace(/^www\./, "").split(".")[0]!.replace(/[^a-z0-9]/g, ""); } catch { return titleName; }
+  const borne = parts.filter((part) => {
+    const compact = part.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return compact.length >= 4 && host.length >= 4 && (host.includes(compact) || compact.includes(host));
+  });
+  return parts.length > 1 && borne.length === 1 ? borne[0]! : titleName;
+}

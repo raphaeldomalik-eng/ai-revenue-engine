@@ -1,7 +1,7 @@
 // Every page here is invented.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { headingNamesSite } from "../src/nexus/source-discovery/extractors/name-safety.ts";
+import { headingNamesSite, titlePartNamingSite } from "../src/nexus/source-discovery/extractors/name-safety.ts";
 import { extractFromFetchedDocuments } from "../src/nexus/source-discovery/crawler.ts";
 
 const read = (title: string, heading: string, venueName = "") => extractFromFetchedDocuments([{
@@ -21,4 +21,10 @@ test("without a held name an unsupported heading is not a name; with one nothing
   assert.deepEqual(read("Lantern Live", "Lantern Live Agency"), ["Lantern Live Agency"]);
   assert.deepEqual(read("Home", "Summer tour announced", "Copper Hall"), ["Summer tour announced"]);
   assert.deepEqual(read("", "Copper Hall"), ["Copper Hall"]);
+});
+
+test("the one title part the address bears out is the name when none is held", () => {
+  assert.equal(titlePartNamingSite("Lantern Live | Booking Agents", "https://lanternlive.example/"), "Lantern Live");
+  assert.equal(titlePartNamingSite("Trees | 2000trees Festival", "https://2000trees.example/"), "Trees | 2000trees Festival");
+  assert.equal(titlePartNamingSite("Booking Agents | Bristol", "https://lanternlive.example/"), "Booking Agents | Bristol");
 });

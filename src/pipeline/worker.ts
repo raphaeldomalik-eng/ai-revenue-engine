@@ -87,6 +87,10 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
   };
 }
 
+// Roster, line-up and release pages are planned only for Nexus research on a source that is not a venue.
+export const readsListPages = (item: Pick<WorkItem, "originating_product" | "subject_entity_type">) =>
+  item.originating_product === "prestige_nexus" && item.subject_entity_type !== "VENUE";
+
 async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary): Promise<RegisterSummary | undefined> {
   if (!deps.discovery || !result.eventCandidates.length) return undefined;
   const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
@@ -174,7 +178,7 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
 
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
   let documents: FetchedDocument[] = [];
-  const executorOptions = { ...(deps.executorOptions ?? {}), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
+  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
   const result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore));
   // A replayed result made no new requests; charging it again would double count.
   const usage = replayed ? ZERO_USAGE : { requests: result.crawl.requestCount, pages: result.crawl.pageCount, bytes: result.crawl.bytesRead ?? 0, costMicroUsd: 0 };

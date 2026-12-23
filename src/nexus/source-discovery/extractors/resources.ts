@@ -7,7 +7,7 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate, headingNamesSite, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
+import { cleanVenueNameCandidate, headingNamesSite, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName, titlePartNamingSite } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
@@ -1284,7 +1284,8 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
-      const titleName = cleanVenueNameCandidate(title, venueName);
+      const cleaned = cleanVenueNameCandidate(title, venueName);
+      const titleName = cleaned && !venueName ? titlePartNamingSite(cleaned, doc.url) : cleaned;
       if (title && !/^(?:home|homepage)$/i.test(title) && titleName) addIdentity(out, doc, "siteName", titleName);
       if (title && titleName !== title && !out.identityFacts.some((item) => item.fieldName === "pageTitle")) addIdentity(out, doc, "pageTitle", title);
     }

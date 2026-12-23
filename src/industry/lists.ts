@@ -7,7 +7,7 @@ import { elements, parseHtml, precedingHeading, textContent, type DomElement } f
 export type ListKind = "roster" | "lineup" | "releases";
 export type ListedName = { kind: ListKind; name: string; url: string | null; sourceUrl: string };
 
-export const MAX_LISTED_NAMES = 200;
+export const MAX_LISTED_NAMES = 500;
 // Fewer repeats than this is as likely a few teaser cards or buttons as a list.
 const MIN_ITEMS = 4;
 
@@ -32,8 +32,8 @@ export function listPageKind(url: string): ListKind | null {
 
 // Controls and drawings repeat like lists too: filter buttons, drop-down options and icon sprites are not names.
 const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "option", "label", "button", "svg", "script", "style", "template", "noscript", "head"]);
-const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
-const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|staff)\b/i;
+const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|agents?[-_ ]?list|staff|team|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
+const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|meet the team|staff)\b|^contact\b/i;
 const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z|various artists|tba|tbc|and more|more (?:acts )?(?:tba|soon|to be announced))$/i;
 const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:friday|saturday|sunday)$/i;
 const SOCIAL_HOST = /(?:^|\.)(?:instagram|facebook|twitter|x|tiktok|youtube)\.com$/i;
@@ -85,12 +85,28 @@ function resolved(href: string | null, base: string): string | null {
   } catch { return null; }
 }
 
-const signature = (element: DomElement) => `${element.tag}.${(element.attrs.class ?? "").split(/\s+/).filter((c) => c && !/\d|first|last|odd|even|active/i.test(c)).sort().join(".")}`;
+// Cards of one list often carry their own tags as extra classes ("artist-item folk england"): the first class says what
+// the element is.
+const signature = (element: DomElement) => `${element.tag}.${(element.attrs.class ?? "").split(/\s+/).find((c) => c && !/\d|first|last|odd|even|active/i.test(c)) ?? ""}`;
+
+// A page whose address says nothing may still say what it is in its one main heading ("Our artists"). Only an exact
+// list heading counts: a headline that merely mentions artists or a line-up does not.
+const HEADINGS: Array<[ListKind, RegExp]> = [
+  ["roster", /^(?:our |the )?(?:roster|artists|acts|clients|artist roster)$/i],
+  ["lineup", /^(?:(?:the |our |20\d\d |full )?line[- ]?up(?: 20\d\d)?)$/i],
+  ["releases", /^(?:our |latest )?(?:releases|discography)$/i],
+];
+function headingKind(root: DomElement): ListKind | null {
+  const main = elements(root, (e) => e.tag === "h1").map((e) => textContent(e).trim());
+  if (main.length !== 1) return null;
+  return HEADINGS.find(([, re]) => re.test(main[0]!))?.[0] ?? null;
+}
 
 export function readListedNames(document: { url: string; body?: string | null }): ListedName[] {
-  const kind = listPageKind(document.url);
-  if (!kind || !document.body) return [];
+  if (!document.body) return [];
   const root = parseHtml(document.body);
+  const kind = listPageKind(document.url) ?? headingKind(root);
+  if (!kind) return [];
   const found = new Map<string, ListedName>();
   for (const container of [root, ...elements(root, () => true)]) {
     const groups = new Map<string, DomElement[]>();

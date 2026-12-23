@@ -61,3 +61,13 @@ test("listed names are recorded for a non-venue source without asserting a relat
   }
   assert.equal(read("VENUE").source.listed, undefined);
 });
+
+test("staff and contact blocks are skipped, and one exact heading may name the list", () => {
+  const list = `<ul>${acts.map((act) => `<li>${act}</li>`).join("")}</ul>`;
+  assert.deepEqual(names("https://agency.example/roster", `<div id="agentlist">${list}</div>`), []);
+  assert.deepEqual(names("https://agency.example/roster", `<h3>Contact</h3>${list}`), []);
+  assert.deepEqual(names("https://agency.example/who", `<h1>Our artists</h1>${list}`), acts);
+  const tagged = acts.map((act, i) => `<div class="act agent-${i} tag${act.length}x folk-${i}"><h3>${act}</h3></div>`).join("");
+  assert.deepEqual(names("https://agency.example/roster", `<h2>Agents</h2><div class="grid">${tagged}</div>`), acts);
+  assert.deepEqual(names("https://agency.example/who", `<h1>Artists announced for summer</h1>${list}`), []);
+});
