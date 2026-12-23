@@ -17,12 +17,12 @@ const EXCLUDED_TAGS = new Set(["form", "textarea", "select", "option", "input", 
 // Class and id names are read by word ("comment__body", "commentBody", "wp-block-latest-comments", "google-reviews",
 // "testimonial__quote", "elementor-widget-testimonial"). A wrapper that only mentions the word ("review-page",
 // "comments-closed", "newsletter-popup-enabled") is not a visitor-text container, and neither is any element that
-// holds the page's main content (the h1, main, or the site footer).
+// holds the page's main content (the h1 or a main). A footer does not count: WordPress puts <footer class="comment-meta"> inside every comment.
 const TRIGGER_PART = /^(?:comments?|reviews?|testimonials?|feedback|guestbook|respond|replies|reply|disqus|ratings?)$/;
-const NEUTRAL_PART = /^(?:page|template|closed|disabled|enabled|active|open|popup|accepted|single|archive|allowed|no|off|on|layout|header|footer|nav|menu)$/;
+const NEUTRAL_PART = /^(?:page|closed|disabled|off|no|archive)$/;
 const WHOLE_TOKEN = /^(?:cookies?|newsletter|subscribe|widget-recent|recent-posts)$/i;
 const nameParts = (token: string) => token.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-const holdsMainContent = (element: DomElement) => element.tag === "main" || elements(element, (el) => el.tag === "h1" || el.tag === "main" || el.tag === "footer").length > 0;
+const holdsMainContent = (element: DomElement) => element.tag === "main" || elements(element, (el) => el.tag === "h1" || el.tag === "main").length > 0;
 
 export function excludedFromAddress(element: DomElement): boolean {
   if (EXCLUDED_TAGS.has(element.tag) || "hidden" in element.attrs || element.attrs["aria-hidden"] === "true") return true;
@@ -30,7 +30,7 @@ export function excludedFromAddress(element: DomElement): boolean {
   const marker = `${element.attrs.itemprop ?? ""} ${element.attrs.itemtype ?? ""}`;
   const tokens = `${element.attrs.id ?? ""} ${element.attrs.class ?? ""}`.split(/\s+/).filter(Boolean);
   const named = /\b(?:review|comment)\b|schema\.org\/(?:review|comment|usercomments)/i.test(marker) || tokens.some((token) => WHOLE_TOKEN.test(token)) ||
-    tokens.some((token) => { const parts = nameParts(token); return parts.some((part) => TRIGGER_PART.test(part)) && !parts.some((part) => NEUTRAL_PART.test(part)); });
+    tokens.some((token) => { const parts = nameParts(token); const triggered = parts.some((part) => TRIGGER_PART.test(part)); const isComment = parts.some((part) => /^comments?$/.test(part)); return triggered && !parts.some((part) => NEUTRAL_PART.test(part) || (part === "template" && !isComment)); });
   return named && !holdsMainContent(element);
 }
 

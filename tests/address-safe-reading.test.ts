@@ -214,3 +214,15 @@ test("only plain contact furniture is cut: a discarded personal, comment, byline
   assert.equal(vetAddress("Tel 07700 900123 12 Peak Square, Testfield AB1 2CD"), "12 Peak Square, Testfield AB1 2CD");
   assert.equal(vetAddress("call us on 01234 567 890 42 Jamaica Street, Testgow AB1 2CD"), "42 Jamaica Street, Testgow AB1 2CD");
 });
+
+test("MATRIX: neutral words no longer rescue real comment containers; a footer inside a comment container does not count as page content", () => {
+  const P = "<p>Alex Example, 12 Sample Road, Testville AB1 2CD</p>";
+  for (const cls of ["single-comment", "comment-single", "testimonial-active", "active-review", "comment-open", "comment-header", "review-footer", "testimonial-layout-1", "wp-block-comment-template", "comment-popup"]) {
+    assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div class="${cls}">${P}</div></body></html>`), [], cls);
+  }
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div class="testimonial-item active">${P}</div></body></html>`), [], "slider item");
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div class="comments">${P}<footer>x</footer></div></body></html>`), [], "comment container with a comment-meta footer");
+  for (const cls of ["reviews-page", "no-comments"]) assert.ok(addressesOf(`<html><body><h1>Example Hall</h1><div class="${cls}"><p>Example Hall, 1 High Street, Testville AB1 2CD</p></div></body></html>`).some((value) => value.includes("1 High Street")), `${cls} wrapper keeps the venue address`);
+  const venue = addressesOf(`<html><body><h1>Example Hall</h1><div class="comments-area">${P}</div><footer><p>Example Hall, 1 High Street, Testville AB1 2CD</p></footer></body></html>`);
+  assert.ok(venue.some((value) => value.includes("1 High Street")) && !venue.some((value) => value.includes("Sample")), JSON.stringify(venue));
+});
