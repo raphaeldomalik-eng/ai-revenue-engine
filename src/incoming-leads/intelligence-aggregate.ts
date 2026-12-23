@@ -141,6 +141,8 @@ export function shapeIntakeAggregate(raw: unknown, from: string, to: string) {
       total: count(s.total),
       bySourceCategory: buckets(s.bySourceCategory),
       byRegistrationType: registrationTypes,
+      // Which Prestige product the submission was for. Absent until migration 20261223150000 is applied.
+      ...(s.byProductCode === undefined ? {} : { byProductCode: buckets(s.byProductCode) }),
       byUtmSource: buckets(s.byUtmSource),
       byUtmMedium: buckets(s.byUtmMedium),
       byUtmCampaign: buckets(s.byUtmCampaign),

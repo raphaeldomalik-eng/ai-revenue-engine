@@ -57,6 +57,9 @@ Owner-approved on 10 December 2026. This is an additive field; `bySourceCategory
 
 `enquiryType` is matched case-insensitively after trimming. Event Suite derives it from `attribution_context.registrationType`, falling back to the lead's `inquiry_type`. No existing row is changed: historical dates and records are kept as received.
 
+### Product (`submissions.byProductCode`, added by migration `20261223150000`)
+Which Prestige product the submission was for, for example `event-suite` or `artist-os`. Additive: `total` and every other field still count all products together.
+
 ### Date filters
 - `submissions` (including `series`) filter on `occurred_at`, the payload's `occurredAt`. Before Event Suite's attribution release, `occurredAt` was the first-touch date; after it, it is the submission date. Rows already delivered are not restated.
 - `leads` filter on `created_at`, when AIRE first received the lead.
