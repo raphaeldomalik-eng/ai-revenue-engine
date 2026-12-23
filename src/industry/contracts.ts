@@ -65,6 +65,8 @@ export type SourceProfile = {
   // Names repeated on the source's own roster, line-up or releases pages (src/industry/lists.ts). No relationship
   // is asserted by a listing. Never set for a venue.
   listed?: ListedName[];
+  /** Names read but not kept, for want of room in the stored record. */
+  listedDropped?: number;
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };

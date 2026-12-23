@@ -3,10 +3,13 @@
 // lists this". Whether the site's organisation manages, books or releases the name is decided elsewhere, and only
 // from a stated role.
 //
-// A repeated block is taken only on positive evidence that it is the list itself: most entries link to their own page
-// on the same site or to an artist profile, or the block sits directly under the list heading. When unsure the reader
-// returns nothing. Work per page is bounded and every pattern runs on capped text, because a page is untrusted input.
-import { elements, parseHtml, textContent, type DomElement, type DomNode } from "../nexus/source-discovery/dom.ts";
+// The one safe case is read: entries that link to their own page on the same site. When unsure the reader returns
+// nothing. A page is untrusted input, so work is bounded and the whole read has a hard time limit.
+//
+// KNOWN LIMIT, accepted: a line-up, roster or release list whose entries do not link to pages of their own on the
+// same site (plain text, or links only to other sites) is not read.
+import vm from "node:vm";
+import { elements, parseHtml, type DomElement, type DomNode } from "../nexus/source-discovery/dom.ts";
 import { decodeHtml } from "../nexus/source-discovery/html.ts";
 
 export type ListKind = "roster" | "lineup" | "releases";
@@ -20,6 +23,9 @@ const MAX_BODY = 3_000_000;
 // Nodes looked at across all entries of one page. A page that needs more is not a readable list.
 const MAX_WORK = 600_000;
 const MAX_TEXT = 300;
+const MAX_ATTRIBUTE = 300;
+// The longest one page may take. Real pages take milliseconds.
+export const PAGE_TIME_LIMIT_MS = 1_500;
 // A link to "/their-name" alone proves a page of its own only in a long list; a short strip of such links is a menu.
 const MIN_FLAT_LIST = 10;
 
@@ -34,7 +40,7 @@ export function listPageKind(url: string): ListKind | null {
   let segments: string[];
   try { segments = new URL(url).pathname.split("/").filter(Boolean); } catch { return null; }
   // "/blog/catalogue" and "/for/artists" are about something else.
-  if (segments.slice(0, -1).some((part) => /^(?:blog|news|for|category|tag|genre|shop|store)$/i.test(part))) return null;
+  if (segments.slice(0, -1).some((part) => /^(?:blog|news|latest|people|team|for|category|tag|genre|shop|store)$/i.test(part))) return null;
   // A single item's own page under a list ("/artists/some-act") lists other things, not the list.
   if (segments.length > 1 && segments.slice(0, -1).some((part) => PATHS.some(([, re]) => re.test(part)))) {
     const last = segments[segments.length - 1]!;
@@ -44,14 +50,12 @@ export function listPageKind(url: string): ListKind | null {
   return null;
 }
 
-// The one main heading, or the heading directly above a block, that names a list. A headline that merely mentions
-// artists or a line-up does not.
+// The one main heading that names a list. A headline that merely mentions artists or a line-up does not.
 const HEADINGS: Array<[ListKind, RegExp]> = [
   ["roster", /^(?:our |the )?(?:roster|artists|acts|clients|artist roster|dj roster)$/i],
   ["lineup", /^(?:(?:the |our |20\d\d |full )?line[- ]?up(?: 20\d\d)?)$/i],
   ["releases", /^(?:our |latest )?(?:releases|discography)$/i],
 ];
-
 // Controls and drawings repeat like lists too: filter buttons, drop-down options and icon sprites are not names.
 const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "option", "label", "button", "svg", "script", "style", "template", "noscript", "head"]);
 const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|staff|team|accessibility|a11y|toolbar|filters?|facets?|social|share|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
@@ -66,10 +70,9 @@ const DATE = /\b\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})\b/g;
 const EMAIL = /[\w.+-]{1,64}@[\w-]{1,63}\.\w/;
 const TELEPHONE = /(?:\+|(?<![\d./-])0)(?:[\s().-]{0,2}\d){9,14}/;
 const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z|various artists|tba|tbc|and more|more (?:acts )?(?:tba|soon|to be announced))$/i;
-const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:friday|saturday|sunday)$|^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.? (?:\d{1,2}(?:st|nd|rd|th)?,? )?(?:19|20)\d\d$/i;
-const SOCIAL_HOST = /(?:^|\.)(?:instagram|facebook|twitter|x|tiktok|youtube)\.com$/i;
+const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day)$|^\d{1,2}(?:[:.]\d{2})? ?(?:am|pm)$|^\d{1,2}[:.]\d{2}(?: ?[-\u2013] ?\d{1,2}[:.]\d{2})?$|^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.? (?:\d{1,2}(?:st|nd|rd|th)?,? )?(?:19|20)\d\d$/i;
 // Addresses that are never an act's own page.
-const NOT_OWN_PAGE = /^(?:genres?|category|categories|tag|tags|products?|shop|store|merch|tickets?|news|blog|events?|about|about-us|contact|contact-us|team|staff|page|services?)$/i;
+const NOT_OWN_PAGE = /^(?:genres?|category|categories|tag|tags|products?|shop|store|merch|tickets?|news|latest|blog|people|events?|about|about-us|contact|contact-us|team|staff|page|services?)$/i;
 const LIST_SEGMENT = /^(?:artists?|our-artists|roster|acts?|talent|clients?|line-?up|releases?|music)$/i;
 
 // Accented and Greek letters and common marks written as named codes that the page parser leaves as written.
@@ -90,7 +93,9 @@ function decodeNames(text: string): string {
 function tidy(text: string): string {
   const value = decodeNames(text.slice(0, MAX_TEXT)).replace(/\s+/g, " ").trim();
   const note = /\(([^()]{0,80})\)$/.exec(value);
-  return note && /\b(?:tour|stage|set|dj set|solo)\b/i.test(note[1]!) ? value.slice(0, note.index).trim() : value;
+  const bare = note && /\b(?:tour|stage|set|dj set|solo)\b/i.test(note[1]!) ? value.slice(0, note.index).trim() : value;
+  // Control characters and half a surrogate pair cannot be stored.
+  return bare.replace(/[\u0000-\u001f\u007f]|\p{Surrogate}/gu, "").trim();
 }
 
 function plausibleName(value: string): boolean {
@@ -105,23 +110,26 @@ function plausibleName(value: string): boolean {
 type Entry = { headings: string[]; links: Array<{ href: string; text: string; labels: string[] }>; images: string[]; text: string; contactLink: boolean };
 type Budget = { left: number };
 
+/** The first few hundred characters of visible text under a node. */
+function shortText(node: DomNode, budget: Budget): string {
+  let out = "";
+  const visit = (part: DomNode) => {
+    if (out.length > MAX_TEXT || budget.left <= 0) return;
+    budget.left -= 1;
+    if (part.type === "text") { out += part.text.slice(0, MAX_TEXT + 1); return; }
+    if (["script", "style", "template", "noscript"].includes(part.tag) || "hidden" in part.attrs || part.attrs["aria-hidden"] === "true") return;
+    out += " ";
+    for (const child of part.children) visit(child);
+    out += " ";
+  };
+  visit(node);
+  return out.slice(0, MAX_TEXT).replace(/\s+/g, " ").trim();
+}
+
 /** One bounded walk over an entry. */
 function scan(item: DomElement, budget: Budget): Entry {
   const entry: Entry = { headings: [], links: [], images: [], text: "", contactLink: false };
-  const short = (node: DomNode) => {
-    let out = "";
-    const visit = (part: DomNode) => {
-      if (out.length > MAX_TEXT || budget.left <= 0) return;
-      budget.left -= 1;
-      if (part.type === "text") { out += part.text.slice(0, MAX_TEXT + 1); return; }
-      if (["script", "style", "template", "noscript"].includes(part.tag) || "hidden" in part.attrs || part.attrs["aria-hidden"] === "true") return;
-      out += " ";
-      for (const child of part.children) visit(child);
-      out += " ";
-    };
-    visit(node);
-    return out.slice(0, MAX_TEXT).replace(/\s+/g, " ").trim();
-  };
+  const short = (node: DomNode) => shortText(node, budget);
   const visit = (node: DomElement, depth: number) => {
     if (budget.left <= 0 || depth > 40) return;
     budget.left -= 1;
@@ -137,6 +145,12 @@ function scan(item: DomElement, budget: Budget): Entry {
   visit(item, 0);
   entry.text = short(item);
   return entry;
+}
+
+// A stage or room heading over its own acts is a subheading, not an act.
+function isSubheading(item: { name: string; entry: Entry }, page: URL): boolean {
+  if (!/\b(?:stage|tent|arena|room)(?: \d{1,2})?$/i.test(item.name)) return false;
+  return new Set(item.entry.links.map((link) => resolved(link.href, page.href)?.href).filter(Boolean)).size > 1;
 }
 
 // One name for one entry: its heading, else its link text, else its picture's description, else its own short text.
@@ -175,10 +189,8 @@ function resolved(href: string | null, base: string): URL | null {
 const slug = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, "and").replace(/[^\p{L}\p{N}]/gu, "");
 const hostOf = (url: URL) => url.hostname.replace(/^www\./, "");
 
-/** Does this link open a page about the entry itself? */
+/** Does this link open the entry's own page on the same site? */
 function opensOwnPage(url: URL, page: URL, name: string, groupSize: number): boolean {
-  if (/(?:^|\.)bandcamp\.com$|^soundcloud\.com$/i.test(url.hostname)) return true;
-  if (/^(?:open\.spotify|music\.apple)\.com$/i.test(url.hostname)) return /\/artist\//i.test(url.pathname);
   if (hostOf(url) !== hostOf(page) || url.pathname === page.pathname) return false;
   const parts = url.pathname.split("/").filter(Boolean);
   if (!parts.length || parts.some((part) => NOT_OWN_PAGE.test(part))) return false;
@@ -188,54 +200,73 @@ function opensOwnPage(url: URL, page: URL, name: string, groupSize: number): boo
   return slug(last) === slug(name) && slug(name).length > 1 && (parts.length > 1 || groupSize >= MIN_FLAT_LIST);
 }
 
-// A tab strip or filter: its links stay on the page or lead to genres, categories or a shop.
-function isControlLink(href: string | undefined, page: URL): boolean {
-  if (!href) return false;
-  if (href.startsWith("#")) return true;
-  const url = resolved(href, page.href);
-  return Boolean(url) && url!.pathname.split("/").some((part) => NOT_OWN_PAGE.test(part));
-}
+const capped = (value: string | undefined) => (value ?? "").slice(0, MAX_ATTRIBUTE);
 
-function inChrome(element: DomElement): boolean {
-  for (let node: DomElement | null = element; node; node = node.parent) {
+/** Is the element part of the site's menus, controls or side panels? Worked out once for each element. */
+function chromeCheck(): (element: DomElement) => boolean {
+  const known = new Map<DomElement, boolean>();
+  const own = (node: DomElement) => {
     if (CHROME_TAGS.has(node.tag)) return true;
-    if (node.tag === "body" || node.tag === "html") continue;
-    if (CHROME_HINT.test(`${node.attrs.class ?? ""} ${node.attrs.id ?? ""} ${node.attrs.role ?? ""}`)) return true;
-    if (node.attrs.role === "complementary" || SIDE_PANEL.test(node.attrs.id ?? "") || (node.attrs.class ?? "").split(/\s+/).some((c) => SIDE_PANEL.test(c))) return true;
-  }
-  return false;
+    if (node.tag === "body" || node.tag === "html") return false;
+    const className = capped(node.attrs.class), id = capped(node.attrs.id), role = capped(node.attrs.role);
+    return CHROME_HINT.test(`${className} ${id} ${role}`) || role === "complementary" || SIDE_PANEL.test(id) || className.split(/\s+/).some((c) => SIDE_PANEL.test(c));
+  };
+  const check = (node: DomElement): boolean => {
+    let result = known.get(node);
+    if (result === undefined) known.set(node, result = own(node) || (node.parent ? check(node.parent) : false));
+    return result;
+  };
+  return check;
 }
-
 // Cards of one list often carry their own tags as extra classes ("artist-item folk england"): the first class says what
 // the element is.
-const signature = (element: DomElement) => `${element.tag}.${(element.attrs.class ?? "").split(/\s+/).find((c) => c && !/\d|first|last|odd|even|active/i.test(c)) ?? ""}`;
+const signature = (element: DomElement) => `${element.tag}.${capped(element.attrs.class).split(/\s+/).find((c) => c && !/\d|first|last|odd|even|active/i.test(c)) ?? ""}`;
 
-/** The nearest h1-h4 before each element, found in one pass. A heading inside a filter panel or menu labels that control. */
+/** The nearest h1-h4 before each element, found in one pass. Only a heading in the site's own menus is passed over. */
 function headingsBefore(root: DomElement): Map<DomElement, DomElement> {
   const before = new Map<DomElement, DomElement>();
   let current: DomElement | null = null;
-  const visit = (node: DomElement) => {
+  const visit = (node: DomElement, inMenu: boolean) => {
     if (current) before.set(node, current);
-    if (/^h[1-4]$/.test(node.tag) && !inChrome(node)) current = node;
-    for (const child of node.children) if (child.type === "element") visit(child);
+    const menu = inMenu || node.tag === "nav" || /\b(?:menu|filters?|facets?)\b/i.test(capped(node.attrs.class));
+    if (/^h[1-4]$/.test(node.tag) && !menu) current = node;
+    for (const child of node.children) if (child.type === "element") visit(child, menu);
   };
-  visit(root);
+  visit(root, false);
   return before;
 }
 
+let limiter: { context: vm.Context; script: vm.Script } | null = null;
+/** Runs synchronous work with a hard time limit, which also stops a pattern part way through. */
+export function withTimeLimit<T>(work: () => T, fallback: T, limitMs: number): T {
+  limiter ??= { context: vm.createContext({}), script: new vm.Script("run()") };
+  let result = fallback;
+  limiter.context.run = () => { result = work(); };
+  try { limiter.script.runInContext(limiter.context, { timeout: limitMs }); } catch (error) {
+    if ((error as { code?: string }).code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
+    return fallback;
+  }
+  return result;
+}
 export function readListedNames(document: { url: string; body?: string | null }): ListedName[] {
+  return withTimeLimit(() => readPage(document), [], PAGE_TIME_LIMIT_MS);
+}
+
+function readPage(document: { url: string; body?: string | null }): ListedName[] {
   if (!document.body || document.body.length > MAX_BODY) return [];
   let page: URL;
   try { page = new URL(document.url); } catch { return []; }
   const root = parseHtml(document.body);
-  const main = elements(root, (e) => e.tag === "h1").map((e) => textContent(e).slice(0, MAX_TEXT));
-  const kind = listPageKind(document.url) ?? (main.length === 1 ? HEADINGS.find(([, re]) => re.test(main[0]!))?.[0] ?? null : null);
+  const budget: Budget = { left: MAX_WORK };
+  // Main headings are counted before any is read.
+  const main = elements(root, (e) => e.tag === "h1");
+  const title = main.length === 1 ? shortText(main[0]!, budget) : "";
+  const kind = listPageKind(document.url) ?? HEADINGS.find(([, re]) => re.test(title))?.[0] ?? null;
   if (!kind) return [];
-  const listHeading = HEADINGS.find(([k]) => k === kind)![1];
   const headings = headingsBefore(root);
   const headingText = new Map<DomElement, string>();
-  const textOf = (heading: DomElement) => headingText.get(heading) ?? headingText.set(heading, textContent(heading).slice(0, MAX_TEXT).trim()).get(heading)!;
-  const budget: Budget = { left: MAX_WORK };
+  const textOf = (heading: DomElement) => headingText.get(heading) ?? headingText.set(heading, shortText(heading, budget)).get(heading)!;
+  const inChrome = chromeCheck();
   const found = new Map<string, ListedName>();
   for (const container of [root, ...elements(root, () => true)]) {
     const groups = new Map<string, DomElement[]>();
@@ -266,17 +297,17 @@ export function readListedNames(document: { url: string; body?: string | null })
       // Where any sizeable share of a group are contacts it is a staff list, and none of it is taken.
       const acts = named.filter((item) => !isContactEntry(item.entry, item.name));
       if ((named.length - acts.length) * 4 >= named.length) continue;
-      const own = named.filter((item) => { const url = resolved(item.href ?? null, document.url); return url && opensOwnPage(url, page, item.name, group.length); }).length;
-      const underList = listHeading.test(above) && named.filter((item) => isControlLink(item.href, page)).length * 2 < named.length;
-      if (own * 2 <= named.length && !underList) continue;
+      // Most of the block must link to pages of their own, or it is not the list; and only those entries are taken.
+      const ownPage = (item: (typeof named)[number]) => { const url = resolved(item.href ?? null, document.url); return Boolean(url) && opensOwnPage(url!, page, item.name, group.length) && !isSubheading(item, page); };
+      if (named.filter(ownPage).length * 2 <= named.length) continue;
       const newsLinks = named.filter((item) => item.href && /\/(?:news|blog|posts?|articles?|20\d\d\/\d\d)\//i.test(item.href)).length;
       if (newsLinks * 2 >= named.length) continue;
-      for (const item of acts) {
+      for (const item of acts.filter(ownPage)) {
         const key = item.name.toLowerCase();
         if (found.has(key)) continue;
         if (found.size >= MAX_LISTED_NAMES) return [...found.values()];
         const url = resolved(item.href ?? null, document.url);
-        found.set(key, { kind, name: item.name, url: url && !SOCIAL_HOST.test(url.hostname) ? url.href : null, sourceUrl: document.url });
+        found.set(key, { kind, name: item.name, url: url!.href, sourceUrl: document.url });
       }
     }
   }
