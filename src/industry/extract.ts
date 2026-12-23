@@ -473,11 +473,19 @@ export function extractIndustryMentions(params: {
     ? params.documents.slice(0, 30).filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost).map((d) => ({ url: d.url, body: d.body ?? "" }))
     : [];
   const listening = listeningIdentifiersFrom(ownPages);
-  const listed = sourceKind === "VENUE" ? [] : params.documents.slice(0, 30)
+  const read = sourceKind === "VENUE" ? [] : params.documents.slice(0, 30)
     .filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost)
     .flatMap((d) => readListedNames({ url: d.url, body: d.body }))
     .slice(0, MAX_LISTED_NAMES);
-  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}), ...(listed.length ? { listed } : {}) }, mentions, truncated };
+  const profile = { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) };
+  // The stored extraction has a hard size limit in the database. Listed names take only the room that is left, so
+  // adding them can never make a record that would have been stored fail to store. Indented JSON over-counts.
+  let room = RETAINED_EXTRACTION_ROOM - JSON.stringify({ source: profile, mentions, truncated }, null, 1).length;
+  const listed = read.filter((item) => (room -= JSON.stringify(item, null, 1).length + 8) >= 0);
+  return { source: { ...profile, ...(listed.length ? { listed } : {}) }, mentions, truncated };
 }
+
+// The table refuses an extraction over 200,000 characters.
+const RETAINED_EXTRACTION_ROOM = 180_000;
 
 export function domainOf(url: string | null) { return domainKeyFor(url); }

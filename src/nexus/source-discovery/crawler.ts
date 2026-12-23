@@ -628,7 +628,8 @@ const LIST_LABEL: Array<[string, RegExp]> = [
 function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set<string>): string[] {
   const links = anchorLinks(document).flatMap((anchor) => {
     const url = site.canonicalize(anchor.href, document.url);
-    return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) ? [{ url, label: anchor.label.trim() }] : [];
+    // A link the site rules would refuse must not use up its kind.
+    return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? [{ url, label: anchor.label.trim() }] : [];
   });
   const found: string[] = [];
   // An address that names the list is surer than a label, so addresses choose first.
