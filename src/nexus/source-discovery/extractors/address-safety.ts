@@ -55,7 +55,18 @@ export function addressSourceText(root: DomElement, includeFooter = true): strin
 const PHONE_INSIDE = /(?:\+\s?44|\(?0\d{2,4}\)?)[\s-]?\d{3,4}[\s-]?\d{3,4}\b/;
 const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
-export function vetAddress(raw: string | null | undefined, options: { structured?: boolean; venueName?: string; stripVenueName?: boolean } = {}): string | null {
+/** First-person, conversational or authorship wording: a visitor's sentence or a byline, never a venue's published address. */
+const PERSONAL = /(?:\bI\b|\bI['’](?:m|ve|d|ll)\b|\b(?:my|me|we|we['’]re|our|ours|you|your|yours|please|hello|dear|thanks|thank you|written by|posted by|submitted by|regards)\b|^\s*hi\b)/;
+/** A job title or byline role: the text names a person, not a place. */
+const ROLE_WORD = /\b(?:editor|writer|author|journalist|reporter|correspondent|contributor|reviewer|photographer|columnist|blogger|founder|owner|manager|director|producer|presenter|by)\b/i;
+const CONTACT_CTA = /\b(?:get in touch|email us|e-mail us|call us|ring us|contact us|find us|send us|follow us|click here|read more)\b/i;
+const STREET_WORD = /\b(?:street|st|road|rd|lane|ln|avenue|ave|square|place|drive|close|way|green|hill|park|court|row|terrace|gardens|mews|esplanade|crescent|parade|walk|yard|mill|mills|hall|house|centre|center|quay|wharf|bridge|market|promenade|broadway|boulevard|arcade|gate|rise|view|fields?|common|circus|embankment|wynd|brae|street\.)\b/i;
+
+/**
+ * Only real structured data (JSON-LD or microdata PostalAddress) may pass `structured: true`; the text of an <address>
+ * tag or a class="address" element is visible page text and must pass the postcode test like any other text.
+ */
+export function vetAddress(raw: string | null | undefined, options: { structured?: boolean; numberedStreet?: boolean; venueName?: string; stripVenueName?: boolean } = {}): string | null {
   if (!raw) return null;
   let text = raw.replace(/[•·|]/g, ", ").replace(/\s+/g, " ").trim();
   text = text.replace(/^(?:(?:physical|street|postal|our|venue)\s+)?address\s*(?:is\s+|[:\-–]\s*)?/i, "").replace(/^(?:is|at|:)\s+/i, "");
@@ -63,10 +74,19 @@ export function vetAddress(raw: string | null | undefined, options: { structured
   UK_POSTCODE.lastIndex = 0;
   const first = UK_POSTCODE.exec(text);
   if (first) {
-    const end = first.index + first[0].length;
+    // "to find us or send us donuts : 77-79 Commercial Rd, Town AB1 2CD": only what follows the last colon is the address.
+    const colon = text.lastIndexOf(":", first.index);
+    if (colon > 0 && /\d|[A-Z]/.test(text.slice(colon + 1, first.index))) { text = text.slice(colon + 1).trim(); UK_POSTCODE.lastIndex = 0; }
+  }
+  UK_POSTCODE.lastIndex = 0;
+  const cut = UK_POSTCODE.exec(text);
+  if (cut) {
+    const end = cut.index + cut[0].length;
     const tail = COUNTRY_TAIL.exec(text.slice(end))?.[0] ?? "";
     text = text.slice(0, end + tail.length);
-  } else if (!options.structured && !SA_POSTAL_END.test(text) && !NATION_END.test(text)) return null;
+  } else if (!options.structured && !SA_POSTAL_END.test(text) && !NATION_END.test(text)
+    // The text of a real <address> tag may omit the postcode only when it is a numbered street plus a town ("1 High Street, London").
+    && !(options.numberedStreet && /^\d{1,5}[a-z]?(?:\s*[-–]\s*\d{1,5})?\s+[^,]{2,50},\s*[^,]{2,40}$/i.test(text) && STREET_WORD.test(text))) return null;
   text = text.replace(/\s*,\s*(?:,\s*)+/g, ", ").replace(/^[,\s]+|[,\s]+$/g, "");
   // The venue's own name is not part of the street address ("Venue Name, 12 High Street, Town, AB1 2CD").
   // Off by default: identity verification reads the venue name inside the stored address (same-sector footer address),
@@ -76,9 +96,21 @@ export function vetAddress(raw: string | null | undefined, options: { structured
     const lead = squash(parts[0] ?? ""), venue = squash(options.venueName);
     if (parts.length >= 3 && lead.length >= 4 && (venue === lead || venue.startsWith(`${lead} `) || lead.startsWith(`${venue} `)) && !/^\d/.test(parts[0]!)) text = parts.slice(1).join(", ");
   }
+  // First-person or conversational wording, checked on the candidate itself (after the postcode cut drops trailing form text).
+  if (!options.structured && PERSONAL.test(text)) return null;
   if (text.length < 8 || text.length > 200 || NOT_AN_ADDRESS.test(text) || /@|https?:|www\./i.test(text) || PHONE_INSIDE.test(text.replace(UK_POSTCODE, " "))) return null;
   const segments = text.replace(UK_POSTCODE, "").split(",").map((part) => part.trim()).filter(Boolean);
   if (!segments.length || segments.length > 8 || segments.some((part) => part.length > 70 || part.split(/\s+/).length > 7)) return null;
   if (!/[a-z]{3}/i.test(text)) return null;
+  if (!options.structured) {
+    // An address starts with a number or a capitalised name, never mid-sentence lowercase prose.
+    if (/^[a-z]/.test(text) && !/^(?:the|st|mc|de|van|von|la|le)\b/.test(text)) return null;
+    // It must name a street or place: a number, a street word, or at least three parts.
+    const before = text.replace(UK_POSTCODE, "").replace(NATION_END, "");
+    if (ROLE_WORD.test(before)) return null;
+    const wordCount = before.split(/[\s,]+/).filter(Boolean).length;
+    if (!(/\d/.test(before) || STREET_WORD.test(before) || before.split(",").filter((part) => part.trim()).length >= 2 || wordCount >= 3)) return null;
+    if (CONTACT_CTA.test(text)) return null;
+  }
   return text;
 }

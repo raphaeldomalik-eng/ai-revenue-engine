@@ -77,3 +77,35 @@ test("the venue name is kept in the stored address (identity verification reads 
   assert.deepEqual(addressesOf(html), ["Example Hall, 3 Sample Road, Testville, AB1 2CD"]);
   assert.equal(vetAddress("Example Hall, 3 Sample Road, Testville, AB1 2CD", { venueName: "Example Hall", stripVenueName: true }), "3 Sample Road, Testville, AB1 2CD");
 });
+
+// ---- Reviewer probes and replay-case shapes (invented text; no stored wording, no real person) ----
+test("PRIVACY: a person's name in an <address> tag or byline is never the venue address", () => {
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><address class="author">Written by Alex Example</address></body></html>`), []);
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><article><address>Alex Example, Events Editor</address><p>News</p></article></body></html>`), []);
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><address>Alex Example, Events Editor, AB1 2CD</address></body></html>`), [], "even with a postcode there is no street or place");
+});
+
+test("PRIVACY: a visitor's home address in a first-person sentence is refused", () => {
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><div><p>Hi Alex Example, I live at 12 Sample Road, Testville AB1 2CD and want to hire</p></div></body></html>`), []);
+  assert.equal(vetAddress("I live at 12 Sample Road, Testville AB1 2CD"), null);
+  assert.equal(vetAddress("Thanks, we are at 12 Sample Road, Testville AB1 2CD"), null);
+});
+
+test("free page text needs a find-us or venue-name cue; a cued address is kept", () => {
+  const cued = `<html><body><h1>Example Hall</h1><p>Find us at 12 Sample Road, Testville, AB1 2CD</p></body></html>`;
+  assert.ok(addressesOf(cued).some((value) => /12 Sample Road, Testville, AB1 2CD/.test(value)), JSON.stringify(addressesOf(cued)));
+  assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1><p>The council wrote to 12 Sample Road, Testville, AB1 2CD last week about bins</p></body></html>`), []);
+});
+
+test("replay shapes: sign-up form text, form-label prefix, hours suffix, registered office, contacts in address", () => {
+  assert.equal(vetAddress("in our sign-up form and get notified for future events, special offers and more. * All fields are required. First Name Last Name"), null);
+  const trimmedOrBlank = (value: string | null, acceptable: string) => assert.ok(value === null || value === acceptable, String(value));
+  trimmedOrBlank(vetAddress("* First Name Last Name * indicates required field The Sample Mills Venue Sample Mills Brook Road, Testford, Bradford, West Yorkshire BD13 1QA"), "Brook Road, Testford, Bradford, West Yorkshire BD13 1QA");
+  trimmedOrBlank(vetAddress("to find us or send us treats : 77-79 Sample Rd, Testmouth AB1 2CD We are open from 4pm on Mondays, 1pm on Tuesday Get in touch First Name * Last Name *"), "77-79 Sample Rd, Testmouth AB1 2CD");
+  assert.equal(vetAddress("for the Example Society and each of its subsidiary companies is 1 Paper Mall, London AB1 2CD. Subsidiary companies:"), null);
+  for (const value of [
+    "12 Peak Square, Samplefield, Sheffield, South Yorkshire, AB1 2CD 0114 453 9476 hello@example.test",
+    "* Get in Touch 01584 878 141 admin@example.test Assembly Rooms, 1 Mill Street, Testlow, AB1 2CD",
+    "564 email us Carnegie Drive Testfermline, Fife, AB1 2CD",
+  ]) { const got = vetAddress(value); assert.ok(got === null || (!/@|\d{4} \d{3}|email us|get in touch/i.test(got)), `${value} -> ${got}`); }
+});

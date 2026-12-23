@@ -227,7 +227,9 @@ test("generic names need address corroboration beyond the city", async () => {
   const identity = { venueName: "The Barn", formattedAddress: "7 Farm Road, Bristol BS9 2XY, UK" };
   const weak = await executeOfficialWebsiteDiscovery(discoveryRequest({}, identity), { searchProvider: fakeSearch([{ url: "https://thebarn.example.co.uk/" }]).provider, fetchImpl: siteFetch({ "https://thebarn.example.co.uk/": cityOnly }).fetchImpl, resolveHost: resolver, now: () => NOW }) as any;
   assert.equal(weak.officialWebsite, null);
-  assert.equal(weak.candidates[0].reasons.at(-1), "GENERIC_NAME_REQUIRES_ADDRESS_CORROBORATION");
+  // Visible <address> text without a postcode is no longer read as an address at all (address-safety.ts), so the weak page is
+  // still refused, now for having no location proof rather than an uncorroborated city.
+  assert.ok(["GENERIC_NAME_REQUIRES_ADDRESS_CORROBORATION", "NAME_ALIGNED_WITHOUT_LOCATION_OR_IDENTITY_PROOF"].includes(weak.candidates[0].reasons.at(-1)), String(weak.candidates[0].reasons.at(-1)));
   const strong = await executeOfficialWebsiteDiscovery(discoveryRequest({}, identity), { searchProvider: fakeSearch([{ url: "https://thebarn.example.co.uk/" }]).provider, fetchImpl: siteFetch({ "https://thebarn.example.co.uk/": withPostcode }).fetchImpl, resolveHost: resolver, now: () => NOW }) as any;
   assert.equal(strong.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
 });

@@ -7,7 +7,7 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate, plausibleSpaceName } from "./name-safety.ts";
+import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, vetAddress } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
@@ -218,12 +218,31 @@ function explicitPublishedAddress(text:string):string|null{
   const value=clean(text);
   return value&&value.length>=8&&value.length<=500&&/[a-z]/i.test(value)&&value.includes(',')&&!/\b(?:privacy|copyright|newsletter|subscribe)\b/i.test(value)?value:null;
 }
-function completePublishedUkAddress(text: string): string | null {
+// Free page text may only supply an address when a contact, find-us or venue-name cue sits just before it, and the
+// sentence it sits in is not first-person ("I live at ..."). Otherwise a visitor's home address could be read as the venue's.
+const ADDRESS_CUE = /\b(?:find us|contact|visit us|visit|address|located|location|where to find|getting here|directions|our venue|come and see|postal|write to|you can find|based at|situated)\b/i;
+const FIRST_PERSON = /(?:\bI\b|\bI['’](?:m|ve|d|ll)\b|\b(?:my|me|we['’]re|hello|dear|thanks|thank you)\b|^\s*hi\b)/;
+function completePublishedUkAddress(text: string, cueVenueName?: string): string | null {
   const normalized = clean(text)?.replace(/[•·]/g, ", ") ?? "";
   // Require a numbered street, a named locality, and either a UK postcode or a UK nation.
   // A street-number range ("87-88 Bank Street") is kept whole, never cut to its last number.
   const match = normalized.match(/(?<![\d-])((?:\d{1,5}[a-z]?\s*[-–]\s*)?\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/i);
   if (match && /registered\s+(?:office|address)|company\s+(?:no|number)|head\s+office|correspondence|invoice|charity/i.test(normalized.slice(Math.max(0, (match.index ?? 0) - 60), match.index ?? 0))) return null;
+  if (match && cueVenueName !== undefined) {
+    // Keep line breaks (clean() flattens them) so a heading above the sentence is not part of it.
+    const lined = text.replace(/[ \t\u00a0]+/g, " ").replace(/[•·]/g, ", ");
+    const found = lined.indexOf(match[1]!);
+    const [source, at] = found >= 0 ? [lined, found] : [normalized, match.index ?? 0];
+    const window = source.slice(Math.max(0, at - 160), at);
+    const sentenceStart = Math.max(window.lastIndexOf("."), window.lastIndexOf("\n"), window.lastIndexOf("!"), window.lastIndexOf("?"));
+    const venue = cueVenueName.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    // The cue must sit in the same sentence as the address, not merely in a heading somewhere above it.
+    let sentence = window.slice(sentenceStart + 1);
+    // An address that opens its own block takes its cue from the line above it (the venue heading or a "Find us" label).
+    if (!sentence.trim()) sentence = window.slice(0, sentenceStart + 1).trimEnd().split("\n").at(-1)?.slice(-120) ?? "";
+    const hasCue = ADDRESS_CUE.test(sentence) || (venue.length >= 4 && sentence.toLowerCase().replace(/[^a-z0-9]+/g, " ").includes(venue));
+    if (!hasCue || FIRST_PERSON.test(sentence)) return null;
+  }
   return clean(match?.[1] ?? null);
 }
 const UK_POSTCODE_END = /,?\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
@@ -800,7 +819,10 @@ function venueFacts(doc: FetchedDocument, out: ResourceExtraction, root: DomElem
   const lastSlug = new URL(doc.url).pathname.split("/").filter(Boolean).at(-1)?.toLowerCase() ?? "";
   const slugOf = (value: string) => value.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const pageSpace = h1Name && lastSlug && (slugOf(h1Name) === lastSlug || slugOf(h1Name.replace(/^the\s+/i, "")) === lastSlug.replace(/^the-/, "")) ? h1Name : null;
+  const advicePage = isAdvicePageUrl(doc.url);
   for (const section of sections) {
+    // Guides, advice, FAQ and package sections state numbers that are not this venue's or a room's capacity (name-safety.ts).
+    if (advicePage || isFurnitureHeading(section.name)) continue;
     const candidateName = headingSpace(section.name, doc.url);
     const strongName = /\b(?:hall|room|suite|studio|theatre|auditorium|vault|ballroom)\b/i.test(section.name ?? "");
     const nearbyCapacity = /\b(?:capacity|standing|seated|up to)\b/i.test(section.body.slice(0, 160));
@@ -1193,10 +1215,11 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const pageText = root ? addressSourceText(root) : visibleText(commentFree);
     const addressElements = root ? elements(root, (el) => el.tag === "address" || (el.attrs.class ?? "").split(/\s+/).includes("address")).filter((el) => !insideExcluded(el)) : [];
     const publishedBody = commentFree.replace(/<(form|script|style|textarea|select|noscript|template)\b[\s\S]*?<\/\1>/gi, " ");
-    const address = vetAddress(root ? visiblePostalBlock(root) : null, { structured: true, venueName })
-      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { structured: true, venueName })
+    // Visible text, even inside an <address> tag, is never "structured data": it must pass the postcode test (address-safety.ts).
+    const address = vetAddress(root ? visiblePostalBlock(root) : null, { venueName })
+      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { venueName, numberedStreet: true })
       ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "", { venueName })
-      ?? vetAddress(completePublishedUkAddress(pageText), { venueName })
+      ?? vetAddress(completePublishedUkAddress(pageText, venueName), { venueName })
       ?? vetAddress(completePublishedUkAddress(footerText), { venueName })
       ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName), { venueName })
       ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), { venueName });
@@ -1208,13 +1231,13 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
-      const titleName = cleanVenueNameCandidate(title);
+      const titleName = cleanVenueNameCandidate(title, venueName);
       if (title && !/^(?:home|homepage)$/i.test(title) && titleName) addIdentity(out, doc, "siteName", titleName);
       if (title && titleName !== title && !out.identityFacts.some((item) => item.fieldName === "pageTitle")) addIdentity(out, doc, "pageTitle", title);
     }
     // Keep the heading even when structured data already supplied the same site name.
     const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
-    const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading);
+    const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading, venueName);
     if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", headingName);
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
