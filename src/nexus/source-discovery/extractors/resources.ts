@@ -1218,15 +1218,16 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     // Visible text, even inside an <address> tag, is never "structured data": it must pass the postcode test (address-safety.ts).
     // One rule for every reader: the candidate must appear in the cleaned page text (so comment, review, testimonial,
     // blockquote and form containers cannot supply it), and must not follow a registered-office or company-details label.
-    const flat = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const flatPage = ` ${flat(pageText)} `;
-    const LEGAL_LEAD = /registered\s+(?:office|address)|company\s+(?:no|number|details)|head\s+office|correspondence|invoice|charity\s+(?:no|number)|vat\s+(?:no|number)/;
+    // Compared with spaces and punctuation removed, because adjacent spans join without a separator in the page text.
+    const compact = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const compactPage = compact(pageText);
+    const LEGAL_LEAD = /registered(?:office|address)|company(?:no|number|details)|headoffice|correspondence|invoice|charity(?:no|number)|vat(?:no|number)/;
     const published = (candidate: string | null): string | null => {
       if (!candidate) return null;
-      const key = flat(candidate);
-      const at = key.length >= 6 ? flatPage.indexOf(` ${key.split(" ").slice(0, 4).join(" ")}`) : -1;
-      if (root && at < 0) return null;
-      if (at >= 0 && LEGAL_LEAD.test(flatPage.slice(Math.max(0, at - 70), at))) return null;
+      const key = compact(candidate).slice(0, 24);
+      const at = key.length >= 6 ? compactPage.indexOf(key) : -1;
+            if (root && at < 0) return null;
+      if (at >= 0 && LEGAL_LEAD.test(compactPage.slice(Math.max(0, at - 60), at))) return null;
       return candidate;
     };
     const address = published(vetAddress(root ? visiblePostalBlock(root) : null, { venueName })
