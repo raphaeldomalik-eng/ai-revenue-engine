@@ -74,6 +74,9 @@ const EMAIL = /[\w.+-]{1,64}@[\w-]{1,63}\.\w/;
 const TELEPHONE = /(?:\+|(?<![\d./-])0)(?:[\s().-]{0,2}\d){9,14}/;
 const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z|various artists|tba|tbc|and more|more (?:acts )?(?:tba|soon|to be announced))$/i;
 const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day)$|^\d{1,2}(?:[:.]\d{2})? ?(?:am|pm)$|^\d{1,2}[:.]\d{2}(?: ?[-\u2013] ?\d{1,2}[:.]\d{2})?$|^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.? (?:\d{1,2}(?:st|nd|rd|th)?,? )?(?:19|20)\d\d$/i;
+// A block of records for sale, news or dates is not a list of acts, whatever the page is called.
+export const NOT_ACT_SECTION = /^(?:(?:our|the|latest|new|recent|upcoming|all|featured)\s+)*(?:releases?|discography|catalogue|out now|shop|store|merch(?:andise)?|news|events|gigs|shows)\b|\b(?:releases|discography)$/i;
+export const NOT_ACT_PATH = /\/(?:releases?|discography|catalogue|catalog|shop|store|merch|products?|news|blog|events?)(?:\/|$)/i;
 // Addresses that are never an act's own page.
 const NOT_OWN_PAGE = /^(?:genres?|category|categories|tag|tags|products?|shop|store|merch|tickets?|news|latest|blog|people|events?|about|about-us|contact|contact-us|team|staff|page|services?)$/i;
 const LIST_SEGMENT = /^(?:artists?|our-artists|roster|acts?|talent|clients?|line-?up|releases?|music)$/i;
@@ -312,6 +315,7 @@ function readPage(document: { url: string; body?: string | null }): ListedName[]
       const above = heading ? textOf(heading) : "";
       if (heading && OTHER_SECTION.test(above)) continue;
       if (heading && PEOPLE_SECTION.test(above)) continue;
+      if (kind !== "releases" && heading && NOT_ACT_SECTION.test(above)) continue;
       const entries = group.map((item) => scan(item, budget));
       // Out of budget: the page was not fully read, so nothing from it is trusted.
       if (budget.left <= 0) return [];
@@ -332,7 +336,8 @@ function readPage(document: { url: string; body?: string | null }): ListedName[]
       if (named.filter(ownPage).length * 2 <= named.length) continue;
       const newsLinks = named.filter((item) => item.href && /\/(?:news|blog|posts?|articles?|20\d\d\/\d\d)\//i.test(item.href)).length;
       if (newsLinks * 2 >= named.length) continue;
-      for (const item of acts.filter(ownPage)) {
+      const sold = (item: (typeof named)[number]) => kind !== "releases" && item.entry.links.some((link) => NOT_ACT_PATH.test(resolved(link.href, document.url)?.pathname ?? ""));
+      for (const item of acts.filter((item) => ownPage(item) && !sold(item))) {
         const key = item.name.toLowerCase();
         if (found.has(key)) continue;
         if (found.size >= MAX_LISTED_NAMES) return [...found.values()];

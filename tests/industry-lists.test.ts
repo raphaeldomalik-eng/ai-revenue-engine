@@ -173,3 +173,24 @@ test("a picture file name is never a name, and a picture label counts only when 
   const logos = acts.map((act) => `<li><a href="${own(act)}"><img alt="${act} logo"></a></li>`).join("");
   assert.deepEqual(roster(`<h1>Roster</h1><ul>${logos}</ul>`), acts);
 });
+
+// Release, shop, news and event blocks on a page that lists artists. Every name is invented.
+const titles = ["Harbour Lights EP", "Slow Weather", "Paper Moons", "North of Nowhere"];
+const block = (heading: string, words: string[], link: (word: string) => string) =>
+  `<section><h2>${heading}</h2><ul>${words.map((word) => `<li><h3>${word}</h3><a href="${link(word)}">${word}</a></li>`).join("")}</ul></section>`;
+const at = (folder: string) => (word: string) => `/${folder}/${word.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+test("release, shop, news and event entries are never acts, by their section or their link", () => {
+  for (const [heading, folder] of [["Latest releases", "releases"], ["Latest releases", "music"], ["Out now", "artists"], ["Shop", "shop"], ["News", "news"], ["Upcoming events", "events"], ["Selected work", "releases"]] as const) {
+    assert.deepEqual(names("https://label.example/artists", block(heading, titles, at(folder))), [], `${heading} /${folder}/`);
+    assert.deepEqual(names("https://label.example/artists", block("Artists", acts, at("artists")) + block(heading, titles, at(folder))), acts, `${heading} beside the roster`);
+  }
+});
+
+test("a booking or label page takes no release block as its roster", () => {
+  const out = (word: string) => `https://links.example/${word.toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
+  const body = `<p>Invented Records is an independent record label.</p>${block("Artists", acts, at("artists"))}${block("Latest releases", titles, out)}`;
+  const found = extract("https://agency.example/artists", body).mentions.map((mention) => JSON.stringify(mention)).join(" ");
+  assert.ok(acts.every((act) => found.includes(act)), found);
+  assert.ok(!titles.some((title) => found.includes(title)), found);
+});

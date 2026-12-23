@@ -286,13 +286,14 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
     const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType, deps.readTree.history);
     const duplicate = result.observationOutcome !== "CREATED";
     // Honest answer when earlier research of this site as another kind will answer instead: nothing was queued for
-    // this job, and Nexus may send it again afterwards. Nexus has no "held" reply state.
+    // this job. The reply is REFUSED, not NO_ACTION: Nexus records NO_ACTION as a visit that went well and would not
+    // send the site again for days, while a refusal is retried after a day and records no visit.
     const held = !duplicate && result.heldBehindType
       ? `AIRE_HELD_BEHIND_EARLIER_RESEARCH: this site is queued or was just read as ${result.heldBehindType}. Send again after that research is 12 hours old.` : null;
     return json(duplicate || held ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,
       // NO_ACTION: the observation was recorded but routed to no work, so nothing was researched (nextAction says why).
-      state: duplicate ? "DUPLICATE" : result.work && !held ? "ACCEPTED" : "NO_ACTION",
+      state: duplicate ? "DUPLICATE" : held ? "REFUSED" : result.work ? "ACCEPTED" : "NO_ACTION",
       reason: held ?? (result.work ? null : result.nextActionReason),
       aireRequestRef: result.work ? `aire_pipeline_work_item:${result.work.workId}` : `aire_pipeline_observation:${result.observationId}`,
       nextAction: result.nextAction, identityState: result.identityState,

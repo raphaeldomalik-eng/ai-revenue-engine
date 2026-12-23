@@ -437,8 +437,12 @@ test("a second kind sent while the first is queued is not accepted, and can be s
   const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
   assert.equal((await send("1", "artist")).state, "ACCEPTED");
   const second = await send("2", "company");
-  assert.equal(second.state, "NO_ACTION", JSON.stringify(second));
-  assert.match(second.reason, /AIRE_HELD_BEHIND_EARLIER_RESEARCH/);
+  // What Nexus reads: the contract, its own job key, REFUSED, the reason, and no visit.
+  assert.equal(second.contractVersion, "nexus.research-job-result.v1", JSON.stringify(second));
+  assert.equal(second.jobKey, "2".repeat(32));
+  assert.equal(second.state, "REFUSED");
+  assert.equal(second.reason, "AIRE_HELD_BEHIND_EARLIER_RESEARCH: this site is queued or was just read as CREATIVE_ENTITY. Send again after that research is 12 hours old.");
+  assert.deepEqual([second.visits, second.discovered], [[], []]);
   await run();
   await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
   assert.equal((await send("3", "company")).state, "ACCEPTED");

@@ -16,7 +16,7 @@ import {
   type Assertion, type ExtractionResult, type IndustryKind, type IndustryMention, type IndustryRole, type PartyRef, type Relation, type Strength,
 } from "./contracts.ts";
 import { listeningIdentifiersFrom } from "./listening.ts";
-import { MAX_LISTED_NAMES, readListedNamesFromPages } from "./lists.ts";
+import { MAX_LISTED_NAMES, readListedNamesFromPages, NOT_ACT_PATH, NOT_ACT_SECTION } from "./lists.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
 export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null; declaredType?: string | null };
@@ -211,11 +211,11 @@ const SELF_ROLE_SIGNALS: Array<[RegExp, IndustryRole]> = [
 
 const ROSTER_PATH = /\/(roster|artists|our-artists|clients|acts|line-?up)(\/|$)/i;
 
-function anchors(html: string): Array<{ href: string; text: string }> {
-  const out: Array<{ href: string; text: string }> = [];
+function anchors(html: string): Array<{ href: string; text: string; at: number }> {
+  const out: Array<{ href: string; text: string; at: number }> = [];
   for (const match of html.matchAll(/<a\s[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const text = htmlToLines(match[2]!).join(" ").trim();
-    if (text) out.push({ href: match[1]!, text });
+    if (text) out.push({ href: match[1]!, text, at: match.index });
   }
   return out;
 }
@@ -357,12 +357,16 @@ export function extractIndustryMentions(params: {
         : sourceRoles.has("RECORD_LABEL") ? "SIGNED_TO" : sourceRoles.has("FESTIVAL") ? "PERFORMS_AT" : null;
       if (relation) {
         let count = 0;
+        // The section a link sits in is named by the last main heading before it.
+        const sections = [...html.matchAll(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/gi)].map((match) => ({ at: match.index, title: htmlToLines(match[1]!).join(" ").trim() }));
         for (const anchor of anchors(html)) {
+          if (NOT_ACT_SECTION.test(sections.findLast((section) => section.at < anchor.at)?.title ?? "")) continue;
           const name = cleanName(anchor.text);
           if (name.length < 2 || name.length > 60 || name.split(" ").length > 5 || NAV_WORDS.has(name.toLowerCase()) || !/[a-z]/i.test(name)) continue;
           let href: URL;
           try { href = new URL(anchor.href, document.url); } catch { continue; }
           if (href.protocol !== "https:" && href.protocol !== "http:") continue;
+          if (NOT_ACT_PATH.test(href.pathname)) continue;
           const external = hostOf(href.href) !== sourceHost && !/(instagram|facebook|twitter|x|tiktok|youtube|spotify|soundcloud|bandcamp|apple)\.com$/.test(hostOf(href.href) ?? "");
           if (!external && !ROSTER_PATH.test(href.pathname)) continue;
           if (++count > MAX_ROSTER_ENTRIES) { truncated += 1; continue; }
