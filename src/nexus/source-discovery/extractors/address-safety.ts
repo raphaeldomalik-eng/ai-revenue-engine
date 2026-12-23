@@ -1,0 +1,73 @@
+import { decodeHtml } from "../html.ts";
+import type { DomElement, DomNode } from "../dom.ts";
+
+/**
+ * A venue address must look like an address and come from published venue markup. It must never come from visitor
+ * comments, forms, scripts, hidden text or legal footers. When unsure the reader returns nothing (a blank address is
+ * safe; a private person's name or a form label stored as a street address is not).
+ */
+
+const UK_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/gi;
+const SA_POSTAL_END = /,?\s+\d{4}\s*$/;
+const NATION_END = /,\s*(?:England|Scotland|Wales|Northern Ireland|United Kingdom)\s*$/i;
+const COUNTRY_TAIL = /^(?:[,\s]+(?:United Kingdom|UK|England|Scotland|Wales|Northern Ireland|GB|Great Britain))?/i;
+const NOT_AN_ADDRESS = /\b(?:first name|last name|surname|sign up|subscribe|mailing list|newsletter|enter your|submit|your (?:name|email|comment)|leave a (?:reply|comment)|posted by|says:|reply|comments?|opening (?:hours|times)|box office|mon(?:day)?\s*[-–]|am\s*[-–]|pm\b|cookie|privacy|terms|copyright|all rights|registered (?:office|address|in)|company (?:no|number)|charity|vat\b|©)/i;
+/** Containers whose text is visitor-supplied or machine-facing, so never a venue's own published address. */
+const EXCLUDED_TAGS = new Set(["form", "textarea", "select", "option", "input", "button", "script", "style", "template", "noscript", "head", "iframe", "svg"]);
+const EXCLUDED_NAMES = /(?:^|[\s_-])(?:comments?|respond|reply|replies|disqus|reviews?|testimonials?|guestbook|commentlist|comment-list|widget-recent|recent-posts|cookie|newsletter|subscribe)(?:$|[\s_-])/i;
+
+export function excludedFromAddress(element: DomElement): boolean {
+  if (EXCLUDED_TAGS.has(element.tag) || "hidden" in element.attrs || element.attrs["aria-hidden"] === "true") return true;
+  return EXCLUDED_NAMES.test(`${element.attrs.id ?? ""} ${element.attrs.class ?? ""}`);
+}
+
+export function insideExcluded(element: DomElement): boolean {
+  for (let node: DomElement | null = element; node; node = node.parent) if (excludedFromAddress(node)) return true;
+  return false;
+}
+
+const BLOCKS = new Set(["div", "p", "li", "ul", "ol", "tr", "td", "th", "table", "section", "article", "address", "header", "footer", "main", "aside", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "hr"]);
+
+/** Page text with comments, forms, scripts, hidden text and comment sections removed. Block ends become separators. */
+export function addressSourceText(root: DomElement, includeFooter = true): string {
+  const parts: string[] = [];
+  const visit = (node: DomNode) => {
+    if (node.type === "text") { parts.push(decodeHtml(node.text)); return; }
+    if (excludedFromAddress(node) || (!includeFooter && node.tag === "footer")) return;
+    if (node.tag === "br") { parts.push(" "); return; }
+    const block = BLOCKS.has(node.tag);
+    if (block) parts.push(" \n ");
+    for (const child of node.children) visit(child);
+    if (block) parts.push(" \n ");
+  };
+  visit(root);
+  return parts.join("").replace(/[ \t\u00a0]+/g, " ").replace(/\s*\n\s*/g, "\n");
+}
+
+/**
+ * Normalise and vet one address candidate. Returns null when it is not clearly an address.
+ * - cut at the first postcode (plus an optional country word), so appended form or hours text is dropped;
+ * - remove an "Address:" label and a leading phone number or bullet;
+ * - because the cut is at the first postcode, an address repeated after it is dropped;
+ * - require a UK postcode (or, for non-UK venues, a trailing four-digit code) unless the source is structured data;
+ * - refuse form, comment, hours and legal-footer text, and prose-length segments.
+ */
+export function vetAddress(raw: string | null | undefined, options: { structured?: boolean } = {}): string | null {
+  if (!raw) return null;
+  let text = raw.replace(/[•·|]/g, ", ").replace(/\s+/g, " ").trim();
+  text = text.replace(/^(?:(?:physical|street|postal|our|venue)\s+)?address\s*(?:is\s+|[:\-–]\s*)?/i, "").replace(/^(?:is|at|:)\s+/i, "");
+  text = text.replace(/^(?:tel(?:ephone)?|phone|call)?\s*[:.]?\s*\+?\(?\d[\d ()-]{8,}\d\s*,?\s*/i, "");
+  UK_POSTCODE.lastIndex = 0;
+  const first = UK_POSTCODE.exec(text);
+  if (first) {
+    const end = first.index + first[0].length;
+    const tail = COUNTRY_TAIL.exec(text.slice(end))?.[0] ?? "";
+    text = text.slice(0, end + tail.length);
+  } else if (!options.structured && !SA_POSTAL_END.test(text) && !NATION_END.test(text)) return null;
+  text = text.replace(/\s*,\s*(?:,\s*)+/g, ", ").replace(/^[,\s]+|[,\s]+$/g, "");
+  if (text.length < 8 || text.length > 200 || NOT_AN_ADDRESS.test(text) || /@|https?:|www\./i.test(text)) return null;
+  const segments = text.replace(UK_POSTCODE, "").split(",").map((part) => part.trim()).filter(Boolean);
+  if (!segments.length || segments.length > 8 || segments.some((part) => part.length > 70 || part.split(/\s+/).length > 7)) return null;
+  if (!/[a-z]{3}/i.test(text)) return null;
+  return text;
+}

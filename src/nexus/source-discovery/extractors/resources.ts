@@ -7,6 +7,8 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
+import { cleanVenueNameCandidate } from "./name-safety.ts";
+import { addressSourceText, insideExcluded, vetAddress } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
 export type ContactPurpose = "ENQUIRIES" | "BOOKINGS" | "SALES_HIRE" | "CORPORATE_SUPPORT" | "GENERAL" | "SWITCHBOARD" | "BOX_OFFICE" | "MESSAGING" | "FORM";
@@ -216,7 +218,9 @@ function explicitPublishedAddress(text:string):string|null{
 function completePublishedUkAddress(text: string): string | null {
   const normalized = clean(text)?.replace(/[•·]/g, ", ") ?? "";
   // Require a numbered street, a named locality, and either a UK postcode or a UK nation.
-  const match = normalized.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/i);
+  // A street-number range ("87-88 Bank Street") is kept whole, never cut to its last number.
+  const match = normalized.match(/(?<![\d-])((?:\d{1,5}[a-z]?\s*[-–]\s*)?\d{1,5}[a-z]?\s+[a-z][a-z0-9'’.-]*(?:\s+[a-z][a-z0-9'’.-]*){0,4},\s*[a-z][a-z .'-]{1,50}?(?:,\s*[a-z][a-z .'-]{1,40}){0,2},?\s+(?:[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}|(?:England|Scotland|Wales|Northern Ireland)))\b/i);
+  if (match && /registered\s+(?:office|address)|company\s+(?:no|number)|head\s+office|correspondence|invoice|charity/i.test(normalized.slice(Math.max(0, (match.index ?? 0) - 60), match.index ?? 0))) return null;
   return clean(match?.[1] ?? null);
 }
 const UK_POSTCODE_END = /,?\s+[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
@@ -252,7 +256,7 @@ function visiblePostalBlock(root: DomElement): string | null {
   const addresses = new Set<string>();
   for (const el of elements(root, e => e.tag === "p" || e.tag === "address" ||
     (e.attrs.class ?? "").split(/\s+/).includes("address"))) {
-    if (closestAncestor(el, a => ["nav","aside","footer","form","template"].includes(a.tag))) continue;
+    if (closestAncestor(el, a => ["nav","aside","footer","form","template"].includes(a.tag)) || insideExcluded(el)) continue;
     const spans = (el.attrs.class ?? "").split(/\s+/).includes("address")
       ? byTag(el, "span").map(s => clean(textContent(s))).filter(Boolean) : [];
     const text = clean(spans.length >= 3 ? spans.join(", ") : textContent(el));
@@ -1180,16 +1184,19 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const landingPage = isWixSiteRoot || /^\/(?:(?:index|default)\.(?:html?|php|aspx?)|(?:en|af|za|uk|gb|home|welcome)\/?)?$/i.test(parsedDocUrl.pathname);
     const title = clean(visibleText(tags(doc.body, "title")[0]?.inner ?? "")) ?? firstMeta(doc.body, "og:site_name");
     const heading = clean(visibleText(tags(doc.body, "h1")[0]?.inner ?? ""));
-    const footerText=visibleText(tags(doc.body, "footer").map((tag) => tag.inner).join(" "));
-    const pageText = visibleText(doc.body);
-    const address = (root && visiblePostalBlock(root))
-      ?? explicitPublishedAddress(visibleText(tags(doc.body, "address")[0]?.inner ?? ""))
-      ?? explicitPublishedAddress([...doc.body.matchAll(/<(?:div|p|span)[^>]*class=["'][^"']*\baddress\b[^"']*["'][^>]*>([\s\S]{0,800}?)<\/(?:div|p|span)>/gi)].map((m) => visibleText(m[1]!)).join(" "))
-      ?? explicitPublishedAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|$)/i)?.[1] ?? "")
-      ?? completePublishedUkAddress(pageText)
-      ?? completePublishedUkAddress(footerText)
-      ?? standalonePostcodeAddress(doc.body, venueName)
-      ?? clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]);
+    // Address text never comes from comments, forms, scripts, hidden text or visitor comment sections (address-safety.ts).
+    const commentFree = doc.body.replace(/<!--[\s\S]*?-->/g, " ");
+    const footerText = root ? byTag(root, "footer").filter((el) => !insideExcluded(el)).map((el) => addressSourceText(el)).join("\n") : visibleText(tags(commentFree, "footer").map((tag) => tag.inner).join(" "));
+    const pageText = root ? addressSourceText(root) : visibleText(commentFree);
+    const addressElements = root ? elements(root, (el) => el.tag === "address" || (el.attrs.class ?? "").split(/\s+/).includes("address")).filter((el) => !insideExcluded(el)) : [];
+    const publishedBody = commentFree.replace(/<(form|script|style|textarea|select|noscript|template)\b[\s\S]*?<\/\1>/gi, " ");
+    const address = vetAddress(root ? visiblePostalBlock(root) : null, { structured: true })
+      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { structured: true })
+      ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "")
+      ?? vetAddress(completePublishedUkAddress(pageText))
+      ?? vetAddress(completePublishedUkAddress(footerText))
+      ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName))
+      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]));
     // The follow-up venue contract requests IDENTITY without necessarily
     // requesting classification. Keep title provenance on that path too.
     if (venueName && extractors.includes("VENUE_FACTS") && !extractors.includes("SOURCE_CLASSIFICATION")) {
@@ -1197,11 +1204,15 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
       if (pageTitle) addIdentity(out,doc,"pageTitle",pageTitle);
     }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
-      if (title && !/^(?:home|homepage)$/i.test(title)) addIdentity(out, doc, "siteName", title);
+      // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
+      const titleName = cleanVenueNameCandidate(title);
+      if (title && !/^(?:home|homepage)$/i.test(title) && titleName) addIdentity(out, doc, "siteName", titleName);
+      if (title && titleName !== title && !out.identityFacts.some((item) => item.fieldName === "pageTitle")) addIdentity(out, doc, "pageTitle", title);
     }
     // Keep the heading even when structured data already supplied the same site name.
     const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
-    if ((landingPage || exactSubject) && heading && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", heading);
+    const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading);
+    if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", headingName);
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash
