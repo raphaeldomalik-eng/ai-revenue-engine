@@ -56,3 +56,24 @@ test("vetAddress: label, phone prefix and repeats are removed; prose and form te
   assert.equal(vetAddress("5 Test Lane, Testville"), null);
   assert.equal(vetAddress("5 Test Lane, Testville", { structured: true }), "5 Test Lane, Testville");
 });
+
+// Must-pass per cause (invented text). Each wrong source must give a blank address, never a wrong one.
+test("MUST PASS per cause: comment, form, legal footer, opening hours, phone, email", () => {
+  const cases: Record<string, string> = {
+    comment: `<div class="comments"><p>Great night! Address: 7 Made Up Road, Faketown, AB1 2CD</p></div>`,
+    form: `<form><p>Address: 7 Made Up Road, Faketown, AB1 2CD</p><input name="x"></form>`,
+    legalFooter: `<footer><p>Registered office: 7 Made Up Road, Faketown, AB1 2CD. Company number 01234567</p></footer>`,
+    openingHours: `<p>Address: Open Mon-Fri 9am-5pm, Sat 10am-2pm, closed Sun</p>`,
+    phone: `<p>Address: 7 Made Up Road, Faketown, 01234 567890, AB1 2CD</p>`,
+    email: `<p>Address: 7 Made Up Road, Faketown, hello@example.test, AB1 2CD</p>`,
+  };
+  for (const [cause, body] of Object.entries(cases)) {
+    assert.deepEqual(addressesOf(`<html><body><h1>Example Hall</h1>${body}</body></html>`), [], cause);
+  }
+});
+
+test("the venue name is kept in the stored address (identity verification reads it); display callers may strip it", () => {
+  const html = `<html><body><h1>Example Hall</h1><address>Example Hall, 3 Sample Road, Testville, AB1 2CD</address></body></html>`;
+  assert.deepEqual(addressesOf(html), ["Example Hall, 3 Sample Road, Testville, AB1 2CD"]);
+  assert.equal(vetAddress("Example Hall, 3 Sample Road, Testville, AB1 2CD", { venueName: "Example Hall", stripVenueName: true }), "3 Sample Road, Testville, AB1 2CD");
+});

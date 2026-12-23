@@ -52,7 +52,10 @@ export function addressSourceText(root: DomElement, includeFooter = true): strin
  * - require a UK postcode (or, for non-UK venues, a trailing four-digit code) unless the source is structured data;
  * - refuse form, comment, hours and legal-footer text, and prose-length segments.
  */
-export function vetAddress(raw: string | null | undefined, options: { structured?: boolean } = {}): string | null {
+const PHONE_INSIDE = /(?:\+\s?44|\(?0\d{2,4}\)?)[\s-]?\d{3,4}[\s-]?\d{3,4}\b/;
+const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export function vetAddress(raw: string | null | undefined, options: { structured?: boolean; venueName?: string; stripVenueName?: boolean } = {}): string | null {
   if (!raw) return null;
   let text = raw.replace(/[•·|]/g, ", ").replace(/\s+/g, " ").trim();
   text = text.replace(/^(?:(?:physical|street|postal|our|venue)\s+)?address\s*(?:is\s+|[:\-–]\s*)?/i, "").replace(/^(?:is|at|:)\s+/i, "");
@@ -65,7 +68,15 @@ export function vetAddress(raw: string | null | undefined, options: { structured
     text = text.slice(0, end + tail.length);
   } else if (!options.structured && !SA_POSTAL_END.test(text) && !NATION_END.test(text)) return null;
   text = text.replace(/\s*,\s*(?:,\s*)+/g, ", ").replace(/^[,\s]+|[,\s]+$/g, "");
-  if (text.length < 8 || text.length > 200 || NOT_AN_ADDRESS.test(text) || /@|https?:|www\./i.test(text)) return null;
+  // The venue's own name is not part of the street address ("Venue Name, 12 High Street, Town, AB1 2CD").
+  // Off by default: identity verification reads the venue name inside the stored address (same-sector footer address),
+  // so stripping it here would break verification. Callers that only display an address may opt in.
+  if (options.venueName && options.stripVenueName) {
+    const parts = text.split(",").map((part) => part.trim());
+    const lead = squash(parts[0] ?? ""), venue = squash(options.venueName);
+    if (parts.length >= 3 && lead.length >= 4 && (venue === lead || venue.startsWith(`${lead} `) || lead.startsWith(`${venue} `)) && !/^\d/.test(parts[0]!)) text = parts.slice(1).join(", ");
+  }
+  if (text.length < 8 || text.length > 200 || NOT_AN_ADDRESS.test(text) || /@|https?:|www\./i.test(text) || PHONE_INSIDE.test(text.replace(UK_POSTCODE, " "))) return null;
   const segments = text.replace(UK_POSTCODE, "").split(",").map((part) => part.trim()).filter(Boolean);
   if (!segments.length || segments.length > 8 || segments.some((part) => part.length > 70 || part.split(/\s+/).length > 7)) return null;
   if (!/[a-z]{3}/i.test(text)) return null;

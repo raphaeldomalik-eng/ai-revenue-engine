@@ -18,5 +18,15 @@ export function cleanVenueNameCandidate(raw: string | null | undefined): string 
   const real = segments.filter((part) => !GENERIC_SEGMENT.test(part));
   // Keep every segment that reads as a name ("Sports Science Institute | SSISA" keeps its abbreviation); drop the rest.
   const names = real.filter((part) => part.length >= 3 && part.length <= 70 && part.split(/\s+/).length <= 7 && !NOT_A_NAME.test(part) && /[a-z]{2}/i.test(part));
-  return names.length ? names.join(" | ") : null;
+  const unique = names.filter((part, index) => names.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === index);
+  const joined = unique.join(" | ").replace(/^the\b/, "The");
+  return joined || null;
+}
+
+/** A space or room name must be a name: not a heading, FAQ, package, show, bedroom, review site or sentence. */
+const NOT_A_SPACE = /\b(?:frequently asked|faqs?|tripadvisor|google|facebook|instagram|trustpilot|reviews?|testimonials?|step\s*\d+|check the|package|packages|includes?|included|tailored|need to know|bed(?:room)?s?|double room|twin room|single room|accommodation|ensuite|en-suite|shows?|tickets?|menus?|offers?|deals?|terms|policy|contact|cookies?|newsletter|book(?:ing)? now|enquir\w*|news|blog|about us|how to|what(?:'s|’s)?|why|where|when|capacity|capacities|layouts?|prices?|pricing|hire|facilities|features|overview|introduction|welcome)\b|[?!:]\s*$|^\d+$/i;
+export function plausibleSpaceName(name: string | null | undefined): boolean {
+  if (!name) return false;
+  const text = name.replace(/\s+/g, " ").trim();
+  return text.length >= 3 && text.length <= 60 && text.split(/\s+/).length <= 6 && /[a-z]{3}/i.test(text) && !NOT_A_SPACE.test(text);
 }

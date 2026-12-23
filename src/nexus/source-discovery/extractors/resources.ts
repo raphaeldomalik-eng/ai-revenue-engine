@@ -7,7 +7,7 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate } from "./name-safety.ts";
+import { cleanVenueNameCandidate, plausibleSpaceName } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, vetAddress } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
@@ -164,6 +164,9 @@ function flagOtherPropertyMailboxes(out: ResourceExtraction, firstIndex: number,
 }
 const FREE_MAIL = /^(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|aol|btinternet|sky|mweb|telkomsa|vodamail|webmail|iafrica|absamail)\./i;
 function addFact(out: ResourceExtraction, doc: FetchedDocument, fieldName: string, value: unknown, confidence = 0.8,reviewRequired=false) {
+  // A heading, FAQ, package, show, bedroom or review site is never a space; its capacity is dropped with it (name-safety.ts).
+  if (fieldName === "spaces" && !plausibleSpaceName(String(value))) return;
+  if (fieldName === "capacity" && (value as { space: string | null }).space && !plausibleSpaceName((value as { space: string }).space)) return;
   if (fieldName === "capacity") {
     const next = value as { space: string | null; layout: string; count: number };
     const duplicate = out.venueFacts.some((item) => item.fieldName === "capacity" && item.sourceUrl === doc.url
@@ -1190,13 +1193,13 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     const pageText = root ? addressSourceText(root) : visibleText(commentFree);
     const addressElements = root ? elements(root, (el) => el.tag === "address" || (el.attrs.class ?? "").split(/\s+/).includes("address")).filter((el) => !insideExcluded(el)) : [];
     const publishedBody = commentFree.replace(/<(form|script|style|textarea|select|noscript|template)\b[\s\S]*?<\/\1>/gi, " ");
-    const address = vetAddress(root ? visiblePostalBlock(root) : null, { structured: true })
-      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { structured: true })
-      ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "")
-      ?? vetAddress(completePublishedUkAddress(pageText))
-      ?? vetAddress(completePublishedUkAddress(footerText))
-      ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName))
-      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]));
+    const address = vetAddress(root ? visiblePostalBlock(root) : null, { structured: true, venueName })
+      ?? vetAddress(addressElements[0] ? addressSourceText(addressElements[0]) : null, { structured: true, venueName })
+      ?? vetAddress(pageText.match(/\b(?:(?:physical|street|postal|our|venue)\s+)?address\b\s*[:\-–]?\s+(.{5,240}?)(?=\b(?:contact(?:\s+us)?|phone|tel(?:ephone)?|mobile|cell|email|e-mail|company|opening|hours|copyright|gps)\b|\n|$)/i)?.[1] ?? "", { venueName })
+      ?? vetAddress(completePublishedUkAddress(pageText), { venueName })
+      ?? vetAddress(completePublishedUkAddress(footerText), { venueName })
+      ?? vetAddress(standalonePostcodeAddress(publishedBody, venueName), { venueName })
+      ?? vetAddress(clean(footerText.match(/\b(\d{1,5}[a-z]?\s+[a-z][a-z .'-]{2,70},\s*[a-z][a-z .'-]{2,60},\s*\d{4})\b/i)?.[1]), { venueName });
     // The follow-up venue contract requests IDENTITY without necessarily
     // requesting classification. Keep title provenance on that path too.
     if (venueName && extractors.includes("VENUE_FACTS") && !extractors.includes("SOURCE_CLASSIFICATION")) {
