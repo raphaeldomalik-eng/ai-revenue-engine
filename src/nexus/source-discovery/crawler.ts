@@ -196,6 +196,9 @@ async function terminalSnapshot(ctx: Ctx, url: string): Promise<ResponseSnapshot
   return null;
 }
 
+// Statuses that say "not now": a time-out, too many requests and every server-side error, the 52x range included.
+const isTemporaryStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+
 async function retainTerminalSnapshot(ctx: Ctx, url: string, snapshot: ResponseSnapshot): Promise<ResponseSnapshot> {
   if (snapshot.status === 404 || snapshot.status === 410) {
     try { await ctx.input.terminalUrlHistory?.set({ url, status: snapshot.status, observedAt: ctx.now().toISOString(), source: "DIRECT_HTTP_RESPONSE" }); }
@@ -353,13 +356,13 @@ async function fetchRobots(ctx: Ctx, origin: string): Promise<string> {
       attempt = 0;
       continue;
     }
-    if ((snapshot.status === 429 || snapshot.status >= 500) && attempt < ctx.budget.maxRetries) {
+    if (isTemporaryStatus(snapshot.status) && attempt < ctx.budget.maxRetries) {
       if (await retryDelay(ctx, snapshot, current, attempt) === "DEFER") throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status} with a Retry-After beyond the crawl bound.`, "RETRYABLE");
       ctx.stats.retries += 1;
       attempt += 1;
       continue;
     }
-    if (snapshot.status === 429 || snapshot.status >= 500) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "RETRYABLE");
+    if (isTemporaryStatus(snapshot.status)) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "RETRYABLE");
     if (snapshot.status === 404 || snapshot.status === 410) return settled("");
     if (snapshot.status < 200 || snapshot.status >= 300) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "TERMINAL");
     if (snapshot.bytes.length > maxBytes) throw new CrawlRefusal("robots.txt exceeded the discovery size limit.", "TERMINAL");
@@ -470,12 +473,12 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
       attempt -= 1;
       continue;
     }
-    if ((snapshot.status === 429 || snapshot.status >= 500) && attempt < ctx.budget.maxRetries) {
+    if (isTemporaryStatus(snapshot.status) && attempt < ctx.budget.maxRetries) {
       if (await retryDelay(ctx, snapshot, current, attempt) === "DEFER") throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current} with a Retry-After beyond the crawl bound; deferred.`, "RETRYABLE");
       ctx.stats.retries += 1;
       continue;
     }
-    if (snapshot.status === 429 || snapshot.status >= 500) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "RETRYABLE");
+    if (isTemporaryStatus(snapshot.status)) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "RETRYABLE");
     if (snapshot.status < 200 || snapshot.status >= 300) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "TERMINAL");
     let bytes = snapshot.bytes;
     try {

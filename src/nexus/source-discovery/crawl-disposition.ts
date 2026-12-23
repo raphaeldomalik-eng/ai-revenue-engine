@@ -34,7 +34,7 @@ export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolea
   return result('HTTP_'+status,'TERMINAL');
  }
  if(status===429)return result('HTTP_429_RATE_LIMIT','RETRYABLE');
- if(status!==null&&[500,502,503,504].includes(status))return result('HTTP_'+status,'RETRYABLE');
+ if(status===408||(status!==null&&(status>=520&&status<530||[500,502,503,504].includes(status))))return result('HTTP_'+status,'RETRYABLE');
  if(status===401)return result('HTTP_401_AUTH_REQUIRED','EVIDENCE_HELD');
  if(status===403)return result('HTTP_403_ACCESS_UNCERTAIN','EVIDENCE_HELD');
  if(status!==null&&status>=400)return result('HTTP_'+status,'EVIDENCE_HELD');
