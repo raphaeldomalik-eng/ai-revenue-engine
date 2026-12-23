@@ -179,21 +179,36 @@ export function withoutVisitorText(html: string): string {
 }
 
 /** Contact furniture that ends a facility fact: it is where the facility text stops and the page's contact block starts. */
-const FACT_STOP = new RegExp(`(?:[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+|\\+?\\d[\\d ()-]{8,}\\d|\\b(?:find us|call us|ring us|email us|e-mail us|contact us|get in touch|find out more|learn more|read more|get directions|view in maps)\\b|\\b(?:address|tel|telephone|phone|email)\\s*:|\\b[A-Z]{1,2}\\d[A-Z\\d]?\\s*\\d[A-Z]{2}\\b)`, "i");
-const TRANSPORT_WORD = /\b(?:station|stop|tram|train|tube|underground|bus(?:es)?|route|routes|minutes?|mins?|walk|metro|rail|coach|taxi|links?)\b/i;
+const FACT_STOP = /(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:\+\d|\b0\d)[\d ()-]{7,}\d|\b(?:find us|call us|ring us|email us|e-mail us|contact us|get in touch|find out more|learn more|read more|get directions|view in maps)\b|\b(?:address|tel|telephone|phone|email)\s*:)/i;
+/** A UK postcode: upper case only, with the letters a real incode can end in (C, I, K, M, O and V never do). */
+const FACT_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[ABD-HJLNP-UW-Z]{2}\b/;
+const TRANSPORT_WORD = /\b(?:station|stop|tram|train|trains|tube|underground|bus(?:es)?|route|routes|minutes?|mins?|walk|metro|rail|coach|taxi|links?|line|lines|dlr|ferry|pier|airport|overground|miles?|metres?|services?|[A-Z]{1,2}\d{1,3})\b/i;
+const PROVIDER_WORD = /\b(?:traveline|arriva|stagecoach|first(?: bus)?|national express|council|tfl|call|phone|tel|on|helpline|enquiries|info|information)\b/gi;
+const DANGLING = /[\s,;:|\-–/]*\b(?:please|for|to|or|and|by|at|on|via)$/i;
+const REFUSAL = /^\s*(?:no\b|not\b|sorry|unfortunately|sadly|unavailable|none\b|n\/a)/i;
 
 /**
- * A facility fact's text stops at contact furniture (find us, call us, an email, a phone number, a postcode) and at
- * a sentence-ending "!" or "?". Returns null when what is left is not a fact: "public transport" followed only by
- * a phone list or a provider name states nothing about transport.
+ * A facility fact's text stops at contact furniture (find us, call us, an email, a phone number, a postcode). A
+ * question answered with a refusal ("On-site parking? No, sorry") records no positive fact; a question answered
+ * with something else keeps its answer. Returns null when what is left is not a fact: "public transport" followed
+ * only by a phone list or a provider name states nothing about transport.
  */
 export function trimFactText(field: string, statement: string): string | null {
   let text = statement;
-  const stop = FACT_STOP.exec(text);
-  if (stop && (stop.index ?? 0) > 0) text = text.slice(0, stop.index);
-  else if (stop) return null;
-  text = text.split(/[!?]/)[0]!.replace(/[\s,;:|\-–/]+$/, "").trim();
+  const stops = [FACT_STOP.exec(text)?.index, FACT_POSTCODE.exec(text)?.index].filter((index): index is number => index !== undefined);
+  if (stops.length) {
+    const cut = Math.min(...stops);
+    if (cut === 0) return null;
+    text = text.slice(0, cut);
+  }
+  const mark = /[?!]/.exec(text);
+  if (mark && REFUSAL.test(text.slice((mark.index ?? 0) + 1))) return null;
+  text = text.replace(/[\s,;:|\-–/?!]+$/, "").trim();
+  for (let previous = ""; previous !== text;) { previous = text; text = text.replace(DANGLING, "").replace(/[\s,;:|\-–/]+$/, "").trim(); }
   if (!text) return null;
-  if (field === "publicTransport" && !TRANSPORT_WORD.test(text.replace(/^public transport(?:ation)?\b/i, ""))) return null;
+  if (field === "publicTransport") {
+    const rest = text.replace(/^public transport(?:ation)?\b/i, "").replace(PROVIDER_WORD, " ").replace(/[^A-Za-z0-9 ]+/g, " ").trim();
+    if (!rest || !TRANSPORT_WORD.test(rest)) return null;
+  }
   return text;
 }

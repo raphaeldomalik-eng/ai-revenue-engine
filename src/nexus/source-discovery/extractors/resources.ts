@@ -489,12 +489,24 @@ function publishedEmailReview(email: string, pageUrl: string, context: string, v
   // A free-mail local part may match the venue name, which is only known to the acquisition caller.
   return !verdict.accepted && verdict.reason !== "PERSONAL_FREE_MAIL_ADDRESS";
 }
-function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
+/** The page without visitor containers; an email on the venue's own domain found inside one is kept, because it is the venue's own address. */
+function keepOwnDomainMail(html: string, pageUrl: string): string {
+  const cleaned = withoutVisitorText(html);
+  if (cleaned === html) return html;
+  let site = "";
+  try { site = registrableDomain(new URL(pageUrl).hostname) ?? ""; } catch { return cleaned; }
+  if (!site) return cleaned;
+  const own = new Set<string>();
+  for (const match of html.matchAll(/(?<![\w.@-])([a-z0-9][a-z0-9._%+-]*@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}))(?![\w@-])/gi)) {
+    if (registrableDomain(match[2]!) === site && !cleaned.toLowerCase().includes(match[1]!.toLowerCase())) own.add(match[1]!);
+  }
+  return own.size ? `${cleaned}<p>${[...own].join(" ")}</p>` : cleaned;
+}function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
   // Commented-out markup is not published on the page (2026-12-13: a retired number kept in <!-- --> beside the live one).
   // A labelled mailto can point to a different mailbox. Neither side of
   // that link proves routing. Keep independent occurrences on this or other
   // pages, and leave the original document and evidence hash untouched.
-  const doc = { ...source, body: withoutVisitorText(source.body.replace(/<!--[\s\S]*?-->/g, " "))
+  const doc = { ...source, body: keepOwnDomainMail(source.body.replace(/<!--[\s\S]*?-->/g, " "), source.url)
     .replace(/<a\b([^>]*\bmailto:[^>]*)>([\s\S]*?)<\/a>/gi, (anchor, attrs: string, inner: string) => {
       const href = attributes(attrs).href?.trim();
       const label = visibleText(inner).trim().toLowerCase();

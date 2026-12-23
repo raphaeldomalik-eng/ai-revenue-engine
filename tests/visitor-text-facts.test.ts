@@ -48,3 +48,52 @@ test("an email in the venue's own footer is still read when a comment section ex
   const values = read(page).publicContacts.map((contact) => String(contact.value).toLowerCase());
   assert.ok(values.includes("office@examplehall.co.uk"), JSON.stringify(values));
 });
+
+const factsOf = (html: string, field: string) => read(html).venueFacts.filter((fact) => fact.fieldName === field).map((fact) => String(fact.value));
+
+test("1. a question answered with a refusal is no positive fact; a question answered otherwise keeps its answer (helper and page)", () => {
+  assert.equal(trimFactText("parking", "On-site parking? No, sorry"), null);
+  assert.equal(trimFactText("wifi", "Free wifi? Unfortunately not"), null);
+  assert.equal(trimFactText("parking", "On-site parking? Yes, 50 free spaces"), "On-site parking? Yes, 50 free spaces");
+  assert.equal(trimFactText("avProduction", "projector! Find out more"), "projector");
+  assert.ok(!factsOf("<p>On-site parking? No, sorry</p>", "parking").some((value) => /^on-site parking$/i.test(value)));
+  assert.ok(!factsOf("<p>Free wifi? Unfortunately not</p>", "wifi").some((value) => /^free wifi$/i.test(value)));
+  assert.ok(factsOf("<p>On-site parking? Yes, 50 free spaces</p>", "parking").some((value) => /50 free spaces/.test(value)));
+});
+
+test("2. public transport with real content stays, with only a phone list or provider name it goes (helper and page)", () => {
+  for (const text of ["Public transport: Northern Line and DLR", "Public transport: ferry from Woolwich Pier", "Public transport: Overground and airport shuttle, 2 miles", "Public transport: 200 metres from the 42 bus"]) {
+    assert.equal(trimFactText("publicTransport", text), text, text);
+  }
+  assert.equal(trimFactText("publicTransport", "Public transport: Traveline 0871 200 22 33"), null);
+  assert.equal(trimFactText("publicTransport", "Public transport: Arriva"), null);
+  assert.ok(factsOf("<p>Public transport: Northern Line and DLR</p>", "publicTransport").some((value) => /Northern Line/.test(value)));
+  assert.ok(factsOf("<p>Public transport: ferry from Woolwich Pier</p>", "publicTransport").some((value) => /ferry/.test(value)));
+});
+
+test("3. a postcode cut needs upper case and a valid ending, so a bus time is not a postcode (helper and page)", () => {
+  assert.equal(trimFactText("publicTransport", "Bus stop served by X1 7am to 11pm daily"), "Bus stop served by X1 7am to 11pm daily");
+  assert.equal(trimFactText("wifi", "Free wifi AB1 2DE"), "Free wifi");
+  assert.equal(trimFactText("wifi", "Free wifi AB1 2CD"), "Free wifi AB1 2CD");
+  assert.ok(factsOf("<p>Bus stop served by X1 7am to 11pm daily</p>", "publicTransport").some((value) => /11pm daily/.test(value)));
+});
+
+test("4. nothing dangles after a cut (helper and page)", () => {
+  assert.equal(trimFactText("parking", "Car park, please email us to book"), "Car park");
+  assert.equal(trimFactText("parking", "Car park for or by call us on 01234 567 890"), "Car park");
+  assert.ok(factsOf("<p>Car park, please email us to book</p>", "parking").every((value) => !/please$/i.test(value)));
+});
+
+test("5. a number range or a year pair is not a phone number (helper and page)", () => {
+  assert.equal(trimFactText("parking", "Car park open 2026-2027 1000 spaces"), "Car park open 2026-2027 1000 spaces");
+  assert.equal(trimFactText("parking", "Car park 01234 567 890"), "Car park");
+  assert.equal(trimFactText("parking", "Car park +44 1234 567890"), "Car park");
+  assert.ok(factsOf("<p>Car park open 2026-2027 1000 spaces</p>", "parking").some((value) => /2026-2027 1000/.test(value)));
+});
+
+test("6. the venue's own address inside a feedback container is kept; a visitor's is not (page)", () => {
+  const page = `<div class="feedback"><p>Bookings: hire@examplehall.co.uk</p><p>Alex says write to alex.visitor@visitormail.co.uk</p></div>`;
+  const values = read(page).publicContacts.map((contact) => String(contact.value).toLowerCase());
+  assert.ok(values.includes("hire@examplehall.co.uk"), JSON.stringify(values));
+  assert.ok(!values.some((value) => value.includes("visitor")), JSON.stringify(values));
+});
