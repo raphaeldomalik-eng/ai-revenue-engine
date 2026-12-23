@@ -13,6 +13,7 @@ import { runProviderDiscovery, type StructuredProviders } from "../discovery/pro
 import { registerEvents, type RegisterSummary } from "../discovery/register.ts";
 import type { DiscoveryStore } from "../discovery/store.ts";
 import { extractIndustryMentions } from "../industry/extract.ts";
+import type { ExtractionResult } from "../industry/contracts.ts";
 import { processIndustryExtraction, type IndustrySummary } from "../industry/process.ts";
 import { holdLease, LONGEST_HELD_MS } from "./hold.ts";
 import type { IndustryStore } from "../industry/store.ts";
@@ -161,7 +162,20 @@ async function keepPageFacts(item: WorkItem, deps: WorkerDeps, result: SourceRes
   let extraction: ReturnType<typeof extractIndustryMentions>;
   // A page the extractor cannot read is reported when the extraction is processed; failing to save one stops the run.
   try { extraction = extractFor(item, result, resultRef, documents); } catch { return; }
-  await deps.industry.retainExtraction(resultRef, extraction);
+  await retainPageFacts(deps.industry, resultRef, extraction);
+}
+
+// A kept extraction is never overwritten, so one that said nothing must not stand in for a later one that does.
+const saysSomething = (extraction: ExtractionResult) => extraction.mentions.length > 0;
+async function retainPageFacts(industry: IndustryStore, resultRef: string, extraction: ExtractionResult) {
+  await industry.retainExtraction(resultRef, extraction);
+  if (!saysSomething(extraction)) return;
+  const held = await industry.retained(resultRef);
+  if (held && !saysSomething(held)) await industry.retainExtraction(`${resultRef}#filled`, extraction);
+}
+async function keptPageFacts(industry: IndustryStore, resultRef: string) {
+  const held = await industry.retained(resultRef);
+  return held && !saysSomething(held) ? await industry.retained(`${resultRef}#filled`) ?? held : held;
 }
 
 // Database errors are not caught: the item is tried again from the stored result and never reported done without these.
@@ -169,15 +183,15 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: SourceR
   if (!deps.industry) return undefined;
   const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
   const source = industrySource(item, result);
-  let extraction = await deps.industry.retained(resultRef);
+  let extraction = await keptPageFacts(deps.industry, resultRef);
   if (!extraction) {
     // A read of pages leaves its extraction behind. Without it, what the pages said cannot be rebuilt from the result.
     if (replayed && !documents.length && result.crawl.pageCount > 0) return { failed: PAGE_FACTS_NOT_HELD };
     if (nothingToExtract(result, documents)) return undefined;
     try { extraction = extractFor(item, result, resultRef, documents); } catch (error) { return industryFailure(error); }
-    await deps.industry.retainExtraction(resultRef, extraction);
+    await retainPageFacts(deps.industry, resultRef, extraction);
   }
-  if (!extraction.mentions.length && !extraction.source.roles.length) return undefined;
+  if (!saysSomething(extraction) && !extraction.source.roles.length) return undefined;
   const maxDepth = Math.min(2, Math.max(0, Number(item.payload.expansionMaxDepth ?? 0)));
   const acceptanceRun = typeof item.payload.acceptanceRun === "string" ? item.payload.acceptanceRun : null;
   const terminal = deps.resultStore.terminalUrlHistory ?? resultStoreTerminalUrlHistory(deps.resultStore);

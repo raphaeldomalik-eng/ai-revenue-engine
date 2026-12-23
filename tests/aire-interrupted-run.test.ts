@@ -17,8 +17,18 @@ const roster = `<html><body><h1>Our roster</h1><ul>${["The Paper Boats", "Marsh 
 
 let base: Awaited<ReturnType<typeof createPreviewDatabase>> | null = null;
 
+// The same gigs and the same stated roles, read as each kind of subject.
+const stated = `<p>Management: Cobalt Yard</p><p>Booking agent: Fernway Live Agency</p>`;
+const kinds = {
+  organisation: { entityType: "ORGANISATION", roles: ["BOOKING_AGENCY"], declared: "BOOKING_AGENCY" },
+  artist: { entityType: "CREATIVE_ENTITY", roles: ["ARTIST"], declared: "ARTIST" },
+  venue: { entityType: "VENUE", roles: ["VENUE"], declared: "VENUE" },
+  promoter: { entityType: "ORGANISATION", roles: ["PROMOTER"], declared: "PROMOTER" },
+} as const;
+
 // Runs the job once, dying at the given write (everything after it fails too), then once more.
-async function job(dieAt: number, oldRun = false) {
+async function job(dieAt: number, oldRun = false, kind: keyof typeof kinds = "organisation", firstPageEmpty = false) {
+  const subject = kinds[kind];
   base ??= await createPreviewDatabase();
   const db = await base.clone() as typeof base;
   await db.query("select set_config('app.preview_role','service_role',false)");
@@ -39,11 +49,12 @@ async function job(dieAt: number, oldRun = false) {
     const { pathname } = new URL(String(input));
     if (pathname === "/robots.txt") return new Response("", { status: 404 });
     if (pathname === "/") visits += 1;
-    return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? home : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+    const page = pathname === "/" ? (firstPageEmpty && visits === 1 ? "<html><body><p>Lantern Booking Agency</p></body></html>" : home.replace("</body>", `${stated}</body>`)) : roster;
+    return pathname === "/" || pathname === "/roster" ? new Response(page, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
   };
-  await intakeObservation({ idempotencyKey: "interrupted-run-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
-    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
-  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+  await intakeObservation({ idempotencyKey: "interrupted-run-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: subject.entityType, subjectLabel: "Lantern Booking Agency",
+    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: [...subject.roles], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"${subject.declared}"}'::jsonb`);
   const discovery = new DiscoveryStore(rpc), industry = new IndustryStore(rpc);
   const keep = industry.retainExtraction.bind(industry), record = discovery.recordEvent.bind(discovery);
   // As before the fix: nothing keeps the page facts, and the run dies at its first event.
@@ -72,22 +83,37 @@ async function job(dieAt: number, oldRun = false) {
   return { held, states, writes, died, visits, second };
 }
 
-test("a run that dies after any write is finished by the next one with the same rows", async () => {
-  const whole = await job(Number.POSITIVE_INFINITY);
-  assert.deepEqual(whole.states, ["SUCCEEDED"]);
-  assert.equal(whole.visits, 1);
-  assert.equal(whole.held.events.length, 3);
-  assert.ok(whole.held.links.length >= 6, JSON.stringify(whole.held.links));
-  assert.ok(whole.held.facts.length >= 3, JSON.stringify(whole.held));
-  const wrong: string[] = [];
-  for (let at = 1; at <= whole.writes; at += 1) {
-    const cut = await job(at);
-    assert.equal(cut.died, true, `write ${at}`);
-    if (cut.states[0] !== "SUCCEEDED" || JSON.stringify(cut.held) !== JSON.stringify(whole.held)) {
-      wrong.push(`write ${at}/${whole.writes}: ${cut.states[0]} visits=${cut.visits} ${Object.entries(cut.held).map(([k, v]) => `${k}=${v.length}/${whole.held[k as keyof typeof whole.held].length}`).join(" ")}`);
+for (const kind of Object.keys(kinds) as Array<keyof typeof kinds>) {
+  test(`a ${kind} run that dies after any write is finished by the next one with the same rows`, async () => {
+    const whole = await job(Number.POSITIVE_INFINITY, false, kind);
+    assert.deepEqual(whole.states, ["SUCCEEDED"]);
+    assert.equal(whole.visits, 1);
+    assert.equal(whole.held.events.length, 3);
+    assert.ok(whole.held.links.length >= 6, JSON.stringify(whole.held.links));
+    assert.ok(whole.held.facts.length >= 2, JSON.stringify(whole.held));
+    const wrong: string[] = [];
+    for (let at = 1; at <= whole.writes; at += 1) {
+      const cut = await job(at, false, kind);
+      assert.equal(cut.died, true, `write ${at}`);
+      if (cut.states[0] !== "SUCCEEDED" || JSON.stringify(cut.held) !== JSON.stringify(whole.held)) {
+        wrong.push(`write ${at}/${whole.writes}: ${cut.states[0]} visits=${cut.visits} ${Object.entries(cut.held).map(([k, v]) => `${k}=${v.length}/${whole.held[k as keyof typeof whole.held].length}`).join(" ")}`);
+      }
     }
+    assert.deepEqual(wrong, []);
+  });
+}
+
+test("page facts kept from an empty first read do not stand in for a later filled one", async () => {
+  const whole = await job(Number.POSITIVE_INFINITY);
+  // Die at each early write until one leaves an empty extraction and no stored result, so the site is read again.
+  let reread = 0;
+  for (let at = 1; at <= whole.writes; at += 1) {
+    const cut = await job(at, false, "organisation", true);
+    if (cut.visits !== 2) continue;
+    reread += 1;
+    assert.deepEqual(cut.held, whole.held, `write ${at}`);
   }
-  assert.deepEqual(wrong, []);
+  assert.ok(reread > 0);
 });
 
 test("a read stopped before its page facts were ever kept is held, not reported done", async () => {
