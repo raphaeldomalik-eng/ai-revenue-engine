@@ -30,10 +30,11 @@ export function listPageKind(url: string): ListKind | null {
   return null;
 }
 
-const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "script", "style", "template", "noscript", "head"]);
-const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
+// Controls and drawings repeat like lists too: filter buttons, drop-down options and icon sprites are not names.
+const CHROME_TAGS = new Set(["nav", "header", "footer", "aside", "form", "select", "option", "label", "button", "svg", "script", "style", "template", "noscript", "head"]);
+const CHROME_HINT = /\b(?:nav|navbar|menu|breadcrumbs?|footer|cookie\w*|accessibility|a11y|toolbar|filters?|facets?|social|share|sidebar|widget|pagination|sponsors?|partners?)\b|(?:^|[-_ ])(?:nav|menu)(?:[-_ ]|$)/i;
 const OTHER_SECTION = /\b(?:sponsors?|partners?|supported by|news|blog|latest (?:news|stories|posts)|you may also|related|follow us|our team|staff)\b/i;
-const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z)$/i;
+const NOT_A_NAME = /^(?:home|about(?: us)?|contact(?: us)?|news|blog|shop|store|events?|tickets?|buy(?: now| tickets)?|book(?: now)?|read more|learn more|find out more|more info|view(?: all| profile| artist| release)?|see (?:all|more)|load more|next|previous|back|listen(?: now)?|watch|play|follow|subscribe|sign up|log ?in|menu|search|privacy(?: policy)?|terms|cookies?|roster|artists?|our artists|clients|releases|discography|catalogue|line-?up|tour dates|gallery|videos?|music|press|merch|facebook|instagram|twitter|x|youtube|spotify|tiktok|soundcloud|bandcamp|apple music|all|a-z|various artists|tba|tbc|and more|more (?:acts )?(?:tba|soon|to be announced))$/i;
 const DATE_ONLY = /^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*[ ,]*)?\d{1,2}(?:st|nd|rd|th)?[ ./-](?:\d{1,2}|[a-z]{3,9})(?:[ ./-]\d{2,4})?$|^(?:19|20)\d\d$|^(?:friday|saturday|sunday)$/i;
 const SOCIAL_HOST = /(?:^|\.)(?:instagram|facebook|twitter|x|tiktok|youtube)\.com$/i;
 
@@ -54,6 +55,14 @@ function plausibleName(value: string): boolean {
   return !NOT_A_NAME.test(name) && !DATE_ONLY.test(name);
 }
 
+// Accented letters written as named entities ("&ograve;") that the page parser leaves as written.
+const ACCENTS: Record<string, string> = { grave: "\u0300", acute: "\u0301", circ: "\u0302", tilde: "\u0303", uml: "\u0308", ring: "\u030a", cedil: "\u0327", caron: "\u030c" };
+const tidy = (text: string) => text
+  .replace(/&([a-z])(grave|acute|circ|tilde|uml|ring|cedil|caron);/gi, (_, letter: string, accent: string) => `${letter}${ACCENTS[accent.toLowerCase()]}`.normalize("NFC"))
+  // A tour or stage note after an act is not part of its name.
+  .replace(/\s*\([^()]*\b(?:tour|stage|set|dj set|solo)\b[^()]*\)\s*$/i, "")
+  .replace(/\s+/g, " ").trim();
+
 // One name for one item: its heading, else its link text, else its picture's description, else its own short text.
 function itemName(item: DomElement): { name: string; href: string | null } | null {
   const links = elements(item, (e) => e.tag === "a" && Boolean(e.attrs.href));
@@ -64,7 +73,7 @@ function itemName(item: DomElement): { name: string; href: string | null } | nul
     ...elements(item, (e) => e.tag === "img").map((e) => (e.attrs.alt ?? "").replace(/\s+(?:photo|image|logo|artwork|cover)$/i, "").trim()),
     textContent(item),
   ];
-  const name = candidates.map((text) => text.replace(/\s+/g, " ").trim()).find(plausibleName);
+  const name = candidates.map(tidy).find(plausibleName);
   return name ? { name, href: links[0]?.attrs.href ?? null } : null;
 }
 

@@ -34,6 +34,19 @@ test("menus, sponsors, news cards and running text are not listed", () => {
   assert.deepEqual(names("https://agency.example/artists", list(["One", "Two", "Three"])), []);
 });
 
+test("controls, icon sprites and cookie or accessibility panels are not lists; names are tidied", () => {
+  const items = (tag: string, words: string[]) => words.map((word) => `<${tag}>${word}</${tag}>`).join("");
+  const genres = ["Folk", "Jazz", "Punk", "Soul"];
+  for (const body of [
+    `<div class="button-group">${items("label", genres)}</div>`,
+    `<svg>${items("symbol", genres)}</svg>`,
+    `<div class="a11y-toolbar"><ul>${items("li", genres)}</ul></div>`,
+    `<table><tbody>${genres.map((word) => `<tr class="cookielawinfo-row"><td>${word}</td></tr>`).join("")}</tbody></table>`,
+  ]) assert.deepEqual(names("https://agency.example/artists", body), []);
+  assert.deepEqual(names("https://fest.example/line-up", `<ul>${items("li", ["Br&ograve;n Vale (The Harbour Tour)", "Mara Vell", "Low Tide Choir", "Copper Lanterns", "Various Artists"])}</ul>`),
+    ["Br\u00f2n Vale", "Mara Vell", "Low Tide Choir", "Copper Lanterns"]);
+});
+
 test("listed names are recorded for a non-venue source without asserting a relationship", () => {
   const body = page(`<ul>${acts.map((act) => `<li>${act}</li>`).join("")}</ul>`);
   const document = { url: "https://agency.example/roster", body, contentType: "text/html", kind: "HTML" } as never;
