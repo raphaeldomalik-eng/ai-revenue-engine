@@ -59,10 +59,17 @@ export async function intakeObservation(
   narrowedExtractors?: readonly string[] | null,
   revisit?: RevisitIntent | null,
   declaredSubjectType?: string | null,
+  kindsRead?: (subjectKey: string) => Promise<string[]>,
 ): Promise<IntakeResult> {
   const observation: ObservationInput = validateObservation(input);
   const lookup = await store.lookupIdentity(candidateSubjectKeys(observation).length ? candidateSubjectKeys(observation) : [`observation:${observation.idempotencyKey}`]);
   const identity = resolveIdentity(observation, lookup);
+  // Identity lookup reports the kind a subject was FIRST recorded as. Once it has been read as this kind, it is an
+  // ordinary repeat of that kind, not a change of kind again.
+  if (kindsRead && identity.previousEntityType && identity.previousEntityType !== observation.subjectEntityType
+    && (await kindsRead(identity.subjectKey)).includes(observation.subjectEntityType)) {
+    identity.previousEntityType = observation.subjectEntityType;
+  }
   const decision = routeObservation(observation, identity, { revisit: revisit ?? null });
 
   const recorded = await store.recordObservation({

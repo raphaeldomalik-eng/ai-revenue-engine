@@ -92,7 +92,7 @@ export type ResearchJobDeps = {
   enabled: boolean;
   secret: string;
   store: PipelineStore | null;
-  readTree: ((observationKey: string) => Promise<JobTree | null>) | null;
+  readTree: (((observationKey: string) => Promise<JobTree | null>) & { kindsRead?: (subjectKey: string) => Promise<string[]> }) | null;
   run: ((workerId: string, batchSize: number, acceptanceRun: string) => Promise<{ claimed: number; items: unknown[] }>) | null;
   now?: () => number;
 };
@@ -277,7 +277,7 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType, deps.readTree.kindsRead);
     const duplicate = result.observationOutcome !== "CREATED";
     return json(duplicate ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,

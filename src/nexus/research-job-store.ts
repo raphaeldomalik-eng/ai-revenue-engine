@@ -26,7 +26,11 @@ async function rows<T>(query: Result<T[]>): Promise<T[]> {
 }
 
 export function researchJobReader(client: ReadClient) {
-  return async function readTree(observationKey: string): Promise<JobTree | null> {
+  // The kinds a subject has already been researched as: finished, tried for good, or still on the queue.
+  const kindsRead = async (subjectKey: string): Promise<string[]> => (await rows<{ subject_entity_type: string }>(client.from("aire_pipeline_work_item")
+    .select("subject_entity_type").eq("subject_key", subjectKey).eq("purpose", "SOURCE_DISCOVERY")
+    .in("state", ["QUEUED", "LEASED", "HELD", "SUCCEEDED", "NO_FURTHER_ACTION", "DEAD"]))).map((row) => row.subject_entity_type);
+  return Object.assign(async function readTree(observationKey: string): Promise<JobTree | null> {
     const [observation] = await rows<any>(client.from("aire_pipeline_observation")
       .select("next_action, next_action_reason, identity_state, work_item_id, created_at").eq("idempotency_key", observationKey));
     let [root] = await rows<JobWorkRow>(client.from("aire_pipeline_work_item").select(WORK_COLUMNS).eq("idempotency_key", `work:SOURCE_DISCOVERY:${observationKey}`.slice(0, 200)));
@@ -61,7 +65,7 @@ export function researchJobReader(client: ReadClient) {
       relationships.push({ work_item_id: e.work_item_id, relation: r.relation, source_url: e.source_url, from, to });
     }
     return { observation: observation ?? null, items, budget: budget ?? null, relationships };
-  };
+  }, { kindsRead });
 }
 
 // Claimable or running work that is not Prestige Nexus research. The RUN action refuses while there is any,

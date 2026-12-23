@@ -385,6 +385,14 @@ test("a site first read as an artist and now sent as a company is read again und
   assert.deepEqual(work.map((w) => w.subject_entity_type), ["CREATIVE_ENTITY", "ORGANISATION"]);
   assert.equal(work[1].subject_key, work[0].subject_key, "one identity");
   assert.equal(work[1].result_summary.replayed, false);
+  // The same job again, twice, after the revisit interval: it is now an ordinary repeat and nothing is read again.
+  for (const jobKey of ["3".repeat(32), "4".repeat(32)]) {
+    await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+    const repeat = await send(jobKey, "company");
+    assert.equal(repeat.state, "NO_ACTION", JSON.stringify(repeat));
+    assert.equal((await run()).body.claimed, 0);
+  }
+  assert.equal(executed.length, 2, "read once as a company, not for ever");
   const sales = await rows(db, "select commercial_disposition->>'fit' as fit, commercial_disposition->>'readiness' as readiness from aire_pipeline_observation");
   assert.ok(sales.every((s) => s.fit === "NOT_RELEVANT" && s.readiness === "NONE"), JSON.stringify(sales));
 });
