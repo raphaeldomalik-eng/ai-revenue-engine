@@ -63,11 +63,15 @@ export async function handleDirectoryOutcomeRequest(request:Request,options:Dire
  }catch{return Response.json({code:'DIRECTORY_OUTCOME_UNAVAILABLE'},{status:503})}
 }
 
+// A database that does not answer must end the request with a refusal to be retried, not hold it open.
+const DATABASE_READ_LIMIT_MS=10_000;
+
 /** Needs no standing policy: an outcome must stay readable after the policy window that produced it has closed. */
-export async function handleDirectoryOutcome(request:Request,env:Readonly<Record<string,string|undefined>>,deps:{createSupabaseClient?:(url:string,key:string)=>SupabaseClient}={}):Promise<Response>{
+export async function handleDirectoryOutcome(request:Request,env:Readonly<Record<string,string|undefined>>,deps:{createSupabaseClient?:(url:string,key:string)=>SupabaseClient;fetch?:typeof fetch;readLimitMs?:number}={}):Promise<Response>{
  const url=env.NEXT_PUBLIC_SUPABASE_URL?.trim(),key=(env.SUPABASE_SECRET_KEY||env.SUPABASE_SERVICE_ROLE_KEY)?.trim(),secret=env.NEXUS_HMAC_SECRET?.trim();
  if(!url||!key||!secret)return Response.json({code:'DIRECTORY_CONFIGURATION_MISSING'},{status:503});
- const client=(deps.createSupabaseClient??((u,k)=>createClient(u,k,{auth:{persistSession:false,autoRefreshToken:false}})))(url,key);
+ const limited:typeof fetch=(input,init)=>(deps.fetch??fetch)(input,{...init,signal:AbortSignal.timeout(deps.readLimitMs??DATABASE_READ_LIMIT_MS)});
+ const client=(deps.createSupabaseClient??((u,k)=>createClient(u,k,{auth:{persistSession:false,autoRefreshToken:false},global:{fetch:limited}})))(url,key);
  return handleDirectoryOutcomeRequest(request,{secret,store:new SupabaseNexusResultStore(client),receipts:async(identityKey,queueId)=>{
   const {data,error}=await client.from('nexus_directory_work_receipt').select('policy_id,state,request_count,reserved_at,lease_until,next_attempt_at,completed_at')
    .eq('identity_key',identityKey).eq('queue_id',queueId).order('reserved_at',{ascending:false}).limit(10);

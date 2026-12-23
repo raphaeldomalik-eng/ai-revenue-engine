@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {handleDirectoryVerificationRequest} from '../src/nexus/source-discovery/continuous-directory-verification.ts';
-import {handleDirectoryOutcomeRequest,type DirectoryOutcomeOptions} from '../src/nexus/source-discovery/directory-outcome.ts';
+import {handleDirectoryOutcome,handleDirectoryOutcomeRequest,type DirectoryOutcomeOptions} from '../src/nexus/source-discovery/directory-outcome.ts';
 import {policyHash} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
 import {InMemoryNexusResultStore,sourceDiscoveryExecutionKey} from '../src/nexus/executor.ts';
 import {nexusSignatureFor} from '../src/nexus/transport.ts';
@@ -95,4 +95,16 @@ test('a real history write failure is reported INCOMPLETE, and a death before th
   const read=await(await outcome(dead.options.store,request(),async()=>[...rows])).json();
   assert.equal(read.outcome,expected);assert.equal(read.urlHistory,'UNKNOWN');
  }
+});
+
+test('a database that does not answer ends the outcome request with a refusal to retry',async()=>{
+ const hangs:typeof fetch=(_input,init)=>new Promise((_resolve,reject)=>{init?.signal?.addEventListener('abort',()=>reject(init.signal!.reason))});
+ const env={NEXT_PUBLIC_SUPABASE_URL:'https://database.example',SUPABASE_SECRET_KEY:'fixture-only',NEXUS_HMAC_SECRET:secret};
+ const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(Math.floor(Date.now()/1000));
+ const req=new Request('https://aire.example/api/integrations/nexus/directory-outcome',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body});
+ const started=Date.now();
+ const response=await handleDirectoryOutcome(req,env,{fetch:hangs,readLimitMs:200});
+ assert.equal(response.status,503);
+ assert.equal((await response.json()).code,'DIRECTORY_OUTCOME_UNAVAILABLE');
+ assert.ok(Date.now()-started<8_000);
 });
