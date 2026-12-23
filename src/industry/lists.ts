@@ -108,7 +108,13 @@ function tidy(text: string): string {
 // What a camera or a design tool calls a picture. It is never the name of anyone, wherever it is written.
 const FILE_NAME = /\.(?:jpe?g|png|gif|webp|svg|heic|avif|tiff?|bmp)$|^(?:img|dsc[fn]?|dcim|pxl|mvimg)[-_ ]?\d|^(?:photo|image|picture|artboard|asset|layer|frame|screenshot|screen shot|whatsapp image)[-_ ]*\(?\d|^untitled(?: design)?(?:[-_ ]*\(?\d+\)?)?$/i;
 
+// Names a camera, an editor or a web build gives a file: never an act. The lower-case asset rule is case-sensitive.
+const CAMERA_NAME = /^(?:_mg[-_ ]?\d|(?:press|promo)[-_ ]*(?:shot|photo|image|pic)(?:[-_ ]*\(?\d+\)?)?$|final[-_ ]?v?\d+$)|_(?:v\d+|final)$/i;
+const ASSET_NAME = /^(?=.*(?:^|[-_])(?:banner|header|hero|thumb(?:nail)?|slider?|bg|background|logo|final)(?:[-_]|$))[a-z0-9]+(?:[-_][a-z0-9]+)+$/;
+const HASH_NAME = /^(?=[a-f0-9-]*\d)(?=[a-f0-9-]*[a-f])[a-f0-9-]{12,}$/i;
+
 function plausibleName(value: string): boolean {
+  if (CAMERA_NAME.test(value) || ASSET_NAME.test(value) || HASH_NAME.test(value)) return false;
   if (value.length < 2 || value.length > 60 || !/[\p{L}\p{N}]/u.test(value)) return false;
   if (value.split(" ").length > 6) return false;
   // A code left undecoded means the name is not known.
@@ -170,7 +176,7 @@ function isSubheading(item: { name: string; entry: Entry }, page: URL): boolean 
 // A name the page cuts short is taken in full from the entry's own title, label or picture text, or not at all.
 function entryName(item: DomElement, entry: Entry): string | null {
   const full = [item.attrs.title, item.attrs["aria-label"], ...entry.links.flatMap((link) => link.labels), ...entry.images].filter((v): v is string => Boolean(v)).map(tidy);
-  const linked = new Set(entry.links.map((link) => slug(lastPart(link.href))).filter((part) => part.length > 1));
+  const linked = new Set(entry.links.map((link) => slug(lastPart(link.href).replace(/\.(?:html?|php|aspx?)$/i, ""))).filter((part) => part.length > 1));
   const pictured = entry.images.map((alt) => tidy(alt.trim().replace(/ (?:photo|image|logo|artwork|cover)$/i, ""))).filter((name) => linked.has(slug(name)));
   const candidates = [...[...entry.headings, ...entry.links.map((link) => link.text)].map(tidy), ...pictured, tidy(entry.text)];
   for (const candidate of candidates) {

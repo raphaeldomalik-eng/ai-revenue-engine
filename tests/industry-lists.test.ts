@@ -221,3 +221,12 @@ test("a release block under a third-level heading is not taken as a roster", () 
     }
   }
 });
+
+test("file names are never acts in headings or link text, and a picture label agrees with a .html address", () => {
+  const files = ["_MG_8812", "final_v2", "banner-home", "3f9a1c07be42d9aa", "Press Shot 2024"];
+  const items = (tag: string) => files.map((file, i) => `<li><${tag}><a href="/artists/act-${i}">${file}</a></${tag}></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${items("h3")}</ul>`), []);
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${items("span")}</ul>`), []);
+  const pictures = acts.map((act) => `<li><a href="/artists/${act.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html"><img alt="${act}"></a></li>`).join("");
+  assert.deepEqual(roster(`<h1>Roster</h1><ul>${pictures}</ul>`), acts);
+});
