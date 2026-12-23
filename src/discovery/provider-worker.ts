@@ -70,6 +70,7 @@ export async function runProviderDiscovery(item: WorkItem, deps: {
       ? { expansionBudgetId: item.expansion_budget_id, parentWorkId: item.id, depth: item.depth + 1, expansionMaxDepth: maxDepth }
       : null,
     claimLost: claim.claimLost,
+    confirmClaim: claim.confirm,
   });
   } finally { claim.release(); }
   const resultSummary = {

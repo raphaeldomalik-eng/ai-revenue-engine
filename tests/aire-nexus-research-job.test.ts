@@ -600,3 +600,49 @@ test("the claim is renewed while events are registered, and registration stops o
     }
   }
 });
+
+// Invented venue listing 520 gigs: registered in batches to the limit of 500. A crash after the first batch is finished
+// from the stored result, with nothing requested from the site again and nothing registered twice.
+test("events above 100 are registered in batches, and a crash between batches leaves no doubles", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const discovery = new DiscoveryStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const record = discovery.recordEvent.bind(discovery);
+  let calls = 0;
+  discovery.recordEvent = async (input) => {
+    if (++calls === 101) throw new Error("invented crash");
+    return record(input);
+  };
+  const events = Array.from({ length: 520 }, (_, index) => ({ "@context": "https://schema.org", "@type": "MusicEvent", name: `Invented Night ${index}`,
+    startDate: new Date(Date.UTC(2027, 0, 1 + index, 20)).toISOString(), location: { "@type": "Place", name: "Harbour Rooms" }, url: `/events/night-${index}` }));
+  const page = `<html><body><h1>Harbour Rooms</h1><script type="application/ld+json">${JSON.stringify(events)}</script></body></html>`;
+  let requests = 0;
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    requests += 1;
+    return new URL(String(input)).pathname === "/robots.txt" ? new Response("", { status: 404 }) : new Response(page, { headers: { "content-type": "text/html" } });
+  };
+  await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+  const resultStore = new InMemoryNexusResultStore();
+  const run = () => runPipelineWorker({
+    store, discovery, resultStore, workerId: "batch-worker", batchSize: 1, maxBatches: 1, acceptanceRun: "music-acceptance-1",
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} },
+  });
+  const count = async (sql: string) => Number((await rows(db, sql))[0].n);
+
+  const first = await run();
+  assert.equal(first.items[0]!.outcome, "RETRY", JSON.stringify(first.items));
+  assert.equal(await count("select count(*) as n from aire_discovery_event"), 100);
+  const asked = requests;
+
+  await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  const second = await run();
+  assert.equal(second.items[0]!.state, "SUCCEEDED", JSON.stringify(second.items));
+  assert.equal(requests, asked, "the stored result is used");
+  assert.equal(await count("select count(*) as n from aire_discovery_event"), 500);
+  assert.equal(await count("select count(distinct title) as n from aire_discovery_event"), 500);
+  assert.equal(await count("select count(*) as n from aire_discovery_relationship where relation = 'OCCURS_AT'"), 500);
+  const [item] = await rows(db, "select result_summary from aire_pipeline_work_item where state = 'SUCCEEDED'");
+  assert.equal(item.result_summary.events.truncatedEvents, 20);
+});

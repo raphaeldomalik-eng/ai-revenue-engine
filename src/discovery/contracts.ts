@@ -13,7 +13,9 @@ export const RELATIONS = ["OCCURS_AT", "PERFORMS_AT", "PROMOTES", "IS_OFFICIAL_S
 export type Relation = (typeof RELATIONS)[number];
 
 // Hard per-result ceilings: a single provider page or crawl result cannot flood the graph.
-export const MAX_EVENTS_PER_RESULT = 100;
+export const MAX_EVENTS_PER_RESULT = 500;
+// Events are registered in batches of this size, with the claim on the work asked for again between them.
+export const EVENT_BATCH_SIZE = 100;
 export const MAX_SUBJECTS_PER_RESULT = 40;
 
 export type DiscoverySeed = { label: string; url: string; entityType: "VENUE" | "CREATIVE_ENTITY" | "ORGANISATION"; roles?: string[]; businessType?: string | null };

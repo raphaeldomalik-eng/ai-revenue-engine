@@ -359,3 +359,12 @@ test("when it is unclear whether it is the same venue there is no address", () =
   assert.equal(onVenueSite("Harbour Rooms", "Otherville").officialUrl, null, "same name in another town");
   assert.equal(onVenueSite("Harbour Rooms", "Exampleton").officialUrl, "https://harbour-rooms.example/");
 });
+
+test("events past the first batch follow the same address rule", () => {
+  const night = (index: number, venueText: string) => ({ title: `Invented Night ${index}`, startAt: "2027-03-04T20:00:00Z", timePrecision: "DATE_TIME", timezone: null, performers: [], organiser: null, ticketUrl: null, venueText, venueLocality: null, venueCountryCode: null, sourceEventUrl: `https://harbour-rooms.example/events/${index}`, sourceExternalId: null, sourceFingerprint: `f${index}`, observedAt: "2026-12-23T00:00:00Z", eventStatus: null });
+  const { events } = normaliseFirstPartyEvents({ eventCandidates: Array.from({ length: 150 }, (_, i) => night(i, i === 149 ? "Quayside Hall" : "The Harbour Rooms")) } as any,
+    { originatingProduct: "prestige_nexus", scopeKey: null, market: "GB", workItemId: "w", resultRef: "result-ref", sourceSubject: { subjectKey: "ext:source", entityType: "VENUE", label: "The Harbour Rooms", locality: "Exampleton", sourceUrl: "https://harbour-rooms.example/" } } as any, "Europe/London");
+  assert.equal(events.length, 150);
+  assert.equal(events[148]!.venue!.officialUrl, "https://harbour-rooms.example/");
+  assert.equal(events[149]!.venue!.officialUrl, null);
+});

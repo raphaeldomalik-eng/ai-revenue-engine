@@ -100,7 +100,7 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
 export const readsListPages = (item: Pick<WorkItem, "originating_product" | "subject_entity_type">) =>
   item.originating_product === "prestige_nexus" && item.subject_entity_type !== "VENUE";
 
-async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary, claimLost: () => boolean): Promise<RegisterSummary | undefined> {
+async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result: ReturnType<typeof validateSourceDiscoveryResult>, resultRef: string, expansion: ExpansionSummary, claim: { claimLost: () => boolean; confirm: () => Promise<void> }): Promise<RegisterSummary | undefined> {
   if (!deps.discovery || !result.eventCandidates.length) return undefined;
   const market = typeof item.payload.marketScope === "string" ? item.payload.marketScope : "GB";
   const context = {
@@ -126,7 +126,8 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
     discovery: deps.discovery,
     events,
     context,
-    claimLost,
+    claimLost: claim.claimLost,
+    confirmClaim: claim.confirm,
     // Performer sites the crawl expansion already routed are linked, not routed a second time.
     knownPerformerSubjects: new Map((expansion.performerSubjects ?? []).map((entry) => [entry.performer, entry.subjectKey])),
     expansion: item.expansion_budget_id && item.depth < maxDepth
@@ -219,7 +220,7 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     stage = { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef };
     await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
-    const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion, claim.claimLost);
+    const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion, claim);
     const industry = await processIndustry(item, deps, result, resultRef, documents);
     const industryFound = Boolean(industry && "mentions" in industry && industry.mentions > 0);
     const evidenceFound = summary.identityFacts + summary.publicContacts + summary.venueFacts + summary.eventCandidates > 0 || industryFound;

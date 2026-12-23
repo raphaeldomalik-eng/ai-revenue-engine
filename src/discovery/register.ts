@@ -11,7 +11,7 @@ import type { EntityType } from "../pipeline/contracts.ts";
 import { intakeObservation, type ExpansionContext, type IntakeResult } from "../pipeline/intake.ts";
 import type { PipelineStore } from "../pipeline/store.ts";
 import {
-  MAX_EVENTS_PER_RESULT, MAX_SUBJECTS_PER_RESULT, occurrenceKeys, sha, slug,
+  EVENT_BATCH_SIZE, MAX_EVENTS_PER_RESULT, MAX_SUBJECTS_PER_RESULT, occurrenceKeys, sha, slug,
   type DiscoveryContext, type NormalisedEvent, type Relation,
 } from "./contracts.ts";
 import type { DiscoveryStore } from "./store.ts";
@@ -56,6 +56,8 @@ export async function registerEvents(params: {
   knownPerformerSubjects?: ReadonlyMap<string, string>;
   /** True once the worker no longer holds the item: whoever holds it registers the same result, so this one stops. */
   claimLost?: () => boolean;
+  /** Asked between batches; it throws when another worker may hold the item. */
+  confirmClaim?: () => Promise<void>;
 }): Promise<RegisterSummary> {
   const { store, discovery, context } = params;
   const summary: RegisterSummary = {
@@ -64,6 +66,8 @@ export async function registerEvents(params: {
     subjects: { routed: 0, replayed: 0, duplicates: 0, spawned: 0, held: 0, stopped: 0, deferred: 0, truncated: 0 },
   };
   const routedSubjects = new Map<string, string>();
+  // Distinct subjects past the cap: one venue named on 200 events is one subject left out.
+  const overCap = new Set<string>();
   const known = new Map([...(params.knownPerformerSubjects ?? new Map<string, string>())].map(([name, key]) => [slug(name), key]));
   // An artist's own site is the performer: link its events to the crawled subject itself.
   if (context.sourceSubject?.entityType === "CREATIVE_ENTITY" && context.sourceSubject.label) {
@@ -75,7 +79,7 @@ export async function registerEvents(params: {
     const existing = routedSubjects.get(spec.key);
     if (existing) return existing;
     if (routedSubjects.size >= MAX_SUBJECTS_PER_RESULT) {
-      summary.subjects.truncated += 1;
+      summary.subjects.truncated = overCap.add(spec.key).size;
       return spec.key;
     }
     // Without a budget an official site is recorded as a secondary mention: no unbounded new root.
@@ -111,7 +115,8 @@ export async function registerEvents(params: {
     summary.relationships += 1;
   };
 
-  for (const event of params.events.slice(0, MAX_EVENTS_PER_RESULT)) {
+  for (const [index, event] of params.events.slice(0, MAX_EVENTS_PER_RESULT).entries()) {
+    if (index && index % EVENT_BATCH_SIZE === 0) await params.confirmClaim?.();
     if (params.claimLost?.()) throw Object.assign(new Error("AIRE_PIPELINE_LEASE_LOST"), { code: "AIRE_PIPELINE_LEASE_LOST" });
     const keys = occurrenceKeys(event);
     if (!keys.length || !event.venue) {
