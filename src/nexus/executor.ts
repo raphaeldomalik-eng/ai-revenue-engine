@@ -30,7 +30,9 @@ export type ProviderResult = { provider: ProviderAllowance; purpose: string; fac
 export type ResearchExecutorOptions = { estimatedCosts?: Partial<Record<ProviderAllowance, number>>; now?: () => string; googlePlaces?: typeof searchGooglePlaces; googlePlaceDetails?: typeof getGooglePlaceDetails; googlePlacesEvidenceStore?: GooglePlacesEvidenceStore; onGooglePlacesCallTelemetry?: (telemetry: GooglePlacesCallTelemetry) => void | Promise<void>; companiesHouse?: typeof searchCompaniesHouse; publicWeb?: (input: { request: ResearchRequest; context: ResearchContext }) => Promise<ProviderResult>; openAI?: typeof researchCompany };
 export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHost?: ResolveHost; now?: () => string; documentCache?: DocumentCache; profiles?: CrawlInput["profiles"]; renderAdapter?: CrawlInput["renderAdapter"]; renderPolicy?: CrawlInput["renderPolicy"]; renderTourWidgets?: boolean; listPages?: boolean; userAgent?: string; politeness?: CrawlInput["politeness"]; sleep?: (ms: number) => Promise<void>; allowedHosts?: string[]; onCrawlObservability?: (observability: CrawlObservability) => void | Promise<void>;
   /** AIRE-local: hands the pages this crawl fetched to in-process extractors (no extra request, not part of the result contract). */
-  onDocuments?: (documents: CrawlOutput["documents"]) => void };
+  onDocuments?: (documents: CrawlOutput["documents"]) => void;
+  /** AIRE-local: the pipeline worker's claim on this work. Once lost the crawl stops and nothing is stored. */
+  claimLost?: () => boolean };
 
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
@@ -205,6 +207,10 @@ export function boundStoredCrawlWarnings<T>(value: T): T {
   };
   return walk(value) as T;
 }
+// Whoever holds the work now will read the site and store its own result, so this read leaves nothing behind.
+function stillClaimed(options: SourceDiscoveryExecutorOptions) {
+  if (options.claimLost?.()) throw Object.assign(new Error("AIRE_PIPELINE_LEASE_LOST"), { code: "AIRE_PIPELINE_LEASE_LOST" });
+}
 export async function executeSourceDiscoveryRequest(input: unknown, options: SourceDiscoveryExecutorOptions = {}, store: NexusResultStore = new InMemoryNexusResultStore()) {
   const request = validateSourceDiscoveryRequest(input);
   const emailGoal = venueEmailAcquisitionRequested(request);
@@ -247,6 +253,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       renderPolicy: options.renderPolicy,
       renderTourWidgets: options.renderTourWidgets === true,
       listPages: options.listPages === true,
+      claimLost: options.claimLost,
       userAgent: options.userAgent,
       politeness: options.politeness,
       sleep: options.sleep,
@@ -266,9 +273,11 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       crawl: { status: "FAILED", warnings: boundCrawlWarnings([error instanceof Error ? error.message : "Source discovery failed safely."]), requestCount: 0, pageCount: 0, bytesRead: 0, redirects: 0, blockedCount: 1, retryable: true, emailOutcome: emailGoal ? "TRANSIENT_FAILURE" : "EMAIL_NOT_REQUESTED", evidenceManifest: { version: 1, attemptedRequests: 0, requests: [], requestsOmitted: 0, unrecordedRequests: 0, pages: [] } },
       identityFacts: [], publicContacts: [], venueFacts: [], imageCandidates: [], eventCandidates: [], evidenceRefs: [], guideEmailReady: false,
     });
+    stillClaimed(options);
     await store.set(versionedKey, result);
     return result;
   }
+  stillClaimed(options);
   options.onDocuments?.(crawl.documents);
   const venueDirectory = request.originatingProduct === "event_suite_resources" && requestedExtractors.includes("VENUE_FACTS") && requestedExtractors.includes("IDENTITY");
   const extracted = extractFromFetchedDocuments(crawl.documents, requestedExtractors, venueName);

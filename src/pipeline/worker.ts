@@ -26,6 +26,8 @@ export type WorkerDeps = {
   resultStore: NexusResultStore;
   // How often the claim on an item is renewed while its website is being read. Default: a third of the lease.
   heartbeatMs?: number;
+  // The longest one read may hold its item. Default: LONGEST_HELD_MS.
+  longestReadMs?: number;
   executorOptions?: SourceDiscoveryExecutorOptions;
   // Defaults to the existing Nexus source-discovery executor; injectable for offline replay tests.
   executeSourceDiscovery?: typeof executeSourceDiscoveryRequest;
@@ -176,18 +178,22 @@ async function processIndustry(item: WorkItem, deps: WorkerDeps, result: ReturnT
 }
 
 // A read can outlast the lease (many slow requests). Without renewal a second RUN would claim the same item and visit
-// the site while the first was still reading it. Renewal stops after 30 minutes so a hung read cannot keep an item.
-const LONGEST_HELD_MS = 30 * 60_000;
+// the site while the first was still reading it. A read stops once its claim is lost: refused at renewal, not renewed
+// for a whole lease, or held for the longest a read may take.
+export const LONGEST_HELD_MS = 30 * 60_000;
 
-async function holdingLease<T>(work: () => Promise<T>, renew: () => Promise<unknown>, everyMs: number): Promise<T> {
+function holdLease(renew: () => Promise<unknown>, leaseMs: number, everyMs: number, longestMs: number) {
   const started = Date.now();
+  let renewed = started, lost = false;
   const beat = setInterval(() => {
-    if (Date.now() - started > LONGEST_HELD_MS) clearInterval(beat);
-    else renew().catch(() => {}); // a lost lease is reported by the next checkpoint
+    if (Date.now() - started > longestMs) { lost = true; clearInterval(beat); return; }
+    renew().then(() => { renewed = Date.now(); }, (error) => { if ((error as { code?: string }).code === "AIRE_PIPELINE_LEASE_LOST") lost = true; });
   }, Math.max(5, everyMs));
-  try { return await work(); } finally { clearInterval(beat); }
+  return {
+    claimLost: () => lost || Date.now() - renewed > leaseMs || Date.now() - started > longestMs,
+    release: () => clearInterval(beat),
+  };
 }
-
 async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: string, leaseSeconds: number): Promise<{ outcome: WorkOutcome; replayed: boolean; expansion?: ExpansionSummary; events?: RegisterSummary; industry?: IndustrySummary | { failed: string } }> {
   const now = deps.now?.() ?? new Date();
   const request = sourceDiscoveryRequestFor(item, now);
@@ -198,13 +204,13 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
 
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
   let documents: FetchedDocument[] = [];
-  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
-  const result = validateSourceDiscoveryResult(await holdingLease(
-    () => execute(request, executorOptions, deps.resultStore),
+  const claim = holdLease(
     () => deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed }, leaseSeconds),
-    deps.heartbeatMs ?? (leaseSeconds * 1000) / 3,
-  ));
-  // A replayed result made no new requests; charging it again would double count.
+    leaseSeconds * 1000, deps.heartbeatMs ?? (leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS,
+  );
+  const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.claimLost, onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
+  let result: ReturnType<typeof validateSourceDiscoveryResult>;
+  try { result = validateSourceDiscoveryResult(await execute(request, executorOptions, deps.resultStore)); } finally { claim.release(); }  // A replayed result made no new requests; charging it again would double count.
   const usage = replayed ? ZERO_USAGE : { requests: result.crawl.requestCount, pages: result.crawl.pageCount, bytes: result.crawl.bytesRead ?? 0, costMicroUsd: 0 };
   const summary = {
     crawlStatus: result.crawl.status,

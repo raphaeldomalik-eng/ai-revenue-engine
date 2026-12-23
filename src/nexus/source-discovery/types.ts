@@ -202,6 +202,8 @@ export type CrawlInput = {
   venueName?: string;
   /** Non-venue music research only: also plan the source's roster, line-up and release pages. */
   listPages?: boolean;
+  /** True once the caller no longer holds the work being crawled: no further request or render is started. */
+  claimLost?: () => boolean;
   /**
    * Path-prefix scope (HTTPS URL ending in "/") for a venue page on a multi-property operator website. Every static,
    * rendered, redirected and seeded page must stay under it, apart from operator-shared contact/brochure/terms pages

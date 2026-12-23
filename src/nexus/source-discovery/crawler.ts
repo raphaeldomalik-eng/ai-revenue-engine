@@ -242,6 +242,8 @@ async function networkRequest(ctx: Ctx, url: string, accept: string, maxBytes: n
       // Recheck after the origin queue: another request may have just observed this exact URL.
       const held = await terminalSnapshot(ctx, url);
       if (held) { ctx.stats.requestCount -= 1; return held; }
+      // Checked after the origin queue, immediately before the site is contacted.
+      if (ctx.input.claimLost?.()) { ctx.stats.requestCount -= 1; throw new CrawlRefusal("The claim on this work was lost; no further request is made.", "TERMINAL"); }
       if (!ctx.fetchImpl) {
         const response = await fetchPinned({ url, resolveHost: ctx.resolveHost, userAgent: ctx.userAgent, accept, maxBytes, timeoutMs: ctx.budget.timeoutMs, headers, skipBodyStatuses: [404, 410], refuseContentType: refuseByHeaders });
         return retainTerminalSnapshot(ctx, url, { status: response.status, headers: response.headers, bytes: new Uint8Array(await response.arrayBuffer()) });
@@ -587,6 +589,7 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   if ((!assessment.shell || hydrationAdequate) && !needsTourWidgetRender) return enriched;
   const adapter = ctx.input.renderAdapter;
   const policy = ctx.input.renderPolicy ?? DEFAULT_RENDER_POLICY;
+  if (ctx.input.claimLost?.()) return enriched;
   if (!adapter || renderedSoFar.count >= policy.maxRenderedPages || ctx.stats.requestCount >= ctx.budget.maxRequests) {
     ctx.obs.renderNeededButUnavailable.push(document.url);
     ctx.stats.warnings.push(adapter

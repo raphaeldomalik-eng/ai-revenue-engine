@@ -496,3 +496,36 @@ test("after a crash mid-read the lease expires and the site is read again", asyn
   assert.equal(again?.id, dead.id);
   assert.equal(again?.attempt_count, 2);
 });
+
+// The real crawl with an invented site: once the claim is lost nothing more is requested and nothing is stored.
+test("a read whose claim is taken over, or that runs too long, stops and stores nothing", async () => {
+  for (const how of ["taken over", "too long"] as const) {
+    const db = await createPreviewDatabase();
+    await db.query("select set_config('app.preview_role','service_role',false)");
+    await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+    const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+    const resultStore = new InMemoryNexusResultStore();
+    const stored: string[] = [];
+    const set = resultStore.set.bind(resultStore);
+    resultStore.set = async (key, value) => { stored.push(key); await set(key, value); };
+    const asked: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      asked.push(url.pathname);
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      // While the first page is being read another worker takes the item, or time passes.
+      if (how === "taken over") await db.exec("update aire_pipeline_work_item set lease_owner = 'another-worker' where state = 'LEASED'");
+      await new Promise((resolve) => setTimeout(resolve, how === "too long" ? 2500 : 400));
+      return new Response('<html><body><h1>Harbour Rooms</h1><a href="/events">Events</a><a href="/contact">Contact</a></body></html>', { headers: { "content-type": "text/html" } });
+    };
+    await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+    const report = await runPipelineWorker({
+      store, resultStore, workerId: "slow-worker", batchSize: 1, maxBatches: 1, acceptanceRun: "music-acceptance-1",
+      executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} },
+      heartbeatMs: 20, ...(how === "too long" ? { longestReadMs: 1500 } : {}),
+    });
+    assert.equal(report.items[0]!.leaseLost, true, `${how}: ${JSON.stringify(report.items)}`);
+    assert.deepEqual(asked.filter((path) => path !== "/robots.txt"), ["/"], how);
+    assert.deepEqual(stored.filter((key) => !key.startsWith("terminal-url:")), [], how);
+  }
+});
