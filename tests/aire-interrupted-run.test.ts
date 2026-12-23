@@ -97,3 +97,24 @@ test("a read stopped before its page facts were ever kept is held, not reported 
   assert.equal(cut.held.events.length, 3);
   assert.equal(cut.held.facts.length, 0);
 });
+
+test("a gig listed only by a street address is kept, with the text as written and no venue made of it", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc);
+  const night = { "@context": "https://schema.org", "@type": "MusicEvent", name: "Invented Night", startDate: "2027-03-04T20:00:00Z", location: { "@type": "Place", name: "23 Quay Street, Exampleton" }, performer: { "@type": "MusicGroup", name: "Marsh Lights" }, url: "/events/night" };
+  const fetchImpl = async (input: RequestInfo | URL) => new URL(String(input)).pathname === "/"
+    ? new Response(`<html><body><h1>Lantern Promotions</h1><script type="application/ld+json">${JSON.stringify([night])}</script></body></html>`, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  await intakeObservation({ idempotencyKey: "street-address-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Promotions",
+    externalRefs: [], sourceUrl: "https://lantern-promotions.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["PROMOTER"], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"PROMOTER"}'::jsonb`);
+  await runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore: new InMemoryNexusResultStore(), workerId: "address-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const all = async (sql: string) => (await db.query<any>(sql)).rows;
+  assert.deepEqual(await all("select venue_label, venue_subject_key, locality from aire_discovery_event"), [{ venue_label: "23 Quay Street, Exampleton", venue_subject_key: null, locality: null }]);
+  assert.deepEqual(await all("select label from aire_industry_entity where kind = 'VENUE'"), []);
+  assert.deepEqual(await all("select subject_label from aire_pipeline_observation where subject_entity_type = 'VENUE'"), []);
+  await db.close();
+});

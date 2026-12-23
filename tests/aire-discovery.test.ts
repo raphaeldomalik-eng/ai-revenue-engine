@@ -1,4 +1,5 @@
-import { normaliseFirstPartyEvents } from "../src/discovery/first-party.ts";
+import { isStreetAddress } from "../src/discovery/contracts.ts";
+import { isSameVenue, normaliseFirstPartyEvents } from "../src/discovery/first-party.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -367,4 +368,35 @@ test("events past the first batch follow the same address rule", () => {
   assert.equal(events.length, 150);
   assert.equal(events[148]!.venue!.officialUrl, "https://harbour-rooms.example/");
   assert.equal(events[149]!.venue!.officialUrl, null);
+});
+
+test("another venue named on a site gets no town from the site, only what the listing states", () => {
+  assert.equal(onVenueSite("Quayside Hall").locality, null);
+  assert.equal(onVenueSite("Quayside Hall", "Otherville").locality, "Otherville");
+  assert.equal(onVenueSite("The Harbour Rooms").locality, "Exampleton");
+  assert.equal(onVenueSite(null).locality, "Exampleton");
+});
+
+test("a town inside the name is another place; a street, postcode or the venue's own town is not", () => {
+  for (const other of ["Harbour Rooms, Otherville", "The Harbour Rooms - Otherville", "Harbour Rooms, Otherville OT1 2AB", "Harbour Rooms, 12 Quay Street, Otherville"]) {
+    assert.equal(onVenueSite(other).officialUrl, null, other);
+  }
+  for (const same of ["Harbour Rooms, Exampleton", "Harbour Rooms, 12 Quay Street, Exampleton EX1 2AB", "Harbour Rooms, EX1 2AB"]) {
+    assert.equal(onVenueSite(same).officialUrl, "https://harbour-rooms.example/", same);
+  }
+});
+
+test("a venue whose own name sounds like a room is itself on its own site", () => {
+  for (const name of ["The Cellar", "The Loft", "The Garden Room", "The Stage"]) {
+    assert.equal(isSameVenue(name, name), true, name);
+    assert.equal(isSameVenue(`${name}, 3 Quay Street`, name), true, name);
+    assert.equal(isSameVenue(`${name}, Otherville`, name), false, name);
+  }
+  assert.equal(isSameVenue("Crown Stage", "The Crown"), false);
+  assert.equal(isSameVenue("Cellar Bar", "The Cellar"), false);
+});
+
+test("a listing that gives only a street address names no venue", () => {
+  for (const address of ["23 Quay Street", "23 Penlline Road, Whitchurch, CF14 2AA Cardiff, United Kingdom", "12-14 High St, Exampleton", "7, Harbour Lane", "EX1 2AB"]) assert.equal(isStreetAddress(address), true, address);
+  for (const name of ["100 Club", "The 100 Club", "O2 Academy", "Abbey Road Studios", "229 The Venue", "Quayside Hall, 2 Quay Street", "Harbour Rooms"]) assert.equal(isStreetAddress(name), false, name);
 });

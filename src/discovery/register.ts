@@ -11,7 +11,7 @@ import type { EntityType } from "../pipeline/contracts.ts";
 import { intakeObservation, type ExpansionContext, type IntakeResult } from "../pipeline/intake.ts";
 import type { PipelineStore } from "../pipeline/store.ts";
 import {
-  EVENT_BATCH_SIZE, MAX_EVENTS_PER_RESULT, MAX_SUBJECTS_PER_RESULT, occurrenceKeys, sha, slug,
+  EVENT_BATCH_SIZE, MAX_EVENTS_PER_RESULT, MAX_SUBJECTS_PER_RESULT, isStreetAddress, occurrenceKeys, sha, slug,
   type DiscoveryContext, type NormalisedEvent, type Relation,
 } from "./contracts.ts";
 import type { DiscoveryStore } from "./store.ts";
@@ -129,7 +129,9 @@ export async function registerEvents(params: {
 
     // Venue: the crawled venue itself, or a venue named by the provider / another site.
     const venue = event.venue;
-    const venueKey = venue.subjectKey && context.sourceSubject?.subjectKey === venue.subjectKey
+    // Only a street address: the event keeps the text as written and no venue is identified or created from it.
+    const unidentified = !venue.providerId && isStreetAddress(venue.label);
+    const venueKey = unidentified ? "" : venue.subjectKey && context.sourceSubject?.subjectKey === venue.subjectKey
       ? venue.subjectKey
       : await route({
         key: venue.providerId ? `ext:${(venue.provider ?? "provider").toLowerCase()}:${venue.providerId.toLowerCase()}` : `name:venue:${slug(venue.label)}:${slug(venue.locality) || "any"}`,

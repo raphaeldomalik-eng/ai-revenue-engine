@@ -56,25 +56,35 @@ const OCCASION_SUFFIX = /[\s,;:–—-]+(?:on\s+)?(?:christmas(?: eve| day)?|box
 // Words that name part of a building, and words that name what kind of place it is.
 const PART_WORDS = new Set("main upstairs downstairs back front function room rooms bar lounge stage cellar basement loft garden suite studio auditorium at in the".split(" "));
 const PLACE_WORDS = new Set("memorial social club hall venue theatre arms inn pub concert".split(" "));
+const STREET_WORD = /\b(?:street|road|lane|avenue|way|place|square|drive|close|terrace|row|hill|gate|quay|parade|crescent|court|walk)\b/i;
 const venueWords = (name: string) => name.toLowerCase().replace(/['\u2018\u2019`]/g, "").replace(/&/g, " and ").split(/[^\p{L}\p{N}]+/u).filter(Boolean).filter((word, i) => i > 0 || word !== "the");
 
 /**
  * Is the venue a listing names the venue whose site it is on? Only then may it take that site as its official address,
  * so anything unclear is "no": the same name however it is spaced or punctuated, or that name with a room of it.
  */
-export function isSameVenue(named: string, siteName: string): boolean {
+export function isSameVenue(named: string, siteName: string, siteLocality: string | null = null): boolean {
   const own = venueWords(siteName.split(",")[0]!);
-  // "Upstairs, Harbour Rooms" and "Harbour Rooms - Main Room": leading segments that only name a room are passed over.
-  const segment = named.split(/,|\s[-–—|]\s|\|/).map(venueWords).find((words) => words.some((word) => !PART_WORDS.has(word)));
+  const parts = named.split(/,|\s[-–—|]\s|\|/).map((text) => ({ text, words: venueWords(text) }));
+  const onlyRoom = (words: string[]) => words.every((word) => PART_WORDS.has(word));
+  const exact = (words: string[]) => words.join("") === own.join("");
+  // The venue's own name comes first, so one called "The Cellar" is itself. Then leading segments that only name a room
+  // are passed over: "Upstairs, Harbour Rooms".
+  const index = parts.findIndex(({ words }) => words.length > 0 && (exact(words) || !onlyRoom(words)));
+  const segment = parts[index]?.words;
   if (!own.length || !segment) return false;
-  if (segment.join("") === own.join("")) return true;
+  // Anything after the name that is not a room, a street, a postcode or this venue's town may be another place.
+  const town = venueWords(siteLocality ?? "").join("");
+  const elsewhere = parts.slice(index + 1).some(({ text, words }) => !onlyRoom(words) && !STREET_WORD.test(text)
+    && !words.every((word) => /\d/.test(word)) && !(town && words.join("").includes(town)));
+  if (elsewhere) return false;
+  if (exact(segment)) return true;
   const [short, long] = segment.length < own.length ? [segment, own] : [own, segment];
   const at = long.findIndex((_, i) => short.every((word, j) => long[i + j] === word));
-  // A listing that drops words from the site's own name must still say enough: "Harbour" is not "Harbour Rooms".
-  if (at < 0 || (short === segment && short.length < 2)) return false;
+  // One word in common is not enough: "Harbour" is not "Harbour Rooms", nor "The Crown" its "Crown Stage".
+  if (at < 0 || short.length < 2) return false;
   const extra = [...long.slice(0, at), ...long.slice(at + short.length)];
-  // "Victoria Hall" and "Victoria Theatre" share a word, not a building: a place word counts only beside a longer name.
-  return extra.every((word) => PART_WORDS.has(word) || (short.length > 1 && PLACE_WORDS.has(word)));
+  return extra.every((word) => PART_WORDS.has(word) || PLACE_WORDS.has(word));
 }
 
 /** "The Act at The Venue Concert Room" bills "The Act": the tail names a room of the venue already known. */
@@ -160,7 +170,7 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
     if (artistSite && subject?.label && performers[0] && performers[0].name === subject.label) performers[0].officialUrl = subject.sourceUrl;
     // A venue named on this site is this venue only when the name says so and the town does not say otherwise.
     const townDiffers = Boolean(candidate.venueLocality && subject?.locality && venueWords(candidate.venueLocality).join("") !== venueWords(subject.locality).join(""));
-    const ownVenue = venueSite && (!candidate.venueText || (Boolean(subject?.label) && isSameVenue(candidate.venueText, subject!.label!) && !townDiffers));
+    const ownVenue = venueSite && (!candidate.venueText || (Boolean(subject?.label) && isSameVenue(candidate.venueText, subject!.label!, subject!.locality) && !townDiffers));
     events.push({
       sourceKind: "FIRST_PARTY",
       provider: "PUBLIC_WEB",
@@ -173,7 +183,8 @@ export function normaliseFirstPartyEvents(result: DiscoveryResult, context: Disc
       venue: venueLabel ? {
         label: venueLabel.slice(0, 300),
         subjectKey: venueSite && (!candidate.venueText || candidate.venueText === subject?.label) ? subject!.subjectKey : null,
-        locality: candidate.venueLocality ?? (venueSite ? subject?.locality ?? null : null),
+        // A place is never inferred: another venue named here gets only the town the listing states.
+        locality: candidate.venueLocality ?? (ownVenue ? subject?.locality ?? null : null),
         // Only what the page named; the scope market is where we looked, not where the venue is.
         countryCode: candidate.venueCountryCode ?? null,
         postalCode: null,

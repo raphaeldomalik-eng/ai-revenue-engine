@@ -9,6 +9,7 @@
 // contributes its business domain only, and only as weak evidence.
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
+import { isStreetAddress } from "../discovery/contracts.ts";
 import { inferPerformersFromEventTitle, namedPerformers } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
 import {
@@ -420,7 +421,7 @@ export function extractIndustryMentions(params: {
       if (organiser && organiser.length >= 3) {
         link(party(organiser, "ORGANISATION", [sourceKind === "ORGANISATION" ? "EVENT_ORGANISER" : "PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
       }
-    } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
+    } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3 && !isStreetAddress(event.venueText)) {
       link(party(cleanName(event.venueText), "VENUE", ["VENUE"], { locality: event.venueLocality ?? null }), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
     }
   }
@@ -436,7 +437,7 @@ export function extractIndustryMentions(params: {
     let listings = 0;
     for (const event of params.result.eventCandidates.slice(0, MAX_PROMOTER_LISTINGS)) {
       if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
-      const venue = event.venueText ? venueFromListing(event.venueText, sourceLabel) : null;
+      const venue = event.venueText && !isStreetAddress(event.venueText) ? venueFromListing(event.venueText, sourceLabel) : null;
       if (!venue) continue;
       const url = event.sourceEventUrl || event.sourcePageUrl || source.sourceUrl;
       const when = typeof event.startAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(event.startAt) ? ` on ${event.startAt.slice(0, 10)}` : "";

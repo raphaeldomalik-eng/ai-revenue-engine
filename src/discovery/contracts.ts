@@ -201,3 +201,13 @@ export function scopeFromRow(row: Record<string, unknown>): DiscoveryScope {
     maxProviderPages: row.max_provider_pages ?? row.maxProviderPages, seeds: row.seeds, expansion: row.expansion, enabled: row.enabled,
   });
 }
+
+const HOUSE_NUMBER = /^\d+[a-z]?(?:\s*[-–/]\s*\d+[a-z]?)?$/i;
+const NUMBERED_STREET = /^\d+[a-z]?(?:\s*[-–/]\s*\d+[a-z]?)?\s+(?:[\p{L}'’.-]+\s+){0,4}(?:street|road|lane|avenue|way|place|square|drive|close|terrace|row|hill|gate|quay|parade|crescent|court|walk|st|rd|ave)\.?$/iu;
+const UK_POSTCODE = /^[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}$/i;
+
+/** A listing that gives only a street address names no venue: "23 Quay Street, Exampleton". */
+export function isStreetAddress(place: string): boolean {
+  const [first = "", second = ""] = place.split(",").map((part) => part.trim());
+  return NUMBERED_STREET.test(HOUSE_NUMBER.test(first) ? `${first} ${second}` : first) || UK_POSTCODE.test(first);
+}
