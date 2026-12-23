@@ -1,7 +1,7 @@
 // Every page here is invented.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { listPageKind, readListedNames, withTimeLimit } from "../src/industry/lists.ts";
+import { JOB_TIME_LIMIT_MS, PAGE_TIME_LIMIT_MS, listPageKind, readListedNames, readListedNamesFromPages, withTimeLimit } from "../src/industry/lists.ts";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 
 const page = (body: string) => `<html><head><title>Invented Agency</title></head><body>${body}</body></html>`;
@@ -130,4 +130,27 @@ test("the hard time limit stops a pattern part way through and returns nothing",
   assert.equal(withTimeLimit(() => String(/^(a+)+$/.test(`${"a".repeat(40)}!`)), "stopped", 200), "stopped");
   assert.ok(Date.now() - started < 5_000);
   assert.equal(withTimeLimit(() => "done", "stopped", 200), "done");
+});
+
+test("a class on the page body does not switch off the staff and sponsor checks", () => {
+  for (const cls of ["has-menu", "filters-enabled", "facet page"]) {
+    for (const heading of ["Our Team", "Our sponsors"]) {
+      const html = `<html class="${cls}"><body class="${cls}"><h2>${heading}</h2>${items(people)}</body></html>`;
+      assert.deepEqual(readListedNames({ url: "https://agency.example/roster", body: html }), [], `${cls} ${heading}`);
+    }
+  }
+});
+
+test("the pages of one job share one time limit, and pages after it give no list", () => {
+  let clock = 0;
+  const limits: number[] = [];
+  const slow = (input: { url: string }, limitMs = PAGE_TIME_LIMIT_MS) => {
+    limits.push(limitMs);
+    clock += limitMs;
+    return [{ kind: "roster" as const, name: input.url, url: null, sourceUrl: input.url }];
+  };
+  const found = readListedNamesFromPages(Array.from({ length: 30 }, (_, i) => ({ url: `https://agency.example/roster?${i}`, body: "" })), () => clock, slow);
+  assert.equal(clock, JOB_TIME_LIMIT_MS);
+  assert.deepEqual(limits, [1_500, 1_500, 1_500, 500]);
+  assert.equal(found.length, 4);
 });

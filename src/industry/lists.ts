@@ -228,7 +228,8 @@ function headingsBefore(root: DomElement): Map<DomElement, DomElement> {
   let current: DomElement | null = null;
   const visit = (node: DomElement, inMenu: boolean) => {
     if (current) before.set(node, current);
-    const menu = inMenu || node.tag === "nav" || /\b(?:menu|filters?|facets?)\b/i.test(capped(node.attrs.class));
+    // A class on the page body describes the page, not a menu: it must not switch the heading checks off.
+    const menu = inMenu || node.tag === "nav" || (node.tag !== "body" && node.tag !== "html" && /\b(?:menu|filters?|facets?)\b/i.test(capped(node.attrs.class)));
     if (/^h[1-4]$/.test(node.tag) && !menu) current = node;
     for (const child of node.children) if (child.type === "element") visit(child, menu);
   };
@@ -248,8 +249,21 @@ export function withTimeLimit<T>(work: () => T, fallback: T, limitMs: number): T
   }
   return result;
 }
-export function readListedNames(document: { url: string; body?: string | null }): ListedName[] {
-  return withTimeLimit(() => readPage(document), [], PAGE_TIME_LIMIT_MS);
+export function readListedNames(document: { url: string; body?: string | null }, limitMs = PAGE_TIME_LIMIT_MS): ListedName[] {
+  return withTimeLimit(() => readPage(document), [], limitMs);
+}
+
+/** All the pages of one job share one time limit. Once it is spent the remaining pages give no list. */
+export const JOB_TIME_LIMIT_MS = 5_000;
+export function readListedNamesFromPages(pages: Array<{ url: string; body?: string | null }>, now: () => number = Date.now, read = readListedNames): ListedName[] {
+  const deadline = now() + JOB_TIME_LIMIT_MS;
+  const found: ListedName[] = [];
+  for (const page of pages) {
+    const left = Math.floor(deadline - now());
+    if (left < 1) break;
+    found.push(...read(page, Math.min(left, PAGE_TIME_LIMIT_MS)));
+  }
+  return found;
 }
 
 function readPage(document: { url: string; body?: string | null }): ListedName[] {

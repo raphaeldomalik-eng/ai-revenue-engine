@@ -16,7 +16,7 @@ import {
   type Assertion, type ExtractionResult, type IndustryKind, type IndustryMention, type IndustryRole, type PartyRef, type Relation, type Strength,
 } from "./contracts.ts";
 import { listeningIdentifiersFrom } from "./listening.ts";
-import { MAX_LISTED_NAMES, readListedNames } from "./lists.ts";
+import { MAX_LISTED_NAMES, readListedNamesFromPages } from "./lists.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
 export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null };
@@ -473,9 +473,9 @@ export function extractIndustryMentions(params: {
     ? params.documents.slice(0, 30).filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost).map((d) => ({ url: d.url, body: d.body ?? "" }))
     : [];
   const listening = listeningIdentifiersFrom(ownPages);
-  const read = sourceKind === "VENUE" ? [] : params.documents.slice(0, 30)
+  const read = sourceKind === "VENUE" ? [] : readListedNamesFromPages(params.documents.slice(0, 30)
     .filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost)
-    .flatMap((d) => readListedNames({ url: d.url, body: d.body }));
+    .map((d) => ({ url: d.url, body: d.body })));
   const profile = { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) };
   // The stored extraction has a hard size limit in the database. Listed names take only the room that is left, so
   // adding them can never make a record that would have been stored fail to store. Indented JSON over-counts.
