@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { crawlVerifiedSource } from "../src/nexus/source-discovery/crawler.ts";
 import { readsListPages } from "../src/pipeline/worker.ts";
+import { readListedNames } from "../src/industry/lists.ts";
 
 const page = (title: string, body: string) => `<html><head><title>${title}</title></head><body>${body}</body></html>`;
 const list = (items: string[]) => `<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul>`;
@@ -72,4 +73,32 @@ test("pages behind a roster or news index are opened ahead of other links, insid
   } as never);
   assert.ok(opened.length <= 12, String(opened));
   for (const path of ["/roster", "/news", "/news/spring-shows", ...acts.map((a) => `/roster/${a}`)]) assert.ok(opened.includes(path), `${path} not opened: ${opened}`);
+});
+
+// Invented label: with many ordinary links ahead of them, the roster and releases pages are opened and their names read,
+// with the extractors a label job asks for and inside the same limits.
+test("a label job opens and reads its roster and releases pages", async () => {
+  const link = (path: string, text: string) => `<a href="${path}">${text}</a>`;
+  const acts = ["Copper Lanterns", "Mara Vell", "Low Tide Choir", "Paper Kites Club"];
+  const slug = (name: string) => name.toLowerCase().replace(/ /g, "-");
+  const fillers = Array.from({ length: 30 }, (_, i) => link(`/contact-team-${i}`, `Contact team ${i}`)).join("");
+  const pages: Record<string, string> = {
+    "/": `${fillers}${link("/our-artists", "Artists")}${link("/releases", "Releases")}${link("/gigs", "Gigs")}${link("/news", "News")}`,
+    "/our-artists": `<h1>Artists</h1><ul>${acts.map((a) => `<li>${link(`/our-artists/${slug(a)}`, a)}</li>`).join("")}</ul>`,
+    "/releases": `<h1>Releases</h1><ul>${["First Light", "Salt Road", "Night Ferry", "Glass Harbour"].map((a) => `<li>${link(`/releases/${slug(a)}`, a)}</li>`).join("")}</ul>`,
+  };
+  const result = await crawlVerifiedSource({
+    verifiedUrl: "https://label.example/", requestedExtractors: ["EVENTS", "IDENTITY", "PUBLIC_CONTACT"], listPages: true,
+    budget: { maxPages: 12, maxRequests: 20, maxBytesPerResponse: 500_000, maxRedirects: 2, maxRetries: 0, timeoutMs: 5_000, minRequestDelayMs: 0, maxSitemapFetches: 1 },
+    resolveHost: async () => [{ address: "93.184.216.34", family: 4 }], sleep: async () => {},
+    fetchImpl: async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/robots.txt" || path === "/sitemap.xml") return new Response("missing", { status: 404 });
+      return new Response(page("Invented Records", pages[path] ?? "<p>Invented page.</p>"), { headers: { "content-type": "text/html" } });
+    },
+  });
+  const opened = result.documents.map((document) => new URL(document.url).pathname);
+  assert.ok(opened.length <= 12 && result.stats.requestCount <= 20, String(opened));
+  const names = result.documents.flatMap((document) => readListedNames({ url: document.url, body: document.body }).map((entry) => entry.name));
+  for (const name of [...acts, "First Light", "Salt Road", "Night Ferry", "Glass Harbour"]) assert.ok(names.includes(name), `${name} not read; opened ${opened}`);
 });
