@@ -33,6 +33,7 @@ export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolea
   if(entry&&![c.verifiedUrl,c.finalUrl].includes(entry.url)&&targetReachable)return result('LINKED_PAGE_HTTP_'+status,'EVIDENCE_HELD');
   return result('HTTP_'+status,'TERMINAL');
  }
+ if(!(c.documents?.length??c.stats.pageCount)&&/Empty page from|Maintenance page from/.test(message))return result(/Maintenance page from/.test(message)?'MAINTENANCE_PAGE':'EMPTY_PAGE','RETRYABLE');
  if(status===429)return result('HTTP_429_RATE_LIMIT','RETRYABLE');
  if(status===408||(status!==null&&(status>=520&&status<530||[500,502,503,504].includes(status))))return result('HTTP_'+status,'RETRYABLE');
  if(status===401)return result('HTTP_401_AUTH_REQUIRED','EVIDENCE_HELD');

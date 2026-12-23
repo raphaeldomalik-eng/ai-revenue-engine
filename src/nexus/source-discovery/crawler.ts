@@ -199,6 +199,14 @@ async function terminalSnapshot(ctx: Ctx, url: string): Promise<ResponseSnapshot
 // Statuses that say "not now": a time-out, too many requests and every server-side error, the 52x range included.
 const isTemporaryStatus = (status: number) => status === 408 || status === 429 || status >= 500;
 
+// Only a clear sign: the title or main heading is a maintenance notice, and the page holds little else.
+const NOTICE = /^\W*(?:(?:this |our )?(?:web)?site (?:is )?(?:currently )?(?:(?:down|closed|unavailable|offline) for (?:scheduled )?maintenance|under maintenance)|(?:(?:we are|we.re) )?(?:currently )?(?:down for|under|undergoing) (?:scheduled )?maintenance|(?:scheduled )?maintenance(?: mode)?)\W*$/i;
+function isMaintenanceNotice(html: string): boolean {
+  if (html.length > 20_000 || (html.match(/<a\s[^>]*href=/gi)?.length ?? 0) > 1) return false;
+  const headings = ["title", "h1"].map((tag) => visibleText(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html)?.[1] ?? "").trim());
+  return headings.some((text) => NOTICE.test(text.split(/\s+[-–|]\s+/)[0]!)) && visibleText(html).length < 400;
+}
+
 async function retainTerminalSnapshot(ctx: Ctx, url: string, snapshot: ResponseSnapshot): Promise<ResponseSnapshot> {
   if (snapshot.status === 404 || snapshot.status === 410) {
     try { await ctx.input.terminalUrlHistory?.set({ url, status: snapshot.status, observedAt: ctx.now().toISOString(), source: "DIRECT_HTTP_RESPONSE" }); }
@@ -490,10 +498,13 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
     const headers = bytes === snapshot.bytes ? snapshot.headers : new Headers(snapshot.headers);
     if (bytes !== snapshot.bytes) headers.delete("content-encoding");
     const decoded = { ...snapshot, bytes, headers };
+    // A 200 with nothing in it says nothing about the site: a fault to try again, not an answer.
+    if (mode.expected === "PAGE" && !decodeText(decoded.bytes, decoded.headers.get("content-type")).trim()) throw new CrawlRefusal(`Empty page from ${current}`, "RETRYABLE");
     const decision = classifyContent(decoded.headers.get("content-type"), decoded.bytes, current, mode.expected);
     if (!decision.kind) throw new ContentSkipped(decision.reason);
     if (decoded.bytes.length > ceiling) throw new ContentSkipped(`${decision.kind} body exceeded its size limit.`);
     if (decision.kind === "HTML") {
+      if (isMaintenanceNotice(decodeText(decoded.bytes, decoded.headers.get("content-type")))) throw new CrawlRefusal(`Maintenance page from ${current}`, "RETRYABLE");
       // A refresh stub is navigation, not evidence that the venue has no email.
       // Use exactly the HTTP redirect path; every next request still checks
       // robots, pinned public DNS, batch hosts, delays and the HTTP ceiling.
