@@ -529,3 +529,23 @@ test("a read whose claim is taken over, or that runs too long, stops and stores 
     assert.deepEqual(stored.filter((key) => !key.startsWith("terminal-url:")), [], how);
   }
 });
+
+// A read that died told AIRE nothing about the site, so it is not the kind last read.
+test("a kind whose job died is read again when Nexus sends it again", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: "https://lost-collective.example/", identity: "lost-collective.example", type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs: [], name: "Lost Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  const age = () => db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("1", "company")).state, "ACCEPTED");
+  await run(); await age();
+  assert.equal((await send("2", "artist")).state, "ACCEPTED");
+  await db.exec("update aire_pipeline_work_item set state = 'DEAD', completed_at = now() where state = 'QUEUED'");
+  const again = await send("3", "artist");
+  assert.equal(again.state, "ACCEPTED", JSON.stringify(again));
+  await run();
+  assert.equal(executed.length, 2);
+});

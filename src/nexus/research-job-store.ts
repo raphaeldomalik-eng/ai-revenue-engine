@@ -28,11 +28,12 @@ async function rows<T>(query: Result<T[]>): Promise<T[]> {
 
 export function researchJobReader(client: ReadClient) {
   const history: SubjectHistory = {
-    // What a subject was researched as, newest first: finished, tried for good, or still on the queue.
+    // What a subject was researched as, newest first: finished or still on the queue. A job that died, or was stopped,
+    // told AIRE nothing about the site, so its kind is not one the site was read as.
     async work(subjectKey) {
       const found = await rows<{ id: string; subject_entity_type: string; created_at: string | Date }>(client.from("aire_pipeline_work_item")
         .select("id, subject_entity_type, created_at").eq("subject_key", subjectKey).eq("purpose", "SOURCE_DISCOVERY")
-        .in("state", ["QUEUED", "LEASED", "HELD", "SUCCEEDED", "NO_FURTHER_ACTION", "DEAD"]));
+        .in("state", ["QUEUED", "LEASED", "HELD", "SUCCEEDED", "NO_FURTHER_ACTION"]));
       return found.sort((x, y) => new Date(y.created_at).getTime() - new Date(x.created_at).getTime()).map((row) => ({ workId: row.id, type: row.subject_entity_type }));
     },
     // The subjects already recorded for this website, however they were keyed. Nexus candidate refs come and go; the
