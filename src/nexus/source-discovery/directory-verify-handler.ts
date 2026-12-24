@@ -15,6 +15,8 @@ export type DirectoryVerifyEnv=Readonly<Record<string,string|undefined>>;
 export type DirectoryVerifyDeps={
  /** Injected only by the private SA render service. Vercel passes none. */
  renderAdapter?:RenderAdapter;
+ /** Set where nothing else ends a visit: past it no result is stored and the receipt is closed. */
+ deadlineAt?:number;
  /** Test seams; production uses the Supabase client and the existing verification handler. */
  createSupabaseClient?:(url:string,key:string)=>SupabaseClient;
  handleVerification?:(request:Request,options:DirectoryVerificationOptions)=>Promise<Response>;
@@ -52,7 +54,7 @@ export async function handleDirectoryVerify(request:Request,env:DirectoryVerifyE
  try{recovery=validatedVerificationRecovery(policy)}catch{return Response.json({code:'DIRECTORY_RECOVERY_SCOPE_INVALID'},{status:404})}
  return (deps.handleVerification??handleDirectoryVerificationRequest)(request,{auditCapture:directoryAuditConfigFromEnvironment(env),policy,approvedPolicyHash:selectedHash,secret,
   ledger:new SupabaseContinuousDirectoryLedger(client),store:new SupabaseDirectoryResultStore(client),
-  ...(deps.renderAdapter?{renderAdapter:deps.renderAdapter}:{}),
+  ...(deps.renderAdapter?{renderAdapter:deps.renderAdapter}:{}),...(deps.deadlineAt===undefined?{}:{deadlineAt:deps.deadlineAt}),
   recoveryReady:recovery?async(entry,now)=>{
    const {data:prior,error:priorError}=await client.from('nexus_directory_work_receipt')
     .select('state,request_count,next_attempt_at,identity_key,host')

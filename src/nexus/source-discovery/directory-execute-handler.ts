@@ -10,6 +10,7 @@ import type {SourceDiscoveryExecutorOptions} from '../executor.ts';
  */
 export type DirectoryExecuteEnv=Readonly<Record<string,string|undefined>>;
 export type DirectoryExecuteDeps={
+ deadlineAt?:number;
  /** Optional crawl options for this runtime, e.g. the private SA render service injects a render adapter. Vercel passes none. */
  sourceDiscoveryOptions?:SourceDiscoveryExecutorOptions;
  /** Test seams; production uses the Supabase client and the existing continuous-directory handler. */
@@ -27,5 +28,5 @@ export async function handleDirectoryExecute(request:Request,env:DirectoryExecut
  const {data,error}=await client.from('nexus_directory_standing_policy').select('policy,policy_sha256,enabled').eq('policy_id',policyId).single();
  if(error||!data?.enabled||data.policy_sha256!==approvedPolicyHash)return Response.json({code:'DIRECTORY_STANDING_POLICY_INACTIVE'},{status:404});
  const executor:ContinuousHttpOptions['executor']={secret,store:new SupabaseDirectoryResultStore(client),...(deps.sourceDiscoveryOptions?{sourceDiscoveryOptions:deps.sourceDiscoveryOptions}:{})};
- return (deps.handleContinuous??handleContinuousDirectoryRequest)(request,{policy:data.policy as RecoveryPolicy,approvedPolicyHash,ledger:new SupabaseContinuousDirectoryLedger(client),executor});
+ return (deps.handleContinuous??handleContinuousDirectoryRequest)(request,{policy:data.policy as RecoveryPolicy,approvedPolicyHash,ledger:new SupabaseContinuousDirectoryLedger(client),executor,...(deps.deadlineAt===undefined?{}:{deadlineAt:deps.deadlineAt})});
 }

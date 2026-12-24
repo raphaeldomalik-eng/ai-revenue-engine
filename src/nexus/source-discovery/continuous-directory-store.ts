@@ -6,6 +6,7 @@ export class SupabaseDirectoryResultStore extends SupabaseNexusResultStore{
  private readonly directoryClient:SupabaseClient;
  constructor(directoryClient:SupabaseClient){super(directoryClient);this.directoryClient=directoryClient;}
  verificationHistory(scope:HistoryScope){return priorVerifications(this.directoryClient,scope);}
+ async setClaimed(key:string,result:Record<string,unknown>,claim:{reservationKey:string;deadlineAt:number}){const {data,error}=await this.directoryClient.rpc('store_nexus_directory_result_claimed',{p_key:key,p_result:result,p_reservation_key:claim.reservationKey,p_deadline:new Date(claim.deadlineAt).toISOString()});if(error)throw error;if(!['STORED','REUSED'].includes(data?.state))throw Error(data?.state==='DEADLINE_EXCEEDED'?'DEADLINE_EXCEEDED':'DIRECTORY_RESULT_NOT_STORED');}
  override async set(key:string,result:Record<string,unknown>){const {data,error}=await this.directoryClient.rpc('store_nexus_directory_result',{p_key:key,p_result:result});if(error)throw error;if(!['STORED','REUSED'].includes(data?.state))throw Error('DIRECTORY_RESULT_NOT_STORED');}
 }
 /** Shared database reservations enforce budgets across workers, restarts and concurrent ticks. */
