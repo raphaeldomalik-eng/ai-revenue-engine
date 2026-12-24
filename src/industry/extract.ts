@@ -10,6 +10,7 @@
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
 import { isStreetAddress } from "../discovery/contracts.ts";
+import { isNavigationName } from "../nexus/source-discovery/extractors/name-safety.ts";
 import { statedNewDate } from "../nexus/source-discovery/extractors/events.ts";
 import { inferPerformersFromEventTitle, namedPerformers } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
@@ -90,6 +91,7 @@ const trimTitle = (value: string) => value.replace(/^[\s|,:;.…–—-]+|[\s|,:
 export function sourceName(label: string | null, sourceUrl: string): string | null {
   const title = label?.trim();
   if (!title) return null;
+  if (isNavigationName(title)) return hostOf(sourceUrl) ?? null;
   const parts = title.split(/\s*[|–—]\s*|\s+-(?:\s+|$)/).map(trimTitle).filter(Boolean);
   // A name starts with a capital or a digit; lower case after "Welcome" is a greeting, not a name.
   const named = parts.map((part) => trimTitle(part.replace(/^welcome to\b/i, ""))).filter((part) => /^[\p{Lu}\p{N}]/u.test(part) && !PAGE_WORDS.test(part));
@@ -260,7 +262,8 @@ export function extractIndustryMentions(params: {
   const add = (mention: Omit<IndustryMention, "evidenceRef" | "observedAt"> & { observedAt?: string }, cap = MAX_MENTIONS_PER_RESULT) => {
     const otherName = mention.from.ref === "SOURCE" ? (mention.to as Party).name : (mention.from as Party).name;
     const dedupe = `${mention.relation}:${partyId(mention.from)}:${partyId(mention.to)}:${mention.assertion}`;
-    if (seen.has(dedupe) || !otherName) return;
+    // A menu label is never anyone's name.
+    if (seen.has(dedupe) || !otherName || isNavigationName(otherName)) return;
     seen.add(dedupe);
     if (mentions.length >= cap) { truncated += 1; return; }
     mentions.push({ ...mention, observedAt: mention.observedAt ?? params.observedAt, evidenceRef: `${params.resultRef}#industry:${sha(`${dedupe}:${mention.sourceUrl}`, 24)}` });

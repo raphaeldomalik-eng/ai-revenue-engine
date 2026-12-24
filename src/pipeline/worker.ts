@@ -13,6 +13,8 @@ import { runProviderDiscovery, type StructuredProviders } from "../discovery/pro
 import { registerEvents, type RegisterSummary } from "../discovery/register.ts";
 import type { DiscoveryStore } from "../discovery/store.ts";
 import { extractIndustryMentions } from "../industry/extract.ts";
+import { identityName } from "../industry/replay.ts";
+import { isNavigationName, isWebAddress } from "../nexus/source-discovery/extractors/name-safety.ts";
 import type { ExtractionResult } from "../industry/contracts.ts";
 import { processIndustryExtraction, type IndustrySummary } from "../industry/process.ts";
 import { holdLease, LONGEST_HELD_MS } from "./hold.ts";
@@ -152,7 +154,10 @@ async function registerFirstPartyEvents(item: WorkItem, deps: WorkerDeps, result
 const PAGE_FACTS_NOT_HELD = "AIRE_INDUSTRY_PAGES_NOT_HELD";
 type SourceResult = ReturnType<typeof validateSourceDiscoveryResult>;
 const industrySource = (item: WorkItem, result: SourceResult) => ({
-  subjectKey: item.subject_key, entityType: item.subject_entity_type, label: item.subject_label,
+  subjectKey: item.subject_key, entityType: item.subject_entity_type,
+  // A web address or a menu label is not a name where the page states one.
+  label: !item.subject_label || isWebAddress(item.subject_label) || isNavigationName(item.subject_label)
+    ? identityName(result.identityFacts, item.subject_entity_type === "VENUE" ? ["explicitVenueName", "placeName", "siteName"] : ["siteName", "tradingName"]) ?? item.subject_label : item.subject_label,
   sourceUrl: result.source.verifiedUrl, locality: typeof item.payload.locality === "string" ? item.payload.locality : null,
   declaredType: typeof item.payload.declaredSubjectType === "string" ? item.payload.declaredSubjectType : null,
 });

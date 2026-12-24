@@ -18,6 +18,11 @@ const GENERIC_SEGMENT = /^(?:home|club|bar|pub|venue|theatre|theater|hall|nightc
 /** A name that ends here is clipped ("OXFORD BELFRY HOTEL AND"). */
 const CLIPPED_END = /(?:^|\s)(?:and|&|of|the|at|for|with|in|to|a|an)\s*$/i;
 
+/** A general word or menu label: never a name or an alias on its own. */
+const GENERAL_WORDS = /^\W*(?:home(?: ?page)?|welcome(?: to(?: the| our)?)?|about(?: us)?|contact(?: us)?|(?:our |upcoming |latest )?(?:events?|gigs?|shows?|news|releases|artists|roster)|tickets?|box office|shop|store|online (?:shop|store)|merch|blog|music|live(?: music| events)?|menu|gallery|venues?|what[\u2019']?s on|book(?:ing)?s?(?: now)?|info(?:rmation)?|official (?:web)?site|(?:web)?site)\W*$/i;
+export const isNavigationName = (value: string): boolean => GENERAL_WORDS.test(value.trim());
+export const isWebAddress = (value: string): boolean => /^(?:https?:\/\/\S+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/\S*)?)$/i.test(value.trim()) && !/\s/.test(value.trim()) && value.trim() === value.trim().toLowerCase();
+
 const squash = (value: string) => value.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 
 export function cleanVenueNameCandidate(raw: string | null | undefined, venueName?: string): string | null {

@@ -273,3 +273,21 @@ test("a later first attempt completes the links a dead one left out", async () =
   assert.ok(rows.filter((row) => row.relation === "OCCURS_AT").length === 3, JSON.stringify(rows));
   await db.close();
 });
+
+test("a source known only by a web address or a menu label takes the name its page states", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc);
+  const html = `<html><head><title>Lantern Booking Agency</title><meta property="og:site_name" content="Lantern Booking Agency"></head><body><h1>Lantern Booking Agency</h1><p>${"We book invented bands into invented rooms across the county. ".repeat(6)}</p></body></html>`;
+  const fetchImpl = async (input: RequestInfo | URL) => new URL(String(input)).pathname === "/" ? new Response(html, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  await intakeObservation({ idempotencyKey: "label-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "About Us",
+    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:label"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+  await runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore: new InMemoryNexusResultStore(), workerId: "label-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const rows = (await db.query<any>("select label, aliases from aire_industry_entity")).rows;
+  assert.deepEqual(rows, [{ label: "Lantern Booking Agency", aliases: [] }]);
+  await db.close();
+});

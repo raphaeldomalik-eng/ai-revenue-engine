@@ -7,7 +7,7 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
+import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName, isNavigationName, isWebAddress } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
 export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string; confidence?: number };
@@ -44,20 +44,26 @@ export const NAME_CONFIRMED = 0.9, NAME_UNCONFIRMED = 0.4;
 const nameKey = (value: string) => value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^the/, "");
 const nameParts = (value: string) => value.split(/\s*[|·•]\s*|\s+[-–—:]\s+/).map((part) => part.trim()).filter(Boolean);
 
+// The registered name in a host: "harbourrooms" in events.harbourrooms.co.uk. A subdomain never names anything.
+function registeredLabel(host: string): string {
+  const parts = host.toLowerCase().replace(/^www\./, "").split(".");
+  const second = parts.length > 2 && parts.at(-1)!.length === 2 && /^(?:co|org|com|net|ac|gov|me|ltd|plc)$/.test(parts.at(-2)!);
+  return parts.at(second ? -3 : -2) ?? parts[0] ?? "";
+}
+
 /**
- * The site's own name, only on clear evidence: a part of what it calls itself that is its domain name, or a whole
- * site name or structured name that a second place on the page gives too. A tagline is never cut on a guess.
+ * The site's own name, only on clear evidence: given by two different places on the page (site name, title, structured
+ * data, heading), and either the whole of its site name or structured name, or the part that is its registered domain.
+ * A general word is never a name, and a tagline is never cut on a guess.
  */
 function confirmedSiteName(host: string, ogName: string | null, structuredNames: string[], title: string | null, heading: string | null): string | null {
-  const domain = nameKey(host.replace(/^www\./i, "").split(".")[0] ?? "");
-  const sources = [ogName, title, ...structuredNames, heading];
-  const byDomain = sources.flatMap((value) => nameParts(value ?? "")).find((part) => domain.length > 2 && nameKey(part) === domain);
+  const domain = nameKey(registeredLabel(host));
+  const places = [[ogName], [title], structuredNames, [heading]].map((values) => values.flatMap((value) => nameParts(value ?? "")));
+  const stated = (name: string) => places.filter((parts) => parts.some((part) => nameKey(part) === nameKey(name))).length >= 2;
+  const usable = (name: string) => Boolean(nameKey(name)) && !isNavigationName(name) && !isWebAddress(name) && stated(name);
+  const byDomain = places.flat().find((part) => domain.length > 2 && nameKey(part) === domain && usable(part));
   if (byDomain) return byDomain;
-  for (const name of [ogName, ...structuredNames]) {
-    if (!name || nameParts(name).length !== 1 || !nameKey(name)) continue;
-    if (sources.some((other, i) => other !== null && !(other === name && sources.indexOf(name) === i) && nameParts(other).some((part) => nameKey(part) === nameKey(name)))) return name;
-  }
-  return null;
+  return [ogName, ...structuredNames].find((name): name is string => Boolean(name) && nameParts(name!).length === 1 && usable(name!)) ?? null;
 }
 
 function addIdentity(out: ResourceExtraction, doc: FetchedDocument, fieldName: string, value: unknown) {
@@ -1308,8 +1314,10 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
-      const titleName = cleanVenueNameCandidate(title, venueName);
-      if (title && !/^(?:home|homepage)$/i.test(title) && titleName) {
+      // The part of the title that is the site's domain is the best reading of it, still only one statement.
+      const domain = nameKey(registeredLabel(parsedDocUrl.hostname));
+      const titleName = nameParts(title ?? "").find((part) => domain.length > 2 && nameKey(part) === domain) ?? cleanVenueNameCandidate(title, venueName);
+      if (title && titleName && !isNavigationName(titleName)) {
         addIdentity(out, doc, "siteName", titleName);
         out.identityFacts.at(-1)!.confidence = NAME_UNCONFIRMED;
       }

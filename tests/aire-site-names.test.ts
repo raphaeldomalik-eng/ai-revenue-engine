@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extractResourcesFromDocuments, NAME_CONFIRMED, NAME_UNCONFIRMED } from "../src/nexus/source-discovery/extractors/resources.ts";
 import { extractEventsFromDocuments, statedNewDate } from "../src/nexus/source-discovery/extractors/events.ts";
+import { identityName } from "../src/industry/replay.ts";
+import { sourceName } from "../src/industry/extract.ts";
 
 const page = (head: string, body = "") => ({ url: "https://quaylantern.example/", body: `<html><head>${head}</head><body>${body}</body></html>`, contentType: "text/html", bytes: 100, sourceHash: "h", observedAt: "2026-12-23T00:00:00.000Z", kind: "HTML" as const });
 const siteName = (head: string, body = "") => {
@@ -12,7 +14,8 @@ const og = (name: string) => `<meta property="og:site_name" content="${name}">`;
 
 test("a tagline is cut only where the site shows its own name elsewhere", () => {
   assert.deepEqual(siteName(`<title>Lantern Sounds | Tickets and dates | 4 May</title>${og("Lantern Sounds")}`), ["Lantern Sounds", NAME_CONFIRMED]);
-  assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>`), ["Quay Lantern", NAME_CONFIRMED]);
+  assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>`), ["Quay Lantern", NAME_UNCONFIRMED]);
+  assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>${og("Quay Lantern")}`), ["Quay Lantern", NAME_CONFIRMED]);
   // Nothing on the page says which part is the name: the name is marked unconfirmed.
   assert.deepEqual(siteName(`<title>Sunfield Weekender 2027 – The biggest party</title>`), ["Sunfield Weekender 2027", NAME_UNCONFIRMED]);
 });
@@ -40,4 +43,22 @@ test("an event marked rescheduled or cancelled is never current on the old date"
   assert.match(moved.eventStatus!, /Rescheduled/, "the status is kept");
   assert.equal(event("EventRescheduled", "New date to be confirmed.").startAt, "2027-02-08T20:00:00Z");
   assert.equal(event("EventCancelled", "Cancelled.").startAt, "2027-02-08T20:00:00Z");
+});
+
+test("a subdomain or a general word never confirms a name, and a stated name beats a tagline title", () => {
+  const onHost = (host: string, head: string) => {
+    const facts = extractResourcesFromDocuments([{ ...page(head), url: `https://${host}/` }], ["IDENTITY"]).identityFacts.filter((fact) => fact.fieldName === "siteName");
+    return facts.length ? [facts[0]!.value, facts[0]!.confidence ?? null] : null;
+  };
+  for (const [host, word] of [["events.lanternhall.example", "Events"], ["shop.lanternhall.example", "Shop"], ["livemusic.example", "Live Music"], ["home.example", "Home"], ["tickets.lanternhall.co.uk", "Tickets"]] as const) {
+    const got = onHost(host, `<title>${word} | ${word}</title>${og(word)}`);
+    assert.ok(got === null || got[1] !== NAME_CONFIRMED, `${host}: ${JSON.stringify(got)}`);
+  }
+  assert.deepEqual(onHost("events.lanternhall.co.uk", `<title>Lantern Hall | What is on</title>${og("Lantern Hall")}`), ["Lantern Hall", NAME_CONFIRMED]);
+  // One statement only is not confirmation, even when it is the domain.
+  assert.deepEqual(onHost("lanternhall.example", `<title>Lantern Hall</title>`)?.[1] === NAME_CONFIRMED, false);
+  const facts = [{ fieldName: "siteName", value: "Dancing till late in the old town", confidence: NAME_UNCONFIRMED }, { fieldName: "tradingName", value: "Lantern Hall" }];
+  assert.equal(identityName(facts, ["siteName", "tradingName"]), "Lantern Hall");
+  for (const word of ["About Us", "Welcome To The", "Contact", "www.lanternhall.example"]) assert.equal(identityName([{ fieldName: "tradingName", value: word }], ["tradingName"]), null, word);
+  assert.equal(sourceName("About Us", "https://lanternhall.example/"), "lanternhall.example");
 });
