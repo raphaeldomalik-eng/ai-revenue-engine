@@ -48,8 +48,10 @@ export function selectContinuousWork(items:DirectoryWork[],p:StandingPolicy,now:
  }
  return {selected,reuseCache,quarantined,websiteResolution,deferred};
 }
+/** The one formula for a send's receipt key. */
+export const reservationKeyFor=(send:{policy:string;version:number;queue:string;attempt:number;day:string;runId:string|null;evidence:unknown;url:unknown})=>policyHash(send);
 export function reservationFor(item:DirectoryWork,p:StandingPolicy,approvedHash:string,day:string):Reservation{
-  return {...(item.runId?{runId:item.runId}:{}),policyId:p.policyId,policySha256:approvedHash,queueId:item.queueId,identityKey:item.identityKey,country:item.country,host:new URL(item.verifiedSourceUrl).hostname.toLowerCase(),requestBudget:item.requestBudget,day,action:(item as DirectoryWork&{action?:DirectoryAction}).action??'ENRICH_VERIFIED_VENUE',reservationKey:policyHash({policy:p.policyId,version:p.version,queue:item.queueId,attempt:item.attempts,day,runId:item.runId??null,evidence:item.evidenceRef,url:item.verifiedSourceUrl})};
+  return {...(item.runId?{runId:item.runId}:{}),policyId:p.policyId,policySha256:approvedHash,queueId:item.queueId,identityKey:item.identityKey,country:item.country,host:new URL(item.verifiedSourceUrl).hostname.toLowerCase(),requestBudget:item.requestBudget,day,action:(item as DirectoryWork&{action?:DirectoryAction}).action??'ENRICH_VERIFIED_VENUE',reservationKey:reservationKeyFor({policy:p.policyId,version:p.version,queue:item.queueId,attempt:item.attempts,day,runId:item.runId??null,evidence:item.evidenceRef,url:item.verifiedSourceUrl})};
 }
 /** What a finished visit writes on its receipt. */
 export function settlement(receipt:ExecutionReceipt,attempts:number,backoffHours:number,now:string){

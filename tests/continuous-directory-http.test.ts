@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {handleContinuousDirectoryRequest} from '../src/nexus/source-discovery/continuous-directory-http.ts';
 import {policyHash} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
+import {handleDirectoryOutcomeRequest} from '../src/nexus/source-discovery/directory-outcome.ts';
 import {InMemoryNexusResultStore,sourceDiscoveryExecutionKey} from '../src/nexus/executor.ts';
 import {nexusSignatureFor} from '../src/nexus/transport.ts';
 const now=Date.parse('2026-10-21T12:00:00Z'),secret='isolated-test-secret';
@@ -138,6 +139,8 @@ test('a replay closes the receipt its own send left open, and no other',async()=
   await handleContinuousDirectoryRequest(request(),opts(async()=>{throw Error('CONNECTION_LOST')},async()=>null));
   assert.equal(executed,1);
   const record=async(r:any)=>{done.push(r)};
+  const told=await(await handleDirectoryOutcomeRequest(request(),{secret,now:()=>now,store:{get:async()=>null},policyVersion:async()=>policy.version,receipts:async()=>[{policyId:taken.policyId,state:'RESERVED',requestCount:null,reservedAt:new Date(now).toISOString(),leaseUntil:new Date(now+600000).toISOString(),nextAttemptAt:null,completedAt:null,reservationKey:taken.reservationKey,day:taken.day}]})).json() as any;
+  assert.equal(told.thisSend,'OPEN',JSON.stringify(told));assert.equal(told.kind,'ENRICH');assert.equal(told.send.requestId,payload.discoveryRequestId);
   // Another send's open receipt is left alone.
   assert.equal((await handleContinuousDirectoryRequest(request(),opts(record,async()=>({reservationKey:'f'.repeat(64),day:taken.day})))).status,200);
   assert.equal((await handleContinuousDirectoryRequest(request({attempts:1}),opts(record,async()=>({reservationKey:taken.reservationKey,day:taken.day})))).status,200);

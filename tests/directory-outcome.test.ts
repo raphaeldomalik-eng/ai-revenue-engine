@@ -120,3 +120,23 @@ test('after a dead attempt is released and its receipt overwritten, its key stil
  // A newer attempt for the same venue is running: the venue's receipts, not this send, are what is seen.
  assert.deepEqual(await answer([receipt('RESERVED'),released]),['RUNNING','RECEIPT_OPEN']);
 });
+
+test('the answer says which receipt is this send and which is another attempt',async()=>{
+ const h=harness();let taken:any;// The reservation is all this needs: refused after its key is taken, so no site is visited.
+ h.options.ledger.reserve=async(r?:any)=>{taken=r;return false;};
+ await handleDirectoryVerificationRequest(request(),h.options);
+ const row=(state:string)=>({...receipt(state),reservationKey:taken.reservationKey as string,day:taken.day as string});
+ const other={...receipt('RESERVED'),reservationKey:'f'.repeat(64),day:taken.day as string};
+ const answer=async(rows:unknown[],version:number|null=policy.version,change:Record<string,unknown>={})=>await(await handleDirectoryOutcomeRequest(request(payload,change),{secret,now:()=>now,store:{get:async()=>null},receipts:async()=>rows as never,policyVersion:async()=>version})).json();
+ const newer=await answer([other,row('RETRYABLE')]);
+ assert.equal(newer.outcome,'RUNNING');assert.equal(newer.thisSend,'ENDED','the open receipt is another attempt');
+ assert.deepEqual(newer.receipts.map((r:any)=>r.thisSend),[false,true]);
+ assert.deepEqual(newer.send,{requestId:payload.requestId,idempotencyKey:payload.idempotencyKey,attempt:1});
+ assert.equal(JSON.stringify(newer).includes(taken.reservationKey),false,'keys stay here');
+ assert.equal((await answer([row('RESERVED')])).thisSend,'OPEN');
+ assert.equal((await answer([other])).thisSend,'NOT_SEEN');
+ assert.equal((await answer([])).thisSend,'NOT_SEEN');
+ assert.equal((await answer([row('RETRYABLE')],policy.version,{attempts:1})).thisSend,'NOT_SEEN','a later send of the same request is not this one');
+ const unsure=await answer([row('RETRYABLE')],null);
+ assert.equal(unsure.thisSend,'UNKNOWN');assert.equal(unsure.receipts[0].thisSend,null,'without the policy version nothing is claimed');
+});
