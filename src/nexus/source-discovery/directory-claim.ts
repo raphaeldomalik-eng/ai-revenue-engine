@@ -19,7 +19,7 @@ export function deadlineStore<T extends NexusResultStore>(store:T,deadlineAt:num
  limited.set=async(key:string,result:Record<string,unknown>)=>{
   // Asked at the write itself: a long parse can pass the deadline before any timer has had a turn.
   if(RESULTS.has(String(result.contractVersion))){
-   if(Date.now()>deadlineAt)throw Error(DEADLINE_EXCEEDED);
+   if(Date.now()>=deadlineAt)throw Error(DEADLINE_EXCEEDED);
    onResultWrite?.();
   }
   return store.set(key,result);
@@ -35,8 +35,10 @@ export async function withinDeadline<T>(work:Promise<T>,deadlineAt:number|undefi
  work.catch(()=>{});
  try{
   const value=await Promise.race([work,new Promise<never>((_,reject)=>{const end=()=>reject(Error(DEADLINE_EXCEEDED));
-   timer=setTimeout(()=>{if(resultUnderway())timer=setTimeout(end,writeWaitMs);else end();},Math.max(0,deadlineAt-Date.now()));})]);
-  if(Date.now()>deadlineAt&&!resultUnderway())throw Error(DEADLINE_EXCEEDED);
+   // A timer can fire a little before the clock reaches its time: then it waits out the rest.
+   const due=()=>{const rest=deadlineAt-Date.now();if(rest>0)timer=setTimeout(due,rest);else if(resultUnderway())timer=setTimeout(end,writeWaitMs);else end();};
+   timer=setTimeout(due,Math.max(0,deadlineAt-Date.now()));})]);
+  if(Date.now()>=deadlineAt&&!resultUnderway())throw Error(DEADLINE_EXCEEDED);
   return value;
  }catch(error){throw Date.now()>=deadlineAt&&!resultUnderway()?Error(DEADLINE_EXCEEDED):error;}
  finally{if(timer)clearTimeout(timer);}

@@ -154,3 +154,17 @@ test('work that fails for another reason after the deadline counts as past it, u
  await assert.rejects(()=>withinDeadline(late(),Date.now()+20),/DEADLINE_EXCEEDED/);
  await assert.rejects(()=>withinDeadline(late(),Date.now()+20,()=>true),/OTHER_FAILURE/);
 });
+
+test('a timer that fires early does not end the visit before the deadline, and at the deadline no write begins',{timeout:5000},async()=>{
+ const real=Date.now;let clock=1_000_000;Date.now=()=>clock;
+ try{
+  const deadlineAt=clock+20,inner=new InMemoryNexusResultStore(),store=deadlineStore(inner,deadlineAt);let over='';
+  const waiting=withinDeadline(new Promise<never>(()=>{}),deadlineAt).catch(error=>{over=(error as Error).message;});
+  clock=deadlineAt-1;await new Promise(resolve=>setTimeout(resolve,80));
+  assert.equal(over,'','the timer has fired, the clock has not reached the deadline');
+  clock=deadlineAt;
+  await assert.rejects(()=>store.set('key',RESULT),/DEADLINE_EXCEEDED/);assert.equal(await inner.get('key'),null);
+  await waiting;assert.equal(over,'DEADLINE_EXCEEDED');
+  await assert.rejects(()=>withinDeadline(Promise.resolve(1),deadlineAt),/DEADLINE_EXCEEDED/);
+ }finally{Date.now=real;}
+});
