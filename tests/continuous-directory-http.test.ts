@@ -126,3 +126,29 @@ test('a thin venue page is looked at once more, then ends as almost no content, 
   assert.ok(body.result.crawl.warnings.includes('PAGE_HAS_ALMOST_NO_CONTENT'));
  }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });
+
+test('a replay closes the receipt its own send left open, and no other',async()=>{
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
+ try{
+  let executed=0;const store=new InMemoryNexusResultStore();
+  const executor={secret,store,executeSourceDiscovery:async()=>{executed++;const value={contractVersion:'nexus.source-discovery-result.v1',discoveryRequestId:payload.discoveryRequestId,idempotencyKey:payload.idempotencyKey,subjectReference:payload.subjectReference,source:{verifiedUrl:payload.verifiedSourceUrl,finalUrl:payload.verifiedSourceUrl,observedAt:new Date(now).toISOString(),sourceHash:'abc'},crawl:{status:'PARTIAL',warnings:['Required HTML pages remain beyond the finite crawl budget.'],requestCount:2,pageCount:1,bytesRead:10,redirects:0,blockedCount:0,retryable:false},identityFacts:[],publicContacts:[],venueFacts:[],imageCandidates:[],eventCandidates:[],evidenceRefs:[]};await store.set(sourceDiscoveryExecutionKey(payload.idempotencyKey,undefined,payload.acquisitionGoal),value);return value;}};
+  let taken:any;const done:any[]=[];
+  const opts=(complete:(r:any)=>Promise<void>,open:()=>Promise<{reservationKey:string;day:string}|null>)=>({policy,approvedPolicyHash:policyHash(policy),now:()=>now,executor,ledger:{reserve:async(r:any)=>{taken??=r;return !done.length&&executed===0},complete,openReceipt:open}});
+  // The run dies after the result is stored and before the receipt is closed.
+  await handleContinuousDirectoryRequest(request(),opts(async()=>{throw Error('CONNECTION_LOST')},async()=>null));
+  assert.equal(executed,1);
+  const record=async(r:any)=>{done.push(r)};
+  // Another send's open receipt is left alone.
+  assert.equal((await handleContinuousDirectoryRequest(request(),opts(record,async()=>({reservationKey:'f'.repeat(64),day:taken.day})))).status,200);
+  assert.equal((await handleContinuousDirectoryRequest(request({attempts:1}),opts(record,async()=>({reservationKey:taken.reservationKey,day:taken.day})))).status,200);
+  assert.deepEqual(done,[]);
+  // The same send closes its own, with what the stored result says.
+  const again=await handleContinuousDirectoryRequest(request(),opts(record,async()=>({reservationKey:taken.reservationKey,day:taken.day})));
+  assert.equal(again.status,200);assert.equal(done.length,1);
+  assert.equal(done[0].reservationKey,taken.reservationKey);assert.equal(done[0].state,'COMPLETED');assert.equal(done[0].requestCount,2);assert.equal(done[0].costUsd,0);
+  assert.equal(done[0].incomplete,true);assert.equal(done[0].incompleteReason,'PAGE_LIMIT');assert.equal(done[0].resultRef,payload.discoveryRequestId);
+  // Nothing open: nothing written.
+  assert.equal((await handleContinuousDirectoryRequest(request(),opts(record,async()=>null))).status,200);
+  assert.equal(done.length,1);assert.equal(executed,1,'a replay never crawls');
+ }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+});

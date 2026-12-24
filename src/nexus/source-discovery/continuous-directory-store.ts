@@ -15,6 +15,7 @@ export class SupabaseContinuousDirectoryLedger implements ContinuousLedger{
  constructor(client:SupabaseClient){this.client=client;}
  async denialReason(reservation:Reservation){return this.denials.get(reservation.reservationKey)??null;}
  async isQuarantined(policyId:string,identityKey:string){const {data,error}=await this.client.from('nexus_directory_work_receipt').select('reservation_key').eq('policy_id',policyId).eq('identity_key',identityKey).eq('state','QUARANTINED').limit(1);if(error)throw error;return Boolean(data?.length);}
+ async openReceipt(policyId:string,identityKey:string,queueId:string){const {data,error}=await this.client.from('nexus_directory_work_receipt').select('reservation_key,day').eq('policy_id',policyId).eq('identity_key',identityKey).eq('queue_id',queueId).eq('state','RESERVED').limit(1);if(error)throw error;return data?.[0]?{reservationKey:String(data[0].reservation_key),day:String(data[0].day)}:null;}
  async reserve(reservation:Reservation){const {data,error}=await this.client.rpc(reservation.runId?'reserve_nexus_directory_run_work':'reserve_nexus_directory_work',{p_reservation:reservation});if(error)throw error;if(data?.state!=='RESERVED'&&typeof data?.reason==='string')this.denials.set(reservation.reservationKey,data.reason);return data?.state==='RESERVED';}
  async nextEligibleAt(reservation:Reservation){
   // Mirror the existing reservation guard across policy epochs. This is a

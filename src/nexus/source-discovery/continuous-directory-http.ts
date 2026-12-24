@@ -5,7 +5,7 @@ import {buildNexusEnvelope,parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BOD
 import {validateSourceDiscoveryRequest,validateSourceDiscoveryResult} from '../contracts.ts';
 import {sourceDiscoveryRequestSha256,type SourceDiscoveryBatchScope} from './batch-scope.ts';
 import {boundStoredCrawlWarnings,sourceDiscoveryExecutionKey,sourceDiscoveryReplayable} from '../executor.ts';
-import {runContinuousDirectoryTick,validateStandingPolicy,standingPolicyAllows,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
+import {runContinuousDirectoryTick,reservationFor,settlement,incompleteness,validateStandingPolicy,standingPolicyAllows,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy} from './continuous-directory-recovery.ts';
 const uuid=(s:string)=>{const h=createHash('sha256').update(s).digest('hex');return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;};
 export type ContinuousHttpOptions={policy:RecoveryPolicy;approvedPolicyHash:string;ledger:ContinuousLedger;executor:NexusHttpOptions;now?:()=>number};
@@ -62,6 +62,17 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
   if(sourceDiscoveryReplayable(cached)){
    const result=validateSourceDiscoveryResult(cached);
    if(result.source.verifiedUrl!==input.verifiedSourceUrl||JSON.stringify(result.subjectReference)!==JSON.stringify(input.subjectReference))return Response.json({code:'DIRECTORY_REPLAY_SUBJECT_MISMATCH'},{status:409});
+   // The run that stored this may have died before closing its receipt. Close it only if it is this very send's:
+   // the key rebuilt from this request and that receipt's day must be the receipt's own key.
+   const open=await options.ledger.openReceipt?.(options.policy.policyId,item.identityKey,item.queueId);
+   if(open){
+    const reservation=reservationFor(item,options.policy,options.approvedPolicyHash,open.day);
+    if(reservation.reservationKey===open.reservationKey){
+     const visit={requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,failureCode:result.crawl.disposition?.code,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,...visitMark(result.crawl)};
+     const {state,nextRetryAt}=settlement(visit,item.attempts,options.policy.retryBackoffHours,now);
+     await options.ledger.complete({...reservation,state,requestCount:visit.requestCount,costUsd:0,nextAttemptAt:nextRetryAt,resultRef:input.discoveryRequestId,...(visit.failureCode?{error:visit.failureCode}:{}),...incompleteness(visit)});
+    }
+   }
    if(['BLOCKED','FAILED'].includes(result.crawl.status)){
     const quarantined=()=>options.ledger.isQuarantined?.(options.policy.policyId,item.identityKey)??Promise.resolve(false);
     if(await quarantined())return Response.json({result,receipt:{cacheReused:1,executed:0,quarantined:1,actualHttpRequestsKnown:0,knownCostUsd:0}});
