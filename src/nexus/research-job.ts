@@ -240,7 +240,7 @@ export function researchJobResult(jobKey: string, tree: JobTree) {
     contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey, state,
     ...(Array.isArray(listening) && listening.length ? { listeningIdentifiers: listening } : {}),
     reason: !tree.items.length ? tree.observation?.next_action_reason ?? null
-      : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root?.last_error_code ?? null,
+      : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root && VISIT_OUTCOME[root.state] === "OK" ? null : root?.last_error_code ?? null,
     aireRequestRef: root ? `aire_pipeline_work_item:${root.id}` : tree.observation ? `aire_pipeline_observation:${tree.observation.next_action}` : null,
     budget: tree.budget, usage, visits, followUps, discovered: [...seen.values()], relationships,
     authority: "AIRE_PROPOSALS_NEXUS_DECIDES_IDENTITY",
