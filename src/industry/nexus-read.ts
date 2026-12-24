@@ -12,16 +12,19 @@
 import type { PipelineRpc } from "../pipeline/store.ts";
 import { NEXUS_MAX_AGE_SECONDS, NEXUS_MAX_BODY_BYTES, parseNexusEnvelope, verifyNexusSignature } from "../nexus/transport.ts";
 import { READ_MODEL } from "./projections.ts";
+import { LISTED_MARGIN_MS, listedPage, type ListedReader } from "./listed-read.ts";
 
 export const CATALOGUE_READ_REQUEST = "aire-local/industry-catalogue-read@1";
 export const CATALOGUE_PAGE_LIMIT = 100;
-const SECTIONS = new Set(["ENTITIES", "RELATIONSHIPS", "EVENTS"]);
+const SECTIONS = new Set(["ENTITIES", "RELATIONSHIPS", "EVENTS", "LISTED"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CatalogueReadOptions = {
   enabled: boolean;
   secret: string;
   rpc: PipelineRpc | null;
+  /** Retained readings that hold listed names; without it the LISTED section is not served. */
+  listed?: ListedReader | null;
   now?: () => number;
 };
 
@@ -59,7 +62,7 @@ export async function handleCatalogueReadRequest(request: Request, options: Cata
     return json(403, { code: "AIRE_CATALOGUE_SCOPE_DENIED" });
   }
   const section = typeof payload.section === "string" ? payload.section.toUpperCase() : "";
-  if (!SECTIONS.has(section)) return json(422, { code: "AIRE_CATALOGUE_SECTION_INVALID" });
+  if (!SECTIONS.has(section) || (section === "LISTED" && !options.listed)) return json(422, { code: "AIRE_CATALOGUE_SECTION_INVALID" });
   const after = payload.after ?? null;
   if (after !== null && (typeof after !== "string" || !UUID.test(after))) return json(422, { code: "AIRE_CATALOGUE_CURSOR_INVALID" });
   const requested = payload.limit ?? CATALOGUE_PAGE_LIMIT;
@@ -68,7 +71,9 @@ export async function handleCatalogueReadRequest(request: Request, options: Cata
 
   let page: Record<string, unknown>;
   try {
-    page = await options.rpc("aire_industry_nexus_catalogue", { p: { section, after, limit } }) as Record<string, unknown>;
+    page = section === "LISTED"
+      ? listedPage(await options.listed!(new Date(now - LISTED_MARGIN_MS).toISOString()), after as string | null, limit)
+      : await options.rpc("aire_industry_nexus_catalogue", { p: { section, after, limit } }) as Record<string, unknown>;
   } catch {
     return json(503, { code: "AIRE_CATALOGUE_READ_FAILED" });
   }

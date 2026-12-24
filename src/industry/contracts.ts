@@ -67,6 +67,9 @@ export type SourceProfile = {
   listed?: ListedName[];
   /** Names read but not kept, for want of room in the stored record. */
   listedDropped?: number;
+  /** Set with `listed`: what the source is called, and which reader read the names. */
+  listedBy?: string;
+  listedVersion?: string;
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };
