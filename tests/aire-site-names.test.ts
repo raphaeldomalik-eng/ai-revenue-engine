@@ -17,7 +17,7 @@ test("a tagline is cut only where the site shows its own name elsewhere", () => 
   assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>`), ["Quay Lantern", NAME_CONFIRMED]);
   assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>${og("Quay Lantern")}`), ["Quay Lantern", NAME_CONFIRMED]);
   // Nothing on the page says which part is the name: the name is marked unconfirmed.
-  assert.deepEqual(siteName(`<title>Sunfield Weekender 2027 – The biggest party</title>`), ["Sunfield Weekender 2027", NAME_UNCONFIRMED]);
+  assert.deepEqual(siteName(`<title>Sunfield Weekender 2027 – The biggest party</title>`), ["Sunfield Weekender", NAME_UNCONFIRMED]);
 });
 
 test("a publishing company or short name in structured data does not replace the site's name", () => {
@@ -81,4 +81,24 @@ test("moved with no new date stated is postponed; a listing that names its old d
   assert.match(event({ description: "Tickets stay valid until 5 June 2027." }).eventStatus!, /Postponed/);
   assert.equal(event({ description: "Tickets stay valid until 5 June 2027." }).startAt, "2027-02-08T20:00:00Z");
   assert.match(event({ previousStartDate: "2027-01-04T20:00:00Z" }).eventStatus!, /Rescheduled/);
+});
+
+test("the site's own name goes before a slogan, a description and an edition year", () => {
+  const facts = (host: string, head: string, body = "") => extractResourcesFromDocuments([{ ...page(head, body), url: `https://${host}/` }], ["IDENTITY"]).identityFacts;
+  const name = (host: string, head: string, body = "") => identityName(facts(host, head, body), ["placeName", "tradingName", "siteName", "explicitVenueName"]);
+  const slogan = "<h1>The town's small loud room</h1>";
+  assert.equal(name("lanternlive.example", `<title>Home</title>${og("Lantern Live")}`, slogan), "Lantern Live");
+  assert.equal(facts("lanternlive.example", `<title>Home</title>${og("Lantern Live")}`, slogan).some((fact) => fact.fieldName === "explicitVenueName"), false);
+  assert.equal(name("3000firs.example", "<title>FIRS | 3000firs Music Festival UK</title>"), "3000firs");
+  assert.equal(name("sunfield.example", "<title>Sunfield Festival 2027 – The town's biggest party</title>"), "Sunfield");
+  assert.equal(name("quaypr.example", "<title>Ada Quay PR Consultancy - Music PR Company, Music Marketing</title>"), "Ada Quay PR Consultancy");
+  // A real separator, a year in the name, a year the site states, and names that only look alike.
+  assert.equal(name("salt-and-ash.example", `<title>Salt - Ash | Tickets</title>${og("Salt - Ash")}`), "Salt - Ash");
+  assert.equal(name("studio2019.example", "<title>Studio 2019</title>"), "Studio 2019");
+  assert.equal(name("sunfield.example", `<title>Sunfield 2027</title>${og("Sunfield 2027")}`), "Sunfield 2027");
+  assert.equal(name("lantern.example", "<title>Lantern Records</title>"), "Lantern Records");
+  // A builder's or ticket seller's name is never the site's.
+  assert.equal(name("lantern.example", `<title>Home</title>${og("WordPress")}`, "<h1>Lantern Hall</h1>"), "Lantern Hall");
+  const seller = `<script type="application/ld+json">{"@type":"Organization","name":"Eventbrite"}</script>`;
+  assert.equal(name("lantern.example", `<title>Lantern Hall</title>${seller}`, "<h1>Lantern Hall</h1>"), "Lantern Hall");
 });

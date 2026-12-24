@@ -23,6 +23,10 @@ const GENERAL_WORDS = /^\W*(?:home(?: ?page)?|welcome(?: to(?: the| our)?)?|abou
 export const isNavigationName = (value: string): boolean => GENERAL_WORDS.test(value.trim());
 export const isWebAddress = (value: string): boolean => /^(?:https?:\/\/\S+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:\/\S*)?)$/i.test(value.trim()) && !/\s/.test(value.trim()) && value.trim() === value.trim().toLowerCase();
 
+/** A website builder, theme default or ticket seller: named on a page, but never the site's own name. */
+const OTHER_COMPANY = /^(?:wix(?:\.com)?|wordpress(?:\.com|\.org)?|squarespace|shopify|godaddy|weebly|webflow|elementor|divi|astra|avada|my (?:site|website|wordpress(?: blog| site)?)|just another wordpress site|eventbrite|ticketmaster|see tickets|skiddle|dice|ticketweb|ticketsource|fatsoma|ticket tailor|ents24|gigantic|bandsintown|songkick)$/i;
+export const isOtherCompanyName = (value: string): boolean => OTHER_COMPANY.test(value.trim());
+
 const squash = (value: string) => value.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim();
 
 export function cleanVenueNameCandidate(raw: string | null | undefined, venueName?: string): string | null {
