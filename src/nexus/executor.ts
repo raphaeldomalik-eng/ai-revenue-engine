@@ -161,6 +161,12 @@ export function sourceDiscoveryExecutionKey(idempotencyKey: string, version = SO
   return versionedUuid(`nexus-source-discovery:${version}:${idempotencyKey}${distinction}`);
 }
 
+/** The code of a crawl stopped by AIRE's own database, or null. */
+export function storageFailureCode(crawl: unknown): string | null {
+  const code = (crawl as { disposition?: { code?: unknown } }).disposition?.code;
+  return typeof code === "string" && /^TERMINAL_URL_HISTORY_(?:READ|WRITE)_FAILED$/.test(code) ? code : null;
+}
+
 export function sourceDiscoveryReplayable(result: Record<string, unknown> | null) {
   if (!result || typeof result !== "object") return false;
   const crawl = result.crawl;
@@ -169,6 +175,8 @@ export function sourceDiscoveryReplayable(result: Record<string, unknown> | null
   // Cut off by time: what was read stands as stored, and the rest is read under the next part's own key.
   if (Array.isArray(summary.unreadPages) && summary.unreadPages.length && (summary.status === "COMPLETED" || summary.status === "PARTIAL")) return true;
   if (summary.retryable === true) return false;
+  // Our own storage failed, not the website: what was stored is read again, never replayed.
+  if (storageFailureCode(crawl)) return false;
   if (summary.status === "COMPLETED" || summary.status === "PARTIAL") return true;
   if (summary.retryable === false && (summary.status === "BLOCKED" || summary.status === "FAILED")) return true;
   return false;

@@ -214,3 +214,30 @@ test("a page with almost no content is looked at again after a day and then ends
   assert.equal(visits, 2);
   await db.close();
 });
+
+test("a database failure while keeping a 404 is retried under its own reason, never as a blocked website", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc), resultStore = new InMemoryNexusResultStore();
+  const set = resultStore.set.bind(resultStore);
+  let failing = true;
+  // The missing robots.txt is the first thing kept.
+  resultStore.set = async (key, value) => { if (failing) { failing = false; throw new Error("invented database error"); } await set(key, value); };
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? home : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  };
+  await intakeObservation({ idempotencyKey: "storage-failure-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
+    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+  const run = () => runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore, workerId: "storage-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const item = async () => (await db.query<any>("select state, last_error_code from aire_pipeline_work_item where subject_label = 'Lantern Booking Agency'")).rows[0];
+  await run();
+  assert.deepEqual(await item(), { state: "QUEUED", last_error_code: "AIRE_TERMINAL_URL_HISTORY_WRITE_FAILED" });
+  await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  await run();
+  assert.equal((await item()).state, "SUCCEEDED");
+  await db.close();
+});

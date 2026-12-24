@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { CONTRACTS, validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import {
-  executeSourceDiscoveryRequest, sourceDiscoveryExecutionKey, sourceDiscoveryReplayable, SOURCE_DISCOVERY_EXECUTION_VERSION,
+  executeSourceDiscoveryRequest, sourceDiscoveryExecutionKey, sourceDiscoveryReplayable, storageFailureCode, SOURCE_DISCOVERY_EXECUTION_VERSION,
   type NexusResultStore, type SourceDiscoveryExecutorOptions,
 } from "../nexus/executor.ts";
 import { normaliseFirstPartyEvents } from "../discovery/first-party.ts";
@@ -296,6 +296,8 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
       outcome: { kind: !thin && (evidenceFound || expansion.routed > 0) ? "SUCCEEDED" : "NO_FURTHER_ACTION", resultRef, resultSummary: { ...summary, ...(thin ? { reason: "PAGE_HAS_ALMOST_NO_CONTENT" } : {}), expansion, ...(events ? { events } : {}), ...(industry ? { industry } : {}) }, usage },
     };
   }
+  const ownFailure = storageFailureCode(result.crawl);
+  if (ownFailure) return { replayed, outcome: { kind: "RETRY", errorCode: `AIRE_${ownFailure}`, error: (result.crawl.warnings.at(-1) ?? "AIRE could not read or keep its own records.").slice(0, 1000), usage } };
   const warning = result.crawl.warnings[0] ?? `Source discovery ${result.crawl.status.toLowerCase()}.`;
   if (result.crawl.retryable) {
     return { replayed, outcome: { kind: "RETRY", errorCode: `SOURCE_${result.crawl.status}_RETRYABLE`, error: warning.slice(0, 1000), usage } };
