@@ -49,3 +49,9 @@ export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolea
  if(/size limit|byte|budget|render|content.type/i.test(message))return result('RETRIEVAL_LIMIT_EVIDENCE_INCOMPLETE','EVIDENCE_HELD');
  return result('TECHNICAL_FAILURE_UNCLASSIFIED',c.stats.failureClass==='RETRYABLE'?'RETRYABLE':'EVIDENCE_HELD');
 }
+
+/** A page with almost no content gets one more look; then that is the answer, not a fault of the website. */
+export const PAGE_HAS_ALMOST_NO_CONTENT = "PAGE_HAS_ALMOST_NO_CONTENT";
+export function thinPageIsFinal(seenBefore: unknown, attempts: number, maxAttempts: number): boolean {
+  return seenBefore === "THIN_PAGE" || attempts + 1 >= maxAttempts;
+}

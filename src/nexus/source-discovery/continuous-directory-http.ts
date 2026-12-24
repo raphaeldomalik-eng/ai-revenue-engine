@@ -1,3 +1,4 @@
+import {thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
 import {createHash} from 'node:crypto';
 import {handleNexusExecuteRequest,directoryBudgetAccountingRequired,type NexusHttpOptions} from '../http.ts';
 import {buildNexusEnvelope,parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
@@ -77,7 +78,12 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
    const envelope=buildNexusEnvelope(scoped,secret,String(Math.floor(nowMs/1000)));
    const response=await handleNexusExecuteRequest(new Request(request.url,{method:'POST',headers:{'content-type':'application/json','x-nexus-timestamp':envelope.timestamp,'x-nexus-signature':envelope.signature},body:envelope.body}),{...options.executor,now:()=>nowMs,allowResearch:false,allowSourceDiscovery:!directoryBudgetAccountingRequired(),allowContentInterpretation:false,allowScopedSourceDiscovery:true,sourceDiscoveryBatchScope:scope});
    if(!response.ok)throw Error(`EXISTING_EXECUTOR_${response.status}`);
-   const result=validateSourceDiscoveryResult(await response.json());output=result as unknown as Record<string,unknown>;return {requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,resultRef:input.discoveryRequestId,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,failureCode:result.crawl.disposition?.code??undefined};
+   let result=validateSourceDiscoveryResult(await response.json());
+   if(result.crawl.disposition?.code==='THIN_PAGE'&&thinPageIsFinal((cached?.crawl as {disposition?:{code?:string}}|undefined)?.disposition?.code,item.attempts,options.policy.maxAttempts)){
+    result={...result,crawl:{...result.crawl,retryable:false,warnings:[...result.crawl.warnings,PAGE_HAS_ALMOST_NO_CONTENT].slice(-200),disposition:{...result.crawl.disposition,retryable:false}}};
+    await options.executor.store.set(cacheKey,result as unknown as Record<string,unknown>);
+   }
+   output=result as unknown as Record<string,unknown>;return {requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,resultRef:input.discoveryRequestId,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,failureCode:result.crawl.disposition?.code??undefined};
   },now);
   const crawl=(output as {crawl?:{status?:string;retryable?:boolean}}|null)?.crawl;
   return Response.json({result:output,receipt},{headers:receipt.nextAttemptAt?{'Retry-After':String(Math.max(1,Math.ceil((Date.parse(receipt.nextAttemptAt)-nowMs)/1000)))}:undefined,status:receipt.stopped||receipt.actualRequestsUnknown||crawl?.retryable||crawl?.status==='FAILED'&&crawl?.retryable!==false?503:receipt.executed?200:receipt.denied?409:202});

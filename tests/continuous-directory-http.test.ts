@@ -112,3 +112,17 @@ test('adaptive extension is reserved in full and an extended crawl completes wit
   assert.equal(plain.status,409);assert.equal(reserved,14);
  }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });
+
+test('a thin venue page is looked at once more, then ends as almost no content, in enrichment',async()=>{
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
+ try{
+  const thin={contractVersion:'nexus.source-discovery-result.v1',discoveryRequestId:payload.discoveryRequestId,idempotencyKey:payload.idempotencyKey,subjectReference:payload.subjectReference,source:{verifiedUrl:payload.verifiedSourceUrl,finalUrl:payload.verifiedSourceUrl,observedAt:new Date(now).toISOString(),sourceHash:'abc'},crawl:{status:'COMPLETED',warnings:[],requestCount:2,pageCount:1,bytesRead:10,redirects:0,blockedCount:0,retryable:true,disposition:{version:1,code:'THIN_PAGE',category:'RETRYABLE',retryable:true,businessConclusion:false,url:payload.verifiedSourceUrl,domainReachable:true,httpStatus:200,retryNotBefore:null}},identityFacts:[],publicContacts:[],venueFacts:[],imageCandidates:[],eventCandidates:[],evidenceRefs:[]};
+  const store=new InMemoryNexusResultStore();let state='';
+  const executor={secret,store,executeSourceDiscovery:async()=>{await store.set(sourceDiscoveryExecutionKey(payload.idempotencyKey,undefined,payload.acquisitionGoal),thin);return thin}};
+  const opts={policy,approvedPolicyHash:policyHash(policy),now:()=>now,ledger:{reserve:async()=>true,complete:async(r:{state:string})=>{state=r.state}},executor};
+  const first=await handleContinuousDirectoryRequest(request(),opts);assert.equal(first.status,503,await first.clone().text());assert.equal(state,'RETRYABLE');
+  const second=await handleContinuousDirectoryRequest(request({attempts:1}),opts);const body=await second.json() as any;
+  assert.equal(second.status,200,JSON.stringify(body));assert.equal(state,'COMPLETED');assert.equal(body.result.crawl.retryable,false);
+  assert.ok(body.result.crawl.warnings.includes('PAGE_HAS_ALMOST_NO_CONTENT'));
+ }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+});

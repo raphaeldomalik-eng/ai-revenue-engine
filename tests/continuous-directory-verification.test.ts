@@ -217,3 +217,14 @@ test('first pass retains complete source content including images and explicit f
  assert(h.counts().requests<=context.requestBudget);assert.equal(a.imageCandidates[0].operatorConfirmed,false);
  assert(a.crawl.evidenceManifest.pages.some((p:any)=>p.evidenceRefs.some((r:string)=>r.startsWith('image:'))),'image candidate needs page lineage');
 });
+
+test('a bare maintenance page is looked at once more, then has almost no content, in verification',async()=>{
+ const h=harness();let pages=0;
+ h.options.fetchImpl=async(input:RequestInfo|URL)=>{const path=new URL(String(input)).pathname;if(path==='/robots.txt')return new Response('',{status:404});if(path==='/')pages++;return new Response('<html><head><title>Under Maintenance</title></head><body><p>Under Maintenance</p></body></html>',{headers:{'content-type':'text/html'}})};
+ const first=await(await handleDirectoryVerificationRequest(request(),h.options)).json() as any;
+ assert.equal(first.receipt.executed,1);assert.equal(first.result.researchErrors[0]?.retryable,true,JSON.stringify(first));assert.deepEqual(h.counts().states,['RETRYABLE']);
+ const second=await(await handleDirectoryVerificationRequest(request(payload,{attempts:1}),h.options)).json() as any;
+ assert.equal(second.verification.reason,'PAGE_HAS_ALMOST_NO_CONTENT',JSON.stringify(second));
+ assert.ok(!second.result.researchErrors?.some((e:{retryable:boolean})=>e.retryable),JSON.stringify(second.result.researchErrors));assert.equal(pages,2);
+ assert.ok(h.counts().states.includes('QUARANTINED'));
+});

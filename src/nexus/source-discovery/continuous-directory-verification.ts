@@ -1,3 +1,5 @@
+import {thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
+import {isThinPage} from './crawler.ts';
 import {activeDirectoryAuditConfig,prepareDirectoryAudit} from './directory-audit-capture.ts';
 import {contentCoverage} from "./content-coverage.ts";
 import {resultStoreTerminalUrlHistory} from './terminal-url-history.ts';
@@ -184,7 +186,12 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     // Review telemetry from this exact existing crawl, never another fetch or
     // additional contact acceptance policy. Rejected observations stay evidence.
     const accepted=(siteEvidence?.payload as {contacts?:Array<{type:string;value:string;sourceUrl:string}>})?.contacts??[];
-    const disposition=classifyCrawlDisposition(crawl,{identityVerified:assessment.verified,contactAccepted:accepted.some(c=>c.type==='EMAIL')});
+    const thinPage=!assessment.verified&&crawl.documents.length===1&&isThinPage(crawl.documents[0]!);
+    let disposition=classifyCrawlDisposition(crawl,{thinPage,identityVerified:assessment.verified,contactAccepted:accepted.some(c=>c.type==='EMAIL')});
+    if(disposition.code==='THIN_PAGE'&&thinPageIsFinal((cached?.directoryCrawlReceipt as {disposition?:{code?:string}}|undefined)?.disposition?.code,context.attempts,options.policy.maxAttempts)){
+      disposition={...disposition,retryable:false};
+      verification={...verification,reason:PAGE_HAS_ALMOST_NO_CONTENT};
+    }
     crawlReceipt={...crawl.stats,warnings,disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
       contactObservations:observed.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;
        const supported=assessment.verified&&accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl);
