@@ -9,8 +9,8 @@ import { searchCompaniesHouse, type CompaniesHouseSearchResult } from "../ai-sal
 import { getGooglePlaceDetails, searchGooglePlaces, type GooglePlacesDetailsInput, type GooglePlacesEvidence, type GooglePlacesSearchInput } from "../ai-sales-team/google-places.ts";
 import { createInMemoryGooglePlacesEvidenceStore, type GooglePlacesCallTelemetry, type GooglePlacesEvidenceStore } from "../ai-sales-team/google-places-evidence.ts";
 import { researchCompany } from "../ai-sales-team/research.ts";
-import { CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance, type ResearchContext as ContractResearchContext, type ResearchRequest, type SourceDiscoveryRequest, type SourceExtractor, validateResearchRequest, validateResearchResult, validateSourceDiscoveryRequest, validateSourceDiscoveryResult } from "./contracts.ts";
-import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
+import { TEMPORARY_FAULT_RULE, CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance, type ResearchContext as ContractResearchContext, type ResearchRequest, type SourceDiscoveryRequest, type SourceExtractor, validateResearchRequest, validateResearchResult, validateSourceDiscoveryRequest, validateSourceDiscoveryResult } from "./contracts.ts";
+import { crawlVerifiedSource, extractFromFetchedDocuments, isThinPage, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import { deriveEmailAcquisitionOutcome } from "./source-discovery/email-outcome.ts";
 import { acceptVenueEmail, candidateRejection } from "./venue-email.ts";
 import { selectVenueProfile } from "./source-discovery/venue/profile-synthesis.ts";
@@ -19,7 +19,7 @@ import { selectVenueProfile } from "./source-discovery/venue/profile-synthesis.t
 export const VENUE_PROFILE_FACT = "venueProfile";
 export const VENUE_PROFILE_VERSION = "aire.venue-profile.v1";
 import { crawlLogLine, extractorYields } from "./source-discovery/observability.ts";
-import type { CrawlInput, CrawlOutput, DocumentCache, TerminalUrlHistory } from "./source-discovery/types.ts";
+import type { CrawlInput, CrawlOutput, DocumentCache, FetchedDocument, TerminalUrlHistory } from "./source-discovery/types.ts";
 import { storeWithWebsiteOpportunity } from "./source-discovery/website-opportunity.ts";
 import { propertyScopeFor } from "./source-discovery/property-scope.ts";
 
@@ -28,9 +28,17 @@ export type ResearchContext = ContractResearchContext & { googlePlacesEvidenceSt
 type Cost = { currency: string; amount: number } | null;
 export type ProviderResult = { provider: ProviderAllowance; purpose: string; facts: ProposedFact[]; evidence: Array<{ evidenceRef: string; provider: ProviderAllowance; externalRecordId: string; sourceUrl: string | null; observedAt: string; dataClassification: "PUBLIC" | "INTERNAL" | "RESTRICTED" | "CONFIDENTIAL" | "PII"; licenceType: string; payload: unknown }>; unknowns: string[]; conflicts: Array<Record<string, unknown>>; cost: Cost; providerUsage?: Array<{ provider: ProviderAllowance; callCount: number; purpose: string; cost: Cost }>; error?: { code: string; message: string; retryable: boolean } };
 export type ResearchExecutorOptions = { estimatedCosts?: Partial<Record<ProviderAllowance, number>>; now?: () => string; googlePlaces?: typeof searchGooglePlaces; googlePlaceDetails?: typeof getGooglePlaceDetails; googlePlacesEvidenceStore?: GooglePlacesEvidenceStore; onGooglePlacesCallTelemetry?: (telemetry: GooglePlacesCallTelemetry) => void | Promise<void>; companiesHouse?: typeof searchCompaniesHouse; publicWeb?: (input: { request: ResearchRequest; context: ResearchContext }) => Promise<ProviderResult>; openAI?: typeof researchCompany };
-export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHost?: ResolveHost; now?: () => string; documentCache?: DocumentCache; profiles?: CrawlInput["profiles"]; renderAdapter?: CrawlInput["renderAdapter"]; renderPolicy?: CrawlInput["renderPolicy"]; renderTourWidgets?: boolean; userAgent?: string; politeness?: CrawlInput["politeness"]; sleep?: (ms: number) => Promise<void>; allowedHosts?: string[]; onCrawlObservability?: (observability: CrawlObservability) => void | Promise<void>;
+export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHost?: ResolveHost; now?: () => string; documentCache?: DocumentCache; profiles?: CrawlInput["profiles"]; renderAdapter?: CrawlInput["renderAdapter"]; renderPolicy?: CrawlInput["renderPolicy"]; renderTourWidgets?: boolean; listPages?: boolean; userAgent?: string; politeness?: CrawlInput["politeness"]; sleep?: (ms: number) => Promise<void>; allowedHosts?: string[]; onCrawlObservability?: (observability: CrawlObservability) => void | Promise<void>;
   /** AIRE-local: hands the pages this crawl fetched to in-process extractors (no extra request, not part of the result contract). */
-  onDocuments?: (documents: CrawlOutput["documents"]) => void };
+  onDocuments?: (documents: CrawlOutput["documents"]) => void;
+  /** AIRE-local: the pipeline worker's claim on this work. Once lost the crawl stops and nothing is stored. */
+  claimLost?: () => boolean;
+  readFirst?: string[];
+  alreadyRead?: string[];
+  // Asked before anything is stored: it throws when another worker may hold the work. Without it claimLost decides.
+  confirmClaim?: () => Promise<void>;
+  // Given a replayable result and its pages before the result is stored: what only the pages can say is kept here.
+  beforeStore?: (result: ReturnType<typeof validateSourceDiscoveryResult>, documents: FetchedDocument[]) => Promise<void> };
 
 export type BatchRequestReservation = { scopeId: string; manifestSha256: string; requestSha256: string; listingId: string; host: string; idempotencyKey: string; requestBudget: number; validFrom: string; validUntil: string; maxVenues: number; maxRequestsPerVenue: number; maxTotalRequests: number };
 export type BatchRequestReceipt = { scopeId: string; manifestSha256: string; listingId: string; host: string; idempotencyKey: string; status: string; requestCount: number; bytesRead: number; providerCostUsd: 0; resultStatus: string };
@@ -153,12 +161,22 @@ export function sourceDiscoveryExecutionKey(idempotencyKey: string, version = SO
   return versionedUuid(`nexus-source-discovery:${version}:${idempotencyKey}${distinction}`);
 }
 
+/** The code of a crawl stopped by AIRE's own database, or null. */
+export function storageFailureCode(crawl: unknown): string | null {
+  const code = (crawl as { disposition?: { code?: unknown } }).disposition?.code;
+  return typeof code === "string" && /^TERMINAL_URL_HISTORY_(?:READ|WRITE)_FAILED$/.test(code) ? code : null;
+}
+
 export function sourceDiscoveryReplayable(result: Record<string, unknown> | null) {
   if (!result || typeof result !== "object") return false;
   const crawl = result.crawl;
   if (!crawl || typeof crawl !== "object") return false;
-  const summary = crawl as { status?: unknown; retryable?: unknown };
+  const summary = crawl as { status?: unknown; retryable?: unknown; unreadPages?: unknown };
+  // Cut off by time: what was read stands as stored, and the rest is read under the next part's own key.
+  if (Array.isArray(summary.unreadPages) && summary.unreadPages.length && (summary.status === "COMPLETED" || summary.status === "PARTIAL")) return true;
   if (summary.retryable === true) return false;
+  // Our own storage failed, not the website: what was stored is read again, never replayed.
+  if (storageFailureCode(crawl)) return false;
   if (summary.status === "COMPLETED" || summary.status === "PARTIAL") return true;
   if (summary.retryable === false && (summary.status === "BLOCKED" || summary.status === "FAILED")) return true;
   return false;
@@ -177,7 +195,7 @@ export async function executeResearchRequest(input: unknown, suppliedContext: Re
   else if (purpose === "OFFICIAL_WEBSITE" || purpose === "PUBLIC_CONTACT" || purpose === "CONFLICT_RESOLUTION" || purpose === "SOURCE_ENTITY_CLASSIFICATION") { if (context.publicWeb?.facts?.length || context.publicWeb?.evidence?.length) await run("PUBLIC_WEB", async () => ({ provider: "PUBLIC_WEB", purpose, facts: (context.publicWeb?.facts ?? []).map((item) => fact(request, item.fieldName, item.value, item.evidenceRef ?? null, 0.8, now)), evidence: (context.publicWeb?.evidence ?? []).map((item) => baseEvidence(request, "PUBLIC_WEB", item.externalRecordId, item.sourceUrl ?? null, item.payload ?? null, now)), unknowns: [], conflicts: [], cost: null })); else if (allowed.has("PUBLIC_WEB") && options.publicWeb) await run("PUBLIC_WEB", () => options.publicWeb!({ request, context })); else if (!placeId) unknowns.push("No bounded public-web evidence was available; the requested fact remains unresolved."); if (purpose === "CONFLICT_RESOLUTION" && !placeId && request.subject.entityType === "VENUE") await run("GOOGLE_PLACES", () => runGoogle(request, context, options)); else if (purpose === "CONFLICT_RESOLUTION" && !placeId && request.subject.entityType === "UNKNOWN" && allowed.has("GOOGLE_PLACES")) unknowns.push("Unclassified conflict research does not run a venue-first Google text search."); }
   else if (purpose === "COMMERCIAL_CONTACT") { if (allowed.has("APOLLO")) unknowns.push("Apollo commercial-contact execution requires an explicit selected target and is not automatic for Resources acquisition."); else unknowns.push("Apollo is not allowed for this request."); }
   if (allowed.has("OPENAI") && ["VENUE_OPERATOR", "OFFICIAL_WEBSITE", "CONFLICT_RESOLUTION"].includes(purpose) && !facts.length) await run("OPENAI", () => runOpenAI(request, context, options));
-  const uniqueUnknowns = [...new Set(unknowns)]; const status = facts.length && !uniqueUnknowns.length ? "COMPLETED" : facts.length ? "PARTIAL" : errors.some((error) => !error.retryable) ? "UNRESOLVED" : "UNRESOLVED"; const result = validateResearchResult({ contractVersion: CONTRACTS.RESEARCH_RESULT, requestId: request.requestId, idempotencyKey: request.idempotencyKey, status, facts, evidence, unknowns: uniqueUnknowns, conflicts, providerUsage: usage.map((item) => ({ ...item, cost: item.cost ? { currency: item.cost.currency, amount: item.cost.amount } : null })), costSummary: { currency: request.costCeiling.currency, amount: spent }, observedAt: now, researchErrors: errors, recommendation: { advisory: status === "COMPLETED" ? "Proposed facts are ready for Nexus review." : "Keep the subject unresolved until additional allowed evidence is available.", unreportedProviderCosts: usage.filter((item) => !item.cost).map((item) => item.provider) } }); await store.set(request.idempotencyKey, result); return result;
+  const uniqueUnknowns = [...new Set(unknowns)]; const status = facts.length && !uniqueUnknowns.length ? "COMPLETED" : facts.length ? "PARTIAL" : errors.some((error) => !error.retryable) ? "UNRESOLVED" : "UNRESOLVED"; const result = validateResearchResult({ temporaryFaultRule: TEMPORARY_FAULT_RULE, contractVersion: CONTRACTS.RESEARCH_RESULT, requestId: request.requestId, idempotencyKey: request.idempotencyKey, status, facts, evidence, unknowns: uniqueUnknowns, conflicts, providerUsage: usage.map((item) => ({ ...item, cost: item.cost ? { currency: item.cost.currency, amount: item.cost.amount } : null })), costSummary: { currency: request.costCeiling.currency, amount: spent }, observedAt: now, researchErrors: errors, recommendation: { advisory: status === "COMPLETED" ? "Proposed facts are ready for Nexus review." : "Keep the subject unresolved until additional allowed evidence is available.", unreportedProviderCosts: usage.filter((item) => !item.cost).map((item) => item.provider) } }); await store.set(request.idempotencyKey, result); return result;
 }
 
 function sourceFact(request: SourceDiscoveryRequest, fieldName: string, value: unknown, sourceUrl: string, evidenceRef: string, observedAt: string, confidence: number | null = 0.8) { return { subjectEntityType: request.subjectReference.entityType, canonicalEntityId: request.subjectReference.canonicalEntityId, fieldName, value, evidenceRef, confidence, observedAt }; }
@@ -204,6 +222,11 @@ export function boundStoredCrawlWarnings<T>(value: T): T {
     return out;
   };
   return walk(value) as T;
+}
+// Whoever holds the work now will read the site and store its own result, so this read leaves nothing behind.
+async function stillClaimed(options: SourceDiscoveryExecutorOptions) {
+  if (options.confirmClaim) return options.confirmClaim();
+  if (options.claimLost?.()) throw Object.assign(new Error("AIRE_PIPELINE_LEASE_LOST"), { code: "AIRE_PIPELINE_LEASE_LOST" });
 }
 export async function executeSourceDiscoveryRequest(input: unknown, options: SourceDiscoveryExecutorOptions = {}, store: NexusResultStore = new InMemoryNexusResultStore()) {
   const request = validateSourceDiscoveryRequest(input);
@@ -246,6 +269,10 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       renderAdapter: options.renderAdapter,
       renderPolicy: options.renderPolicy,
       renderTourWidgets: options.renderTourWidgets === true,
+      listPages: options.listPages === true,
+      claimLost: options.claimLost,
+      readFirst: options.readFirst,
+      alreadyRead: options.alreadyRead,
       userAgent: options.userAgent,
       politeness: options.politeness,
       sleep: options.sleep,
@@ -257,6 +284,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     });
   } catch (error) {
     const result = validateSourceDiscoveryResult({
+      temporaryFaultRule: TEMPORARY_FAULT_RULE,
       contractVersion: CONTRACTS.SOURCE_DISCOVERY_RESULT,
       discoveryRequestId: request.discoveryRequestId,
       idempotencyKey: request.idempotencyKey,
@@ -265,9 +293,11 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       crawl: { status: "FAILED", warnings: boundCrawlWarnings([error instanceof Error ? error.message : "Source discovery failed safely."]), requestCount: 0, pageCount: 0, bytesRead: 0, redirects: 0, blockedCount: 1, retryable: true, emailOutcome: emailGoal ? "TRANSIENT_FAILURE" : "EMAIL_NOT_REQUESTED", evidenceManifest: { version: 1, attemptedRequests: 0, requests: [], requestsOmitted: 0, unrecordedRequests: 0, pages: [] } },
       identityFacts: [], publicContacts: [], venueFacts: [], imageCandidates: [], eventCandidates: [], evidenceRefs: [], guideEmailReady: false,
     });
+    await stillClaimed(options);
     await store.set(versionedKey, result);
     return result;
   }
+  await stillClaimed(options);
   options.onDocuments?.(crawl.documents);
   const venueDirectory = request.originatingProduct === "event_suite_resources" && requestedExtractors.includes("VENUE_FACTS") && requestedExtractors.includes("IDENTITY");
   const extracted = extractFromFetchedDocuments(crawl.documents, requestedExtractors, venueName);
@@ -278,7 +308,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     ? extracted.identityFacts.filter((item) => item.fieldName !== "explicitVenueName")
     : extracted.identityFacts;
   const identityFacts = rawIdentityFacts.map((item) => ({
-    ...sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl)),
+    ...sourceFact(request, item.fieldName, item.value, item.sourceUrl, item.evidenceRef, observedAtFor(item.sourceUrl), item.confidence ?? 0.8),
     ...(venueDirectory ? {sourceUrl:item.sourceUrl} : {}),
   }));
   // Retain observed migrations for Nexus's existing website-verification lane.
@@ -322,8 +352,10 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   }
   const warnings = boundCrawlWarnings([...crawl.stats.warnings, ...extracted.warnings]);
   const crawlStatus = crawl.stats.status === "COMPLETED" && warnings.length ? "PARTIAL" : crawl.stats.status;
-  const disposition = classifyCrawlDisposition(crawl,{identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
-  const retryable = disposition.retryable;
+  const thinPage = !rejectedSource && crawl.documents.length === 1 && isThinPage(crawl.documents[0]!);
+  const disposition = classifyCrawlDisposition(crawl,{thinPage,identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
+  const unreadPages = [...new Set(crawl.stats.unreadPages ?? [])].slice(0, 100);
+  const retryable = disposition.retryable || unreadPages.length > 0;
   const emailFound = emailGoal && publicContacts.some((contact) => contact.type === "EMAIL" && !contact.reviewRequired);
   const emailOutcome = deriveEmailAcquisitionOutcome({
     emailGoal,
@@ -352,12 +384,13 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       evidenceRefs: [...new Set(evidenceByPage.get(page.url) ?? [])],
     })) };
   const result = validateSourceDiscoveryResult({
+    temporaryFaultRule: TEMPORARY_FAULT_RULE,
     contractVersion: CONTRACTS.SOURCE_DISCOVERY_RESULT,
     discoveryRequestId: request.discoveryRequestId,
     idempotencyKey: request.idempotencyKey,
     subjectReference: request.subjectReference,
     source: { verifiedUrl: request.verifiedSourceUrl, finalUrl: crawl.finalUrl, observedAt: now, sourceHash },
-    crawl: { status: crawlStatus, warnings, requestCount: crawl.stats.requestCount, pageCount: crawl.stats.pageCount, bytesRead: crawl.stats.bytesRead, redirects: crawl.stats.redirects, blockedCount: crawl.stats.blockedCount, retryable, emailOutcome, evidenceManifest, disposition, ...(crawl.stats.diagnostics?{diagnostics:crawl.stats.diagnostics}:{} ) },
+    crawl: { status: crawlStatus, warnings, requestCount: crawl.stats.requestCount, pageCount: crawl.stats.pageCount, bytesRead: crawl.stats.bytesRead, redirects: crawl.stats.redirects, blockedCount: crawl.stats.blockedCount, retryable, emailOutcome, ...(unreadPages.length ? { unreadPages } : {}), evidenceManifest, disposition, ...(crawl.stats.diagnostics?{diagnostics:crawl.stats.diagnostics}:{} ) },
     identityFacts, publicContacts, venueFacts,
     imageCandidates: extracted.imageCandidates.map((item) => ({ ...item, discoveredAt: item.discoveredAt || observedAtFor(item.sourcePageUrl) })),
     eventCandidates: extracted.eventCandidates,
@@ -366,6 +399,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   });
   const coverage = contentCoverage(extracted, { requestedExtractors, stopReason: crawl.observability?.stopReason, retrievalStatus: crawl.stats.status, documentCount: crawl.documents.length });
   if (crawl.observability) await reportCrawlObservability({ ...crawl.observability, extractorYields: extractorYields(extracted), contentCoverage: coverage }, options);
+  if (sourceDiscoveryReplayable(result)) await options.beforeStore?.(result, crawl.documents);
   await storeWithWebsiteOpportunity(store, versionedKey, result, crawl.websiteOpportunity, coverage);
   return result;
 }

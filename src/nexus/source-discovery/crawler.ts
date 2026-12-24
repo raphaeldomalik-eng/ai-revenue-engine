@@ -21,6 +21,7 @@ import { acceptVenueEmail } from "../venue-email.ts";
 import { conventionalSitemapUrls, inflateSitemap, parseSitemap, rankChildSitemaps, robotsSitemapDirectives, SITEMAP_LIMITS } from "./sitemap.ts";
 import { assessStaticRetrieval, hydrationMarkup } from "./spa.ts";
 import { assessWebsiteOpportunity } from "./website-opportunity.ts";
+import { listPageKind, readListedNames } from "../../industry/lists.ts";
 import type { CachedDocument, CrawlBudget, CrawlInput, CrawlObservability, CrawlOutput, CrawlStats, CrawlStopReason, FetchLike, FetchedDocument, ResolveHost } from "./types.ts";
 
 export { assertPublicNetworkTarget, canonicalHttpsUrl, isPublicHttpsUrl, isPublicNetworkAddress } from "./network.ts";
@@ -195,6 +196,9 @@ async function terminalSnapshot(ctx: Ctx, url: string): Promise<ResponseSnapshot
   return null;
 }
 
+// Statuses that say "not now": a time-out, too many requests and every server-side error, the 52x range included.
+const isTemporaryStatus = (status: number) => status === 408 || status === 429 || status >= 500;
+
 async function retainTerminalSnapshot(ctx: Ctx, url: string, snapshot: ResponseSnapshot): Promise<ResponseSnapshot> {
   if (snapshot.status === 404 || snapshot.status === 410) {
     try { await ctx.input.terminalUrlHistory?.set({ url, status: snapshot.status, observedAt: ctx.now().toISOString(), source: "DIRECT_HTTP_RESPONSE" }); }
@@ -241,6 +245,13 @@ async function networkRequest(ctx: Ctx, url: string, accept: string, maxBytes: n
       // Recheck after the origin queue: another request may have just observed this exact URL.
       const held = await terminalSnapshot(ctx, url);
       if (held) { ctx.stats.requestCount -= 1; return held; }
+      // Checked after the origin queue, immediately before the site is contacted.
+      if (ctx.input.claimLost?.()) {
+        ctx.stats.requestCount -= 1;
+        // Kept, so that the next attempt opens them. A read whose claim is lost stores nothing.
+        if (!url.endsWith("/robots.txt")) (ctx.stats.unreadPages ??= []).push(url);
+        throw new CrawlRefusal("The time allowed for this read ran out; this page was not read.", "TERMINAL");
+      }
       if (!ctx.fetchImpl) {
         const response = await fetchPinned({ url, resolveHost: ctx.resolveHost, userAgent: ctx.userAgent, accept, maxBytes, timeoutMs: ctx.budget.timeoutMs, headers, skipBodyStatuses: [404, 410], refuseContentType: refuseByHeaders });
         return retainTerminalSnapshot(ctx, url, { status: response.status, headers: response.headers, bytes: new Uint8Array(await response.arrayBuffer()) });
@@ -350,13 +361,13 @@ async function fetchRobots(ctx: Ctx, origin: string): Promise<string> {
       attempt = 0;
       continue;
     }
-    if ((snapshot.status === 429 || snapshot.status >= 500) && attempt < ctx.budget.maxRetries) {
+    if (isTemporaryStatus(snapshot.status) && attempt < ctx.budget.maxRetries) {
       if (await retryDelay(ctx, snapshot, current, attempt) === "DEFER") throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status} with a Retry-After beyond the crawl bound.`, "RETRYABLE");
       ctx.stats.retries += 1;
       attempt += 1;
       continue;
     }
-    if (snapshot.status === 429 || snapshot.status >= 500) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "RETRYABLE");
+    if (isTemporaryStatus(snapshot.status)) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "RETRYABLE");
     if (snapshot.status === 404 || snapshot.status === 410) return settled("");
     if (snapshot.status < 200 || snapshot.status >= 300) throw new CrawlRefusal(`robots.txt returned HTTP ${snapshot.status}`, "TERMINAL");
     if (snapshot.bytes.length > maxBytes) throw new CrawlRefusal("robots.txt exceeded the discovery size limit.", "TERMINAL");
@@ -467,12 +478,12 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
       attempt -= 1;
       continue;
     }
-    if ((snapshot.status === 429 || snapshot.status >= 500) && attempt < ctx.budget.maxRetries) {
+    if (isTemporaryStatus(snapshot.status) && attempt < ctx.budget.maxRetries) {
       if (await retryDelay(ctx, snapshot, current, attempt) === "DEFER") throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current} with a Retry-After beyond the crawl bound; deferred.`, "RETRYABLE");
       ctx.stats.retries += 1;
       continue;
     }
-    if (snapshot.status === 429 || snapshot.status >= 500) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "RETRYABLE");
+    if (isTemporaryStatus(snapshot.status)) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "RETRYABLE");
     if (snapshot.status < 200 || snapshot.status >= 300) throw new CrawlRefusal(`HTTP ${snapshot.status} from ${current}`, "TERMINAL");
     let bytes = snapshot.bytes;
     try {
@@ -484,6 +495,8 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
     const headers = bytes === snapshot.bytes ? snapshot.headers : new Headers(snapshot.headers);
     if (bytes !== snapshot.bytes) headers.delete("content-encoding");
     const decoded = { ...snapshot, bytes, headers };
+    // A 200 with nothing in it says nothing about the site: a fault to try again, not an answer.
+    if (mode.expected === "PAGE" && !decodeText(decoded.bytes, decoded.headers.get("content-type")).trim()) throw new CrawlRefusal(`Empty page from ${current}`, "RETRYABLE");
     const decision = classifyContent(decoded.headers.get("content-type"), decoded.bytes, current, mode.expected);
     if (!decision.kind) throw new ContentSkipped(decision.reason);
     if (decoded.bytes.length > ceiling) throw new ContentSkipped(`${decision.kind} body exceeded its size limit.`);
@@ -586,6 +599,15 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   if ((!assessment.shell || hydrationAdequate) && !needsTourWidgetRender) return enriched;
   const adapter = ctx.input.renderAdapter;
   const policy = ctx.input.renderPolicy ?? DEFAULT_RENDER_POLICY;
+  if (ctx.input.claimLost?.()) {
+    // A render that would have run is left to do, so the read is partial and not complete.
+    if (adapter && renderedSoFar.count < policy.maxRenderedPages) {
+      (ctx.stats.unreadPages ??= []).push(document.url);
+      if (ctx.stats.status === "COMPLETED") ctx.stats.status = "PARTIAL";
+      ctx.stats.warnings.push(`The time allowed for this read ran out; ${document.url} was not rendered.`);
+    }
+    return enriched;
+  }
   if (!adapter || renderedSoFar.count >= policy.maxRenderedPages || ctx.stats.requestCount >= ctx.budget.maxRequests) {
     ctx.obs.renderNeededButUnavailable.push(document.url);
     ctx.stats.warnings.push(adapter
@@ -617,17 +639,102 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   }
 }
 
+// A link is a list link when its address names a list, or its own words are exactly the name of one.
+const LINKS_KEPT_AHEAD_OF_LISTS = 3;
+const LIST_LABEL: Array<[string, RegExp]> = [
+  ["roster", /^(?:nav )?(?:our )?(?:roster|artists|acts|clients)$/i],
+  ["lineup", /^(?:nav )?(?:20\d\d )?line[- ]?up(?: 20\d\d)?$/i],
+  ["releases", /^(?:nav )?(?:our |latest )?(?:releases|discography|catalogue)$/i],
+  ["shows", /^(?:nav )?(?:our |upcoming |latest )?(?:events|shows|gigs|tour|tour dates|live dates|what[’']?s on)$/i],
+  ["articles", /^(?:nav )?(?:our |latest )?(?:news|blog|articles|features|interviews|reviews|stories|journal|magazine)$/i],
+];
+// Index pages of shows and writing are named by their last part; a single show or story lives below one.
+const INDEX_PATH: Array<[string, RegExp]> = [
+  ["shows", /\/(?:events|shows|gigs|tour|tour-dates|live|dates|whats-on|what-s-on)\/?$/i],
+  ["articles", /\/(?:news|blog|articles|features|interviews|reviews|stories|journal|magazine)\/?$/i],
+];
+const indexKind = (url: string): string | null => listPageKind(url) ?? INDEX_PATH.find(([, pattern]) => pattern.test(new URL(url).pathname))?.[0] ?? null;
+const MAX_ENTRIES_PER_INDEX = 12;
+
+/** A link a music-research crawl may open: on the site, plannable and admitted by the same rules as any other. */
+function plannedLink(href: string, document: FetchedDocument, site: SiteIdentity): string | null {
+  const url = site.canonicalize(href, document.url);
+  return url && url !== document.url && planableUrl(url) && site.isAllowedOrigin(new URL(url).origin) && site.admitUrl(url, document.url) ? url : null;
+}
+
+// How to reach, book or send work to the organisation. These pages are opened before any entry of an index.
+const REACH_PATH = /\/(?:contact(?:-us)?|get-in-touch|bookings?|book-us|submissions?|submit(?:-(?:music|a-demo|demos?))?|demos?)\/?$/i;
+const REACH_LABEL = /^(?:nav )?(?:contact(?: us)?|get in touch|bookings?|book us|submissions?|submit (?:music|a demo|demos?)|demos?)$/i;
+const reachLinks = (document: FetchedDocument, site: SiteIdentity): string[] => [...new Set(anchorLinks(document).flatMap((anchor) => {
+  const url = plannedLink(anchor.href, document, site);
+  return url && (REACH_PATH.test(new URL(url).pathname) || REACH_LABEL.test(anchor.label.trim())) ? [url] : [];
+}))].slice(0, 3);
+
+/**
+ * The pages below an index page, wanted only when the index itself gave nothing: no listed names and no events.
+ */
+function indexEntryLinks(document: FetchedDocument, site: SiteIdentity): string[] {
+  if (!indexKind(document.url)) return [];
+  const below = `${new URL(document.url).pathname.replace(/\/$/, "")}/`;
+  if (readListedNames({ url: document.url, body: `${document.body}${document.derivedMarkup ?? ""}` }).length) return [];
+  if (extractEventsFromDocuments([document], { venueName: "" }).eventCandidates.length) return [];
+  const links = anchorLinks(document).map((anchor) => anchor.href).filter((href) => { try { return new URL(href, document.url).pathname.startsWith(below); } catch { return false; } });
+  return [...new Set(links.flatMap((href) => plannedLink(href, document, site) ?? []))].slice(0, MAX_ENTRIES_PER_INDEX);
+}
+function listPageLinks(document: FetchedDocument, site: SiteIdentity, taken: Set<string>): string[] {
+  const links = anchorLinks(document).flatMap((anchor) => {
+    // A link the site rules would refuse must not use up its kind.
+    const url = plannedLink(anchor.href, document, site);
+    return url ? [{ url, label: anchor.label.trim() }] : [];
+  });
+  const found: string[] = [];
+  // An address that names the list is surer than a label, so addresses choose first.
+  for (const kindOf of [(link: { url: string }) => indexKind(link.url), (link: { label: string }) => LIST_LABEL.find(([, pattern]) => pattern.test(link.label))?.[0]]) {
+    for (const link of links) {
+      const kind = kindOf(link);
+      if (!kind || taken.has(kind)) continue;
+      taken.add(kind);
+      found.push(link.url);
+    }
+  }
+  return found;
+}
+
 async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: string): Promise<CrawlOutput> {
   const documents: FetchedDocument[] = [];
-  const queue: Array<{ url: string; calendar: boolean }> = [{ url: verifiedUrl, calendar: false }];
+  // `rank` only matters for a music-research crawl (listPages): the lowest is opened next.
+  const queue: Array<{ url: string; calendar: boolean; rank?: number }> = [{ url: verifiedUrl, calendar: false, rank: 0 }];
+  let pagesTried = 0;
   const queuedPages = new Set([verifiedUrl]);
   const queuedCalendars = new Set<string>();
   let calendarBudgetTruncated = false;
   let requiredTraversalIncomplete = false;
   const rendered = { count: 0 };
+  const listKinds = new Set<string>();
+  // A continued read: the pages left unread come next, and pages already read are not opened again.
+  for (const url of args.alreadyRead ?? []) queuedPages.add(url);
+  for (const url of args.readFirst ?? []) {
+    if (url === verifiedUrl || !ctx.site.admitUrl(url, verifiedUrl)) continue;
+    // A feed left unread is still a feed: it is never counted as a page.
+    const calendar = ICS_URL.test(url);
+    if (calendar) queuedCalendars.add(url);
+    else queuedPages.add(url);
+    queue.push({ url, calendar, rank: calendar ? 5 : 0.5 });
+  }
   while (queue.length && ctx.stats.requestCount < args.budget.maxRequests) {
-    const item = queue.shift()!;
+    // Music research: a page a list names can be queued after many other links, so the next page is chosen by rank
+    // and the same page limit is applied when a page is opened, not when it is queued.
+    let chosen = 0;
+    if (args.listPages) {
+      for (let i = 1; i < queue.length; i += 1) if ((queue[i]!.rank ?? 0) < (queue[chosen]!.rank ?? 0)) chosen = i;
+      if (!queue[chosen]!.calendar && pagesTried >= args.budget.maxPages) {
+        for (let i = queue.length - 1; i >= 0; i -= 1) if (!queue[i]!.calendar) queue.splice(i, 1);
+        continue;
+      }
+    }
+    const item = queue.splice(chosen, 1)[0]!;
     const next = item.url;
+    if (!item.calendar) pagesTried += 1;
     const robotsText = ctx.robots.get(new URL(next).origin)?.text ?? "";
     if (ctx.robots.has(new URL(next).origin) && !robotsAllows(robotsText, next, ctx.userAgent)) {
       ctx.stats.blockedCount += 1;
@@ -644,7 +751,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       if (!item.calendar) document = await completeStaticRetrieval(ctx, document, rendered);
       documents.push(document);
       ctx.stats.bytesRead += document.bytes;
-      if (item.calendar) continue;
+      if (item.calendar || document.kind === "CALENDAR") continue;
       ctx.stats.pageCount += 1;
       if (document.kind === "PDF") { ctx.obs.pdfDocuments += 1; continue; }
       if (document.retrieval !== "RENDERED") ctx.obs.staticPages += 1;
@@ -652,11 +759,25 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       const detailLinks = args.requestedExtractors.includes("EVENTS") && !extractEventsFromDocuments([document]).eventCandidates.length
         ? discoverLikelyEventDetailUrls(document, ctx.site)
         : [];
-      for (const link of [...new Set([...sourceLinks, ...detailLinks])]) {
+      // Music research on a non-venue source, inside the same page limit: first the highest ranked links of the entry
+      // page, then one roster, line-up, release, show and article index, then what those list (one from each in turn),
+      // then everything else.
+      const ranked: Array<[string, number]> = [];
+      if (args.listPages) {
+        if (documents.length === 1) sourceLinks.slice(0, LINKS_KEPT_AHEAD_OF_LISTS).forEach((link) => ranked.push([link, 1]));
+        listPageLinks(document, ctx.site, listKinds).forEach((link) => ranked.push([link, 2]));
+        reachLinks(document, ctx.site).forEach((link) => ranked.push([link, 2.5]));
+        indexEntryLinks(document, ctx.site).forEach((link, i) => ranked.push([link, 3 + i / 100]));
+      }
+      for (const link of [...sourceLinks, ...detailLinks]) ranked.push([link, args.listPages ? 4 : 0]);
+      const queueLimit = args.listPages ? args.budget.maxPages * 8 : args.budget.maxPages;
+      for (const [link, rank] of ranked) {
         if (/\.ics(?:$|\?)|[?&]format=ical(?:&|$)/i.test(link)) continue;
-        if (!queuedPages.has(link) && queuedPages.size < args.budget.maxPages && ctx.site.admitUrl(link, document.url)) {
+        const waiting = args.listPages ? queue.find((entry) => entry.url === link) : undefined;
+        if (waiting) waiting.rank = Math.min(waiting.rank ?? rank, rank);
+        else if (!queuedPages.has(link) && queuedPages.size < queueLimit && ctx.site.admitUrl(link, document.url)) {
           queuedPages.add(link);
-          queue.push({ url: link, calendar: false });
+          queue.push({ url: link, calendar: false, rank });
         }
       }
       if (args.requestedExtractors.includes("EVENTS")) {
@@ -669,7 +790,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
             continue;
           }
           queuedCalendars.add(url);
-          queue.push({ url, calendar: true });
+          queue.push({ url, calendar: true, rank: 5 });
         }
       }
     } catch (error) {
@@ -1144,6 +1265,25 @@ export async function crawlVerifiedSource(args: CrawlInput): Promise<CrawlOutput
 /** Established ranked link-following is kept whenever no requested profile asks for gap planning (e.g. EVENTS-only). */
 function gapPlanned(profiles: ExtractorProfile[]) {
   return profiles.some((profile) => profile.strategy === "GAP_PLANNED");
+}
+
+/**
+ * Almost no text, and nothing stated besides a name, social links or a logo. Judged by how the page is built, never by
+ * its words: a maintenance notice, a parked shell and a very small site look alike until it is looked at again.
+ */
+export function isThinPage(document: FetchedDocument): boolean {
+  if (document.kind === "PDF") return false;
+  const body = `${document.body}${document.derivedMarkup ?? ""}`;
+  if (visibleText(body).trim().length >= 200) return false;
+  // Content held elsewhere, or a way to reach someone.
+  if (/<(?:iframe|frame|form)\b|http-equiv=["']?refresh|href=["']\s*(?:mailto|tel):/i.test(body)) return false;
+  const own = new URL(document.url);
+  const ownPage = hrefTags(body).some((link) => {
+    try { const url = new URL(link.attrs.href ?? "", own); return url.origin === own.origin && url.pathname !== own.pathname; } catch { return false; }
+  });
+  if (ownPage || readListedNames({ url: document.url, body }).length) return false;
+  const found = extractFromFetchedDocuments([document], ["IDENTITY", "PUBLIC_CONTACT", "EVENTS", "VENUE_FACTS"]);
+  return !found.eventCandidates.length && !found.publicContacts.length && !found.venueFacts.length && !found.identityFacts.some((fact) => fact.fieldName === "address");
 }
 
 export function extractFromFetchedDocuments(documents: FetchedDocument[], requestedExtractors: SourceExtractor[], venueName = "") {

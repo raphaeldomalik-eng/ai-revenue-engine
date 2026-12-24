@@ -3,7 +3,7 @@
 export type CrawlDiagnostic={url:string;observedAt:string;code:string;message?:string;status?:number;retryAfter?:string|null;retryNotBefore?:string|null};
 export type CrawlDisposition={version:1;code:string;category:'SUCCESS'|'RETRYABLE'|'TERMINAL'|'EVIDENCE_HELD';retryable:boolean;businessConclusion:false;url:string;domainReachable:boolean;httpStatus:number|null;retryNotBefore:string|null};
 type Input={verifiedUrl:string;finalUrl:string;documents?:Array<{url:string}>;stats:{requestCount:number;pageCount:number;warnings:string[];status:string;failureClass?:string;diagnostics?:CrawlDiagnostic[];disposition?:CrawlDisposition};observability?:{responseManifest:Array<{url:string;status:number}>;blockedPages:Array<{url:string;reason:string}>;redirectChain?:unknown[]}};
-export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolean;contactAccepted?:boolean;conflict?:string;humanExcluded?:boolean}={}):CrawlDisposition{
+export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolean;contactAccepted?:boolean;conflict?:string;humanExcluded?:boolean;thinPage?:boolean}={}):CrawlDisposition{
  // Storage outages are operational holds, never a new website/business conclusion.
  const retained=c.stats.disposition;
  if(retained&&['TERMINAL_URL_HISTORY_READ_FAILED','TERMINAL_URL_HISTORY_WRITE_FAILED'].includes(retained.code))return {...retained};
@@ -33,11 +33,13 @@ export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolea
   if(entry&&![c.verifiedUrl,c.finalUrl].includes(entry.url)&&targetReachable)return result('LINKED_PAGE_HTTP_'+status,'EVIDENCE_HELD');
   return result('HTTP_'+status,'TERMINAL');
  }
+ if(!(c.documents?.length??c.stats.pageCount)&&/Empty page from/.test(message))return result('EMPTY_PAGE','RETRYABLE');
  if(status===429)return result('HTTP_429_RATE_LIMIT','RETRYABLE');
- if(status!==null&&[500,502,503,504].includes(status))return result('HTTP_'+status,'RETRYABLE');
+ if(status===408||(status!==null&&(status>=520&&status<530||[500,502,503,504].includes(status))))return result('HTTP_'+status,'RETRYABLE');
  if(status===401)return result('HTTP_401_AUTH_REQUIRED','EVIDENCE_HELD');
  if(status===403)return result('HTTP_403_ACCESS_UNCERTAIN','EVIDENCE_HELD');
  if(status!==null&&status>=400)return result('HTTP_'+status,'EVIDENCE_HELD');
+ if(scope.thinPage)return result('THIN_PAGE','RETRYABLE');
  if((c.documents?.length??c.stats.pageCount)>0){
   if(scope.identityVerified===false)return result('NO_VENUE_IDENTITY_EVIDENCE','EVIDENCE_HELD');
   if(scope.contactAccepted===false)return result('NO_USABLE_CONTACT_EVIDENCE','EVIDENCE_HELD');
@@ -46,4 +48,10 @@ export function classifyCrawlDisposition(c:Input,scope:{identityVerified?:boolea
  }
  if(/size limit|byte|budget|render|content.type/i.test(message))return result('RETRIEVAL_LIMIT_EVIDENCE_INCOMPLETE','EVIDENCE_HELD');
  return result('TECHNICAL_FAILURE_UNCLASSIFIED',c.stats.failureClass==='RETRYABLE'?'RETRYABLE':'EVIDENCE_HELD');
+}
+
+/** A page with almost no content gets one more look; then that is the answer, not a fault of the website. */
+export const PAGE_HAS_ALMOST_NO_CONTENT = "PAGE_HAS_ALMOST_NO_CONTENT";
+export function thinPageIsFinal(seenBefore: unknown, attempts: number, maxAttempts: number): boolean {
+  return seenBefore === "THIN_PAGE" || attempts + 1 >= maxAttempts;
 }

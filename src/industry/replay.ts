@@ -1,3 +1,5 @@
+import { NAME_CONFIRMED, NAME_UNCONFIRMED } from "../nexus/source-discovery/extractors/resources.ts";
+import { isNavigationName, isWebAddress, isOtherCompanyName } from "../nexus/source-discovery/extractors/name-safety.ts";
 // Cache-only replay of retained first-party crawl results into the industry catalogue (Slice 5).
 //
 // Production already holds source-discovery results from earlier first-party crawls. Their keys
@@ -105,11 +107,19 @@ export function selectRetained(rows: RetainedResultRow[], match: string | null) 
 
 // A venue's own name as its listings give it most often; any other source's name as its own site
 // states it (identity facts), otherwise its host. A promoter is never labelled with a venue's name.
-function identityName(facts: unknown, fields: string[]) {
+export function identityName(facts: unknown, fields: string[]) {
   const list = (Array.isArray(facts) ? facts : []).filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === "object");
-  for (const field of fields) {
-    const value = list.find((f) => f.fieldName === field && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80)?.value;
-    if (typeof value === "string") return value.trim();
+  // A name the site itself confirms wins; after that the site's name comes before a trading or legal one.
+  const confirmed = list.find((f) => f.fieldName === "siteName" && Number(f.confidence) >= NAME_CONFIRMED && typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80 && !isNavigationName(f.value))?.value;
+  if (typeof confirmed === "string") return confirmed.trim();
+  const usable = (f: Record<string, unknown>) => typeof f.value === "string" && f.value.trim().length >= 2 && f.value.trim().length <= 80 && !isNavigationName(f.value) && !isWebAddress(f.value) && !isOtherCompanyName(f.value);
+  // A name the site states comes first; one only a title gave, and then a legal name, stand in when there is none.
+  const stated = fields.filter((field) => field !== "legalName");
+  for (const [searched, titleToo] of [[stated, false], [fields, true]] as const) {
+    for (const field of searched) {
+      const value = list.find((f) => f.fieldName === field && usable(f) && (titleToo || !(Number(f.confidence) <= NAME_UNCONFIRMED)))?.value;
+      if (typeof value === "string") return value.trim();
+    }
   }
   return null;
 }
@@ -118,7 +128,7 @@ function identityName(facts: unknown, fields: string[]) {
 const VENUE_NAME_FIELDS = ["explicitVenueName", "placeName", "tradingName", "siteName"];
 
 function labelFor(host: string, entityType: string, events: Array<Record<string, unknown>>, facts: unknown) {
-  if (entityType !== "VENUE") return identityName(facts, ["tradingName", "siteName", "legalName"]) ?? host;
+  if (entityType !== "VENUE") return identityName(facts, ["siteName", "tradingName", "legalName"]) ?? host;
   const counts = new Map<string, number>();
   for (const event of events) {
     const text = typeof event.venueText === "string" ? event.venueText.trim() : "";

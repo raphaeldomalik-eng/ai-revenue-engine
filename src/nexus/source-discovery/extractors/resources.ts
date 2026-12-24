@@ -7,10 +7,10 @@ import { registrableDomain, wwwCounterpart } from "../site-identity.ts";
 import { recognisedEmailDomain } from "../../email-suffix.ts";
 import { acceptVenueEmail, distinctiveNameTokens } from "../../venue-email.ts";
 import type { FetchedDocument } from "../types.ts";
-import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName } from "./name-safety.ts";
+import { cleanVenueNameCandidate, isAdvicePageUrl, isFurnitureHeading, plausibleSpaceName, isNavigationName, isWebAddress, isOtherCompanyName } from "./name-safety.ts";
 import { addressSourceText, insideExcluded, trimFactText, vetAddress, withoutVisitorText } from "./address-safety.ts";
 
-export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string };
+export type IdentityFact = { fieldName: string; value: unknown; sourceUrl: string; evidenceRef: string; confidence?: number };
 export type ContactPurpose = "ENQUIRIES" | "BOOKINGS" | "SALES_HIRE" | "CORPORATE_SUPPORT" | "GENERAL" | "SWITCHBOARD" | "BOX_OFFICE" | "MESSAGING" | "FORM";
 export type PublicContact = {
   type: string; value: string; sourceUrl: string; confidence: number | null; reviewRequired: boolean; evidenceRef: string;
@@ -39,6 +39,82 @@ function sameOrigin(value: string, base: string): string | null {
   if (target.origin === origin.origin) return result;
   return target.protocol === origin.protocol && target.port === origin.port && wwwCounterpart(target.hostname.toLowerCase()) === origin.hostname.toLowerCase() ? result : null;
 }
+// A name confirmed by the site itself, and one that only a page title gave.
+export const NAME_CONFIRMED = 0.9, NAME_UNCONFIRMED = 0.4;
+const nameKey = (value: string) => value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^the/, "");
+const nameParts = (value: string) => value.split(/\s*[|·•]\s*|\s+[-–—:]\s+/).map((part) => part.trim()).filter(Boolean);
+
+// A kind of place is not a name, even where the domain is that word.
+const GENERIC_NAME = /^(?:the\s+)?(?:club|bar|pub|venue|theatre|theater|hall|nightclub|restaurant|official(?: site| website)?|uk)$/i;
+
+// Words that only say what kind of thing the name before them is.
+const DESCRIPTION_WORD = /^(?:music|arts|festival|official|website|site|online|uk|20\d\d)$/i;
+const DESCRIBES = /^(?:festival|official|website|uk|20\d\d)$/i;
+
+/** "Lantern Festival 2027" on lantern.example gives "Lantern"; anything else gives nothing. */
+function beforeDescription(part: string, domain: string): string | null {
+  const words = part.split(/\s+/);
+  for (let at = 1; at < words.length; at += 1) {
+    const name = words.slice(0, at).join(" "), tail = words.slice(at);
+    if (domain.length > 3 && nameKey(name) === domain && !isNavigationName(name) && !GENERIC_NAME.test(name)
+      && tail.every((word) => DESCRIPTION_WORD.test(word)) && tail.some((word) => DESCRIBES.test(word))) return name;
+  }
+  return null;
+}
+
+/** The one short part of a title that holds the domain's words, leaving a tagline behind. */
+function partWithDomain(title: string | null, domain: string): string | undefined {
+  const parts = nameParts(title ?? "");
+  if (parts.length < 2 || domain.length < 4) return undefined;
+  const holding = parts.filter((part) => {
+    const words = part.split(/\s+/);
+    if (words.length > 6 || /^(?:welcome|tickets?|about|home)\b/i.test(part)) return false;
+    return words.some((_, from) => words.slice(from).some((__, length) => nameKey(words.slice(from, from + length + 1).join(" ")) === domain));
+  });
+  return holding.length === 1 ? holding[0] : undefined;
+}
+
+// A year at the end of a name read from a title is the edition's, not the name's.
+const withoutEdition = (name: string | null | undefined) => {
+  const shorter = name?.replace(/\s+20\d\d$/, "").trim();
+  return shorter && shorter.length >= 3 && !/\b(?:of|in|the|since|class)$/i.test(shorter) ? shorter : name;
+};
+
+// The registered name in a host: "harbourrooms" in events.harbourrooms.co.uk. A subdomain never names anything.
+function registeredLabel(host: string): string {
+  const parts = host.toLowerCase().replace(/^www\./, "").split(".");
+  const second = parts.length > 2 && parts.at(-1)!.length === 2 && /^(?:co|org|com|net|ac|gov|me|ltd|plc)$/.test(parts.at(-2)!);
+  return parts.at(second ? -3 : -2) ?? parts[0] ?? "";
+}
+
+/**
+ * The site's own name, only on clear evidence: given by two different places on the page (site name, title, structured
+ * data, heading), and either the whole of its site name or structured name, or the part that is its registered domain.
+ * A title alone is enough only for the part that is that domain.
+ * A general word is never a name, and a tagline is never cut on a guess.
+ */
+function confirmedSiteName(host: string, ogName: string | null, structuredNames: string[], title: string | null, heading: string | null): string | null {
+  const domain = nameKey(registeredLabel(host));
+  const places = [[ogName], [title], structuredNames, [heading]].map((values) => values.flatMap((value) => nameParts(value ?? "")));
+  const stated = (name: string) => places.filter((parts) => parts.some((part) => nameKey(part) === nameKey(name))).length >= 2;
+  const usable = (name: string) => Boolean(nameKey(name)) && !isNavigationName(name) && !isWebAddress(name) && !isOtherCompanyName(name) && stated(name);
+  const byDomain = places.flat().find((part) => domain.length > 2 && nameKey(part) === domain && usable(part));
+  if (byDomain) return byDomain;
+  // A short stated name with its own dash, given whole between the title's bars, is one name.
+  const bars = (title ?? "").split(/\s*\|\s*/);
+  const dashed = bars.length > 1 ? [ogName, ...structuredNames].find((name): name is string => Boolean(name) && !name!.includes("|") && name!.split(/\s+/).length <= 4
+    && nameParts(name!).length === 2 && !nameParts(name!).some(isNavigationName) && bars.some((bar) => bar.toLowerCase() === name!.toLowerCase())) : undefined;
+  if (dashed) return dashed;
+  const twice = [ogName, ...structuredNames].find((name): name is string => Boolean(name) && nameParts(name!).length === 1 && usable(name!));
+  if (twice) return twice;
+  const inTitle = places[1]!.find((part) => domain.length > 2 && nameKey(part) === domain && !isNavigationName(part) && !isWebAddress(part) && !GENERIC_NAME.test(part));
+  if (inTitle) return inTitle;
+  // The site's own name followed by words that only say what it is, or which year's edition.
+  const described = places[1]!.map((part) => beforeDescription(part, domain)).find((part): part is string => Boolean(part));
+  if (described) return described;
+  return null;
+}
+
 function addIdentity(out: ResourceExtraction, doc: FetchedDocument, fieldName: string, value: unknown) {
   if (value == null || value === "") return;
   const evidenceRef = ref(doc, "identity", `${fieldName}:${JSON.stringify(value)}`);
@@ -501,7 +577,13 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
     if (registrableDomain(match[2]!) === site && !cleaned.toLowerCase().includes(match[1]!.toLowerCase())) own.add(match[1]!);
   }
   return own.size ? `${cleaned}<p>${[...own].join(" ")}</p>` : cleaned;
-}function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
+}// An address ends in a letter or digit of its domain, so punctuation typed after it in a mailto link is not part of it.
+const mailtoRecipient = (href: string) => {
+  let value = href.slice(7).split("?")[0] ?? "";
+  try { value = decodeURIComponent(value); } catch { /* keep as written */ }
+  return value.trim().replace(/[\/.,;:>]+$/, "");
+};
+function contacts(source: FetchedDocument, out: ResourceExtraction, venueName: string) {
   // Commented-out markup is not published on the page (2026-12-13: a retired number kept in <!-- --> beside the live one).
   // A labelled mailto can point to a different mailbox. Neither side of
   // that link proves routing. Keep independent occurrences on this or other
@@ -511,9 +593,7 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
       const href = attributes(attrs).href?.trim();
       const label = visibleText(inner).trim().toLowerCase();
       if (!href || !/^mailto:/i.test(href) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(label)) return anchor;
-      let recipient = href.slice(7).split("?")[0]!;
-      try { recipient = decodeURIComponent(recipient); } catch { /* compare the raw destination */ }
-      if (recipient.trim().toLowerCase() === label) return anchor;
+      if (mailtoRecipient(href).toLowerCase() === label) return anchor;
       out.warnings.push("MAILTO_LABEL_CONFLICT: conflicting email link excluded from contact selection.");
       return " ";
     }) };
@@ -536,8 +616,7 @@ function keepOwnDomainMail(html: string, pageUrl: string): string {
   for (const anchor of hrefTags(doc.body)) {
     const href = (anchor.attrs.href ?? "").trim(); const label = visibleText(anchor.inner);
     if (/^mailto:/i.test(href)) {
-      let email = href.slice(7).split("?")[0] ?? "";
-      try { email = decodeURIComponent(email); } catch { /* keep raw */ }
+      const email = mailtoRecipient(href);
       const anchorIndex=doc.body.toLowerCase().indexOf(href.toLowerCase());
       const fallback=anchorIndex>=0?`${emailSurface(doc.body.slice(Math.max(0,anchorIndex-2000),anchorIndex))} ${email}`:'';
       const context = `${label} ${aroundEmail(emailText, email)||aroundEmail(fallback,email)}`.trim();
@@ -1284,14 +1363,41 @@ function extractDocument(source: FetchedDocument, extractors: SourceExtractor[],
     }
     if (landingPage && !out.identityFacts.some((item) => item.fieldName === "siteName")) {
       // A tagline, welcome line or banner is not a name (name-safety.ts). The raw title stays as pageTitle evidence.
-      const titleName = cleanVenueNameCandidate(title, venueName);
-      if (title && !/^(?:home|homepage)$/i.test(title) && titleName) addIdentity(out, doc, "siteName", titleName);
+      // The part of the title that is the site's domain is the best reading of it, still only one statement.
+      const domain = nameKey(registeredLabel(parsedDocUrl.hostname));
+      const titleName = nameParts(title ?? "").find((part) => domain.length > 2 && nameKey(part) === domain) ?? partWithDomain(title, domain) ?? withoutEdition(cleanVenueNameCandidate(title, venueName));
+      if (title && titleName && !isNavigationName(titleName)) {
+        addIdentity(out, doc, "siteName", titleName);
+        out.identityFacts.at(-1)!.confidence = NAME_UNCONFIRMED;
+      }
       if (title && titleName !== title && !out.identityFacts.some((item) => item.fieldName === "pageTitle")) addIdentity(out, doc, "pageTitle", title);
     }
     // Keep the heading even when structured data already supplied the same site name.
     const exactSubject = Boolean(venueName && heading && heading.toLowerCase() === venueName.toLowerCase().trim());
     const headingName = exactSubject ? heading : cleanVenueNameCandidate(heading, venueName);
-    if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) addIdentity(out, doc, "explicitVenueName", headingName);
+    if (landingPage) {
+      const structuredNames = out.identityFacts.filter((item) => item.sourceUrl === doc.url && (item.fieldName === "siteName" || item.fieldName === "placeName") && item.confidence === undefined).map((item) => String(item.value));
+      const confirmed = confirmedSiteName(parsedDocUrl.hostname, clean(firstMeta(doc.body, "og:site_name")), structuredNames, title, heading);
+      if (confirmed) {
+        const at = out.identityFacts.findIndex((item) => item.fieldName === "siteName" && item.value === confirmed);
+        if (at < 0) addIdentity(out, doc, "siteName", confirmed);
+        // Marked, and first, so it is the site name every reader takes.
+        const [fact] = out.identityFacts.splice(at < 0 ? out.identityFacts.length - 1 : at, 1);
+        out.identityFacts.unshift({ ...fact!, confidence: NAME_CONFIRMED });
+        // Duplicates are removed later and the last one stands, so every copy carries the mark.
+        for (const item of out.identityFacts) if (item.fieldName === "siteName" && item.value === confirmed && item.sourceUrl === doc.url) item.confidence = NAME_CONFIRMED;
+      }
+    }
+    // What the site says it is called goes before a heading: a slogan is not recorded as a second name.
+    const ogStated = landingPage ? clean(firstMeta(doc.body, "og:site_name")) : null;
+    const ownName = landingPage ? out.identityFacts.find((item) => item.fieldName === "siteName" && item.sourceUrl === doc.url && item.confidence === NAME_CONFIRMED)?.value
+      ?? (ogStated && !isNavigationName(ogStated) && !isWebAddress(ogStated) && !isOtherCompanyName(ogStated) && nameParts(ogStated).length === 1 ? ogStated : undefined) : undefined;
+    if (ownName && !out.identityFacts.some((item) => item.fieldName === "siteName" && item.value === ownName)) addIdentity(out, doc, "siteName", ownName);
+    const shares = (a: string, b: string) => Boolean(nameKey(b)) && (nameKey(a).includes(nameKey(b)) || nameKey(b).includes(nameKey(a)));
+    if ((landingPage || exactSubject) && heading && headingName && !/^(?:home|welcome|contact us)$/i.test(heading)) {
+      const slogan = !exactSubject && ownName !== undefined && !shares(heading, String(ownName)) && !(venueName && shares(heading, venueName));
+      addIdentity(out, doc, slogan ? "pageHeading" : "explicitVenueName", headingName);
+    }
     const existingAddresses = out.identityFacts.filter((item) => item.fieldName === "address").map((item) => String(item.value).replace(/\s+/g, " ").trim().toLowerCase());
     if (address && !existingAddresses.includes(address.replace(/\s+/g, " ").trim().toLowerCase())) addIdentity(out, doc, "address", address);
     // Retain source paragraphs verbatim, before meta, with the same page/hash

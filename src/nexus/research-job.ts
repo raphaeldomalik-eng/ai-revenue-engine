@@ -14,6 +14,7 @@
 //  published and no canonical identity is asserted (Nexus decides identity).
 import type { PipelineStore } from "../pipeline/store.ts";
 import type { ExpansionPolicy } from "../pipeline/contracts.ts";
+import type { SubjectHistory } from "../pipeline/intake.ts";
 import { intakeObservation } from "../pipeline/intake.ts";
 import { PipelineInputError } from "../pipeline/contracts.ts";
 import { REVISIT_REASONS, type RevisitIntent, type RevisitReason } from "../pipeline/routing.ts";
@@ -25,6 +26,55 @@ export const RESEARCH_JOB_LIMITS = Object.freeze({ maxDepth: 1, maxSpawned: 12, 
 const PROGRAMMES = new Set(["MUSIC_INTELLIGENCE"]);
 const KEY = /^nexus-research:[0-9a-f]{32}:[1-9][0-9]{0,3}$/;
 const RUN = /^[a-z0-9][a-z0-9-]{2,63}$/;
+
+// Every subject type a job may name, and what AIRE records it as. Nothing is guessed: a category that is not
+// listed here is refused. Only an artist is a performer and only a venue is a venue; everyone else is an
+// organisation. `declaredType` travels with the work so the page reader does not read, say, a festival's or a
+// radio station's listings as a promoter's. Venue and artist jobs carry none and behave as they always have.
+type SubjectKind = {
+  entityType: "VENUE" | "CREATIVE_ENTITY" | "ORGANISATION";
+  businessType: string | null;
+  roles: readonly string[];
+  declaredType: string | null;
+};
+const organisation = (declaredType: string, ...roles: string[]): SubjectKind => ({ entityType: "ORGANISATION", businessType: null, roles, declaredType });
+const VENUE: SubjectKind = { entityType: "VENUE", businessType: "MUSIC_VENUE", roles: ["LIVE_MUSIC"], declaredType: null };
+const ARTIST: SubjectKind = { entityType: "CREATIVE_ENTITY", businessType: null, roles: ["ARTIST"], declaredType: null };
+// A festival is not its organiser: an organiser is recorded only when the festival's own pages name one.
+const FESTIVAL = organisation("FESTIVAL", "FESTIVAL");
+const SOURCE_IDENTITY = /^[a-z0-9.-]{3,200}(?:\/[a-z0-9._~%-]+)*$/;
+const PROMOTER = organisation("PROMOTER", "PROMOTER");
+const LABEL = organisation("RECORD_LABEL", "RECORD_LABEL");
+const AGENCY = organisation("BOOKING_AGENCY", "BOOKING_AGENCY");
+const MANAGEMENT = organisation("MANAGEMENT_COMPANY", "MANAGEMENT_COMPANY");
+const PR = organisation("PR_AGENCY", "PR_AGENCY");
+const OTHER = organisation("ORGANISATION");
+// Nexus's ROSTER_SITE says who it represents, not which kind of company it is: AIRE reads that from its pages.
+const ROSTER = organisation("ROSTER_ORGANISATION");
+const SUBJECT_KINDS: Readonly<Record<string, SubjectKind>> = {
+  VENUE, ARTIST, FESTIVAL, PROMOTER,
+  LABEL, RECORD_LABEL: LABEL,
+  AGENCY, BOOKING_AGENCY: AGENCY,
+  MANAGEMENT, MANAGEMENT_COMPANY: MANAGEMENT,
+  PR, PR_AGENCY: PR,
+  PUBLICATION: organisation("PUBLICATION", "PUBLICATION"),
+  RADIO: organisation("RADIO", "RADIO"),
+  BRAND: organisation("BRAND", "BRAND"),
+  ORGANISATION: OTHER, OTHER_ORGANISATION: OTHER, COMPANY: OTHER,
+};
+
+function subjectKind(category: unknown, sourceType: unknown): SubjectKind {
+  const name = typeof category === "string" ? category.trim().toUpperCase() : "";
+  if (!name) throw new PipelineInputError("RESEARCH_JOB_SUBJECT_TYPE_MISSING");
+  if (!Object.hasOwn(SUBJECT_KINDS, name)) throw new PipelineInputError("RESEARCH_JOB_SUBJECT_TYPE_UNKNOWN");
+  // Nexus sends "company" for both promoter calendars and roster sites; the source type tells them apart.
+  if (name === "COMPANY") {
+    const source = String(sourceType ?? "").toUpperCase();
+    if (source === "PROMOTER_CALENDAR") return PROMOTER;
+    if (source === "ROSTER_SITE") return ROSTER;
+  }
+  return SUBJECT_KINDS[name]!;
+}
 
 export type JobWorkRow = {
   id: string; idempotency_key: string; depth: number; parent_work_id: string | null; state: string;
@@ -44,7 +94,7 @@ export type ResearchJobDeps = {
   enabled: boolean;
   secret: string;
   store: PipelineStore | null;
-  readTree: ((observationKey: string) => Promise<JobTree | null>) | null;
+  readTree: (((observationKey: string) => Promise<JobTree | null>) & { history?: SubjectHistory }) | null;
   run: ((workerId: string, batchSize: number, acceptanceRun: string) => Promise<{ claimed: number; items: unknown[] }>) | null;
   now?: () => number;
 };
@@ -89,8 +139,8 @@ export function researchJobIntake(p: Record<string, unknown>) {
     }
     revisit = { reason: r.reason as RevisitReason, ref: r.ref, attempt };
   }
-  const category = String(subject.category ?? "").toUpperCase();
-  const venue = category === "VENUE";
+  const kind = subjectKind(subject.category, source.type);
+  const venue = kind.entityType === "VENUE";
   const refs = Array.isArray(subject.refs) ? subject.refs.filter((r): r is string => typeof r === "string").slice(0, 10) : [];
   const policy: ExpansionPolicy = {
     marketScope: "GB",
@@ -112,21 +162,26 @@ export function researchJobIntake(p: Record<string, unknown>) {
     narrowedExtractors,
     revisit,
     policy,
+    declaredType: kind.declaredType,
     observation: {
       idempotencyKey: p.idempotencyKey,
       originatingProduct: "prestige_nexus",
       observationKind: "SOURCE_URL",
-      subjectEntityType: venue ? "VENUE" : "CREATIVE_ENTITY",
+      subjectEntityType: kind.entityType,
       subjectLabel: typeof subject.name === "string" ? subject.name.slice(0, 300) : null,
       // Nexus asserts no canonical identity here: the refs are Nexus research candidates, kept as references.
-      externalRefs: refs.map((id) => ({ system: "prestige_nexus_research", id })),
+      // The site identity is the stable key; the candidate refs (several per site, and they change) follow it.
+      externalRefs: [
+        ...(typeof source.identity === "string" && SOURCE_IDENTITY.test(source.identity) ? [{ system: "prestige_nexus_source", id: source.identity }] : []),
+        ...refs.slice(0, 9).map((id) => ({ system: "prestige_nexus_research", id })),
+      ],
       sourceUrl: source.url,
       // A Nexus-verified site, or a site whose host carries the subject's name (the rule AIRE's own expansion
       // already applies to performer sites), is crawled as first-party; promotion stays a Nexus decision.
       sourceClass: "OFFICIAL_FIRST_PARTY_PAGE",
       evidenceRefs: [`nexus-research-job:${p.jobKey}`],
-      businessType: venue ? "MUSIC_VENUE" : null,
-      roles: venue ? ["LIVE_MUSIC"] : ["ARTIST"],
+      businessType: kind.businessType,
+      roles: [...kind.roles],
       marketScope: "GB",
     },
   };
@@ -141,7 +196,8 @@ const n = (value: unknown) => (typeof value === "number" && Number.isFinite(valu
 export function researchJobResult(jobKey: string, tree: JobTree) {
   const visits = tree.items.filter((w) => w.state in VISIT_OUTCOME).map((w) => {
     const summary = w.result_summary ?? {};
-    const code = w.last_error_code ?? (summary.crawlStatus as string | undefined) ?? w.state;
+    // An error code left by an earlier attempt is not the outcome of work that ended well.
+    const code = (w.state === "DEAD" ? w.last_error_code : null) ?? (summary.crawlStatus as string | undefined) ?? w.state;
     const restricted = /ROBOTS|BLOCKED|FORBIDDEN|RESTRICT/i.test(String(code));
     const industry = (summary.industry ?? {}) as Record<string, unknown>;
     const events = (summary.events ?? {}) as Record<string, unknown>;
@@ -184,7 +240,7 @@ export function researchJobResult(jobKey: string, tree: JobTree) {
     contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey, state,
     ...(Array.isArray(listening) && listening.length ? { listeningIdentifiers: listening } : {}),
     reason: !tree.items.length ? tree.observation?.next_action_reason ?? null
-      : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root?.last_error_code ?? null,
+      : notExecuted ? (root.stop_reason ?? root.hold_reason ?? root.state) : root && VISIT_OUTCOME[root.state] === "OK" ? null : root?.last_error_code ?? null,
     aireRequestRef: root ? `aire_pipeline_work_item:${root.id}` : tree.observation ? `aire_pipeline_observation:${tree.observation.next_action}` : null,
     budget: tree.budget, usage, visits, followUps, discovered: [...seen.values()], relationships,
     authority: "AIRE_PROPOSALS_NEXUS_DECIDES_IDENTITY",
@@ -228,13 +284,18 @@ export async function handleResearchJobRequest(request: Request, deps: ResearchJ
   let intake: ReturnType<typeof researchJobIntake>;
   try { intake = researchJobIntake(p); } catch (error) { return refused(p.jobKey, error instanceof PipelineInputError ? error.code : "RESEARCH_JOB_INVALID"); }
   try {
-    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit);
+    const result = await intakeObservation(intake.observation, deps.store, undefined, intake.policy, intake.acceptanceRun, intake.narrowedExtractors, intake.revisit, intake.declaredType, deps.readTree.history);
     const duplicate = result.observationOutcome !== "CREATED";
-    return json(duplicate ? 200 : 202, {
+    // Honest answer when earlier research of this site as another kind will answer instead: nothing was queued for
+    // this job. The reply is REFUSED, not NO_ACTION: Nexus records NO_ACTION as a visit that went well and would not
+    // send the site again for days, while a refusal is retried after a day and records no visit.
+    const held = !duplicate && result.heldBehindType
+      ? `AIRE_HELD_BEHIND_EARLIER_RESEARCH: this site is queued or was just read as ${result.heldBehindType}. Send again after that research is 12 hours old.` : null;
+    return json(duplicate || held ? 200 : 202, {
       contractVersion: RESEARCH_JOB_RESULT_CONTRACT, jobKey: p.jobKey,
       // NO_ACTION: the observation was recorded but routed to no work, so nothing was researched (nextAction says why).
-      state: duplicate ? "DUPLICATE" : result.work ? "ACCEPTED" : "NO_ACTION",
-      reason: result.work ? null : result.nextActionReason,
+      state: duplicate ? "DUPLICATE" : held ? "REFUSED" : result.work ? "ACCEPTED" : "NO_ACTION",
+      reason: held ?? (result.work ? null : result.nextActionReason),
       aireRequestRef: result.work ? `aire_pipeline_work_item:${result.work.workId}` : `aire_pipeline_observation:${result.observationId}`,
       nextAction: result.nextAction, identityState: result.identityState,
       work: result.work ? { workId: result.work.workId, state: result.work.state, outcome: result.work.outcome, expansionBudgetId: result.work.expansionBudgetId ?? null } : null,

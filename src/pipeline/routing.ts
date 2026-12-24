@@ -21,7 +21,7 @@ const VENUE_BUSINESS_TYPES = new Set([
 ]);
 const VENUE_ROLES = new Set(["EVENT_VENUE", "CONFERENCE_HOST", "WEDDING_VENUE", "MUSIC_VENUE", "LIVE_MUSIC", "THEATRE", "FESTIVAL_SITE"]);
 const COMMERCIAL_ORGANISER_ROLES = new Set(["EVENT_AGENCY", "EVENT_ORGANISER", "PROMOTER", "FESTIVAL_ORGANISER", "CONFERENCE_ORGANISER", "VENUE_OPERATOR"]);
-const MUSIC_SIGNALS = new Set(["MUSIC_VENUE", "LIVE_MUSIC", "PROMOTER", "ARTIST", "FESTIVAL_ORGANISER", "CONCERT_HALL"]);
+const MUSIC_SIGNALS = new Set(["MUSIC_VENUE", "LIVE_MUSIC", "PROMOTER", "ARTIST", "FESTIVAL", "FESTIVAL_ORGANISER", "CONCERT_HALL"]);
 const VERIFIED_SOURCE_CLASSES = new Set(["OFFICIAL_FIRST_PARTY_PAGE", "OFFICIAL_FEED", "OPERATOR_SUPPLIED"]);
 
 // A governed revisit lets a signed Prestige Nexus research job re-crawl a subject AIRE has already observed
@@ -106,6 +106,9 @@ function productDispositions(observation: ObservationInput, s: ReturnType<typeof
 function commercialDisposition(observation: ObservationInput, s: ReturnType<typeof signals>): CommercialDisposition {
   const base = { relationship: "UNKNOWN" as const, lifecycle: "DISCOVERED" as const, decisionBasis: "DETERMINISTIC" as const, communicationAuthorised: false as const };
   if (s.stop) return { ...base, fit: "NOT_RELEVANT", productLenses: [], readiness: "STOP" };
+  // Prestige Nexus sends AIRE music research only. Whatever the subject is (promoter, festival, venue), researching
+  // it is not a sales signal: no lens, no readiness, nothing for a lead to be made from.
+  if (observation.originatingProduct === "prestige_nexus") return { ...base, fit: "NOT_RELEVANT", productLenses: [], readiness: "NONE" };
   const lenses = [
     ...(s.venue ? ["VENUE_OPERATIONS"] : []),
     ...(s.organiser ? ["EVENT_MANAGEMENT"] : []),
@@ -176,13 +179,17 @@ export function routeObservation(observation: ObservationInput, identity: Identi
       workFor(observation, identity, "IDENTITY_REVIEW", [], ["IDENTITY_RESOLUTION"], priority, { conflictingCanonicalIds: identity.conflictingCanonicalIds }));
   }
   const verifiedSource = observation.sourceUrl && VERIFIED_SOURCE_CLASSES.has(observation.sourceClass) ? observation.sourceUrl : null;
-  if (identity.identityState === "DUPLICATE_OBSERVATION" && !(revisit && verifiedSource && s.classified)) {
+  // A research job that names a different kind of subject than the site was first recorded as is read afresh under
+  // the same subject key: the earlier reading was made as something else and does not answer this job.
+  const retyped = observation.originatingProduct === "prestige_nexus" && observation.observationKind === "SOURCE_URL"
+    && identity.identityState === "DUPLICATE_OBSERVATION" && identity.previousEntityType !== observation.subjectEntityType;
+  if (identity.identityState === "DUPLICATE_OBSERVATION" && !((revisit || retyped) && verifiedSource && s.classified)) {
     return done("NO_ACTION", `Already observed as ${identity.subjectKey} (matched by ${identity.matchedBy ?? "subject key"}); the earlier observation carries the work.`);
   }
   if (identity.freshResult) {
     const completedAt = identity.freshResult.completedAt ? Date.parse(identity.freshResult.completedAt) : Number.NaN;
     const sinceHours = Number.isFinite(completedAt) ? ((options.now ?? Date.now()) - completedAt) / 3_600_000 : 0;
-    if (!revisit) return done("NO_ACTION", `Fresh evidence exists until ${identity.freshResult.freshUntil}; reused instead of re-crawling.`);
+    if (!revisit && !retyped) return done("NO_ACTION", `Fresh evidence exists until ${identity.freshResult.freshUntil}; reused instead of re-crawling.`);
     if (sinceHours < REVISIT_MIN_INTERVAL_HOURS) {
       return done("NO_ACTION", `Revisit refused: last research of ${identity.subjectKey} completed ${identity.freshResult.completedAt}, inside the ${REVISIT_MIN_INTERVAL_HOURS}h minimum revisit interval.`);
     }
@@ -205,6 +212,10 @@ export function routeObservation(observation: ObservationInput, identity: Identi
       marketScope: observation.marketScope,
       ...(revisit ? { revisit: { reason: revisit.reason, ref: revisit.ref, attempt: revisit.attempt, duplicateOf: identity.duplicateOf } } : {}),
     });
+    if (retyped && !revisit) {
+      return done(nextAction, `First recorded as ${identity.previousEntityType}, now researched as ${observation.subjectEntityType} under the same subject. ${reason}`,
+        { ...work, freshnessHours: REVISIT_MIN_INTERVAL_HOURS });
+    }
     if (!revisit || (identity.identityState !== "DUPLICATE_OBSERVATION" && !identity.freshResult)) return done(nextAction, reason, work);
     // The shorter freshness window makes the database's FRESH_RESULT_EXISTS check enforce the revisit interval and
     // gives the worker a new request key, so the revisit crawls instead of replaying the stored result.

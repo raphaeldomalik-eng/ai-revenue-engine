@@ -2,7 +2,7 @@
  * Private SA render service: the existing standing directory-execute and directory-verify endpoints with a Playwright
  * render adapter. Binds to loopback only; exposure is via `tailscale serve` on the tailnet (see docs/operations/sa-render-worker.md).
  * Serves POST /api/integrations/nexus/directory-execute and POST /api/integrations/nexus/directory-verify, sharing one
- * request slot, plus unauthenticated GET /healthz (no secrets, no database read). directory-search and directory-run stay on Vercel.
+ * request slot, the read-only POST /api/integrations/nexus/directory-outcome, which takes no slot, plus unauthenticated GET /healthz (no secrets, no database read). directory-search and directory-run stay on Vercel.
  * Never logs bodies, headers, URLs or configuration values.
  *
  * Run: node --experimental-strip-types scripts/directory-render-server.ts
@@ -13,6 +13,7 @@ import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {handleDirectoryExecute,type DirectoryExecuteEnv} from '../src/nexus/source-discovery/directory-execute-handler.ts';
 import {handleDirectoryVerify} from '../src/nexus/source-discovery/directory-verify-handler.ts';
+import {handleDirectoryOutcome} from '../src/nexus/source-discovery/directory-outcome.ts';
 import {handleResearchJobRequest} from '../src/nexus/research-job.ts';
 import {researchJobReader,type ReadClient} from '../src/nexus/research-job-store.ts';
 import {hostedWorkerGate,runHostedBatch} from '../src/pipeline/hosted.ts';
@@ -27,6 +28,7 @@ export type EnvLike=Readonly<Record<string,string|undefined>>;
 export const DIRECTORY_EXECUTE_PATH='/api/integrations/nexus/directory-execute';
 export const DIRECTORY_VERIFY_PATH='/api/integrations/nexus/directory-verify';
 export const RESEARCH_JOB_PATH='/api/nexus/research-job';
+export const DIRECTORY_OUTCOME_PATH='/api/integrations/nexus/directory-outcome';
 export const HEALTH_PATH='/healthz';
 export const DEFAULT_REQUEST_TIMEOUT_MS=280_000;
 const BUSY_RETRY_AFTER_SECONDS=30;
@@ -69,6 +71,7 @@ export type RenderServerOptions={
  handle?:(request:Request,env:DirectoryExecuteEnv,sourceDiscoveryOptions:SourceDiscoveryExecutorOptions)=>Promise<Response>;
  handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter)=>Promise<Response>;
  handleResearchJob?:(request:Request,env:EnvLike,renderAdapter:RenderAdapter)=>Promise<Response>;
+ handleOutcome?:(request:Request,env:EnvLike)=>Promise<Response>;
  diskFreeMb?:()=>number|null;
  /** MI-18 SA raw-evidence archive for the music research lane only (absent/null = off). Never used by directory-execute/verify. */
  evidenceArchive?:FileEvidenceArchive|null;
@@ -140,6 +143,7 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    run:client?(workerId,batchSize,acceptanceRun)=>runHostedBatch(client,workerId,batchSize,acceptanceRun,{renderAdapter,renderTourWidgets:true,...(options.evidenceArchive?{documentCache:options.evidenceArchive}:{})}):null,
   });
  });
+ const handleOutcome=options.handleOutcome??((request,env)=>handleDirectoryOutcome(request,env));
  const log=options.log??(line=>console.log(line));
  const diskFreeMb=options.diskFreeMb??defaultDiskFreeMb;
  const sourceDiscoveryOptions:SourceDiscoveryExecutorOptions={renderAdapter:options.renderAdapter};
@@ -163,6 +167,18 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
  const server=createServer(async(req,res)=>{
   const path=(req.url??'').split('?')[0];
   if(path===HEALTH_PATH&&req.method==='GET'){req.resume();return reply(res,200,health(),{'cache-control':'no-store'});}
+  // Recovery reads must answer while a visit holds the slot, and they start nothing, so they take no slot.
+  if(req.method==='POST'&&path===DIRECTORY_OUTCOME_PATH){
+   try{
+    const body=await readCapped(req,limit);
+    if(!body){res.on('finish',()=>req.destroy());return reply(res,413,{code:'NEXUS_PAYLOAD_TOO_LARGE'},{connection:'close'});}
+    const headers=new Headers();
+    for(const name of ['content-type','x-nexus-timestamp','x-nexus-signature']){const value=req.headers[name];if(typeof value==='string')headers.set(name,value);}
+    const response=await handleOutcome(new Request(`http://127.0.0.1${path}`,{method:'POST',headers,body:new Uint8Array(body)}),options.env);
+    const out=Buffer.from(await response.arrayBuffer());
+    res.writeHead(response.status,{'content-type':'application/json','content-length':String(out.length),'cache-control':'no-store'});return res.end(out);
+   }catch{if(!res.headersSent)return reply(res,500,{code:'RENDER_SERVICE_FAILED'});return res.end();}
+  }
   const route:RouteName|undefined=req.method==='POST'?ROUTES[path as keyof typeof ROUTES]:undefined;
   if(!route){req.resume();return reply(res,404,{code:'NOT_FOUND'});}
   counters.total++;

@@ -1,3 +1,4 @@
+import { DiscoveryStore } from "../src/discovery/store.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -339,4 +340,311 @@ test("result mapping: relationships become discovered references without identit
   assert.deepEqual(r.visits.map((v) => [v.outcome, v.fromCache]), [["OK", true], ["RESTRICTED", false], ["PERMANENT_FAILURE", false]]);
   assert.deepEqual(r.discovered.map((d: any) => [d.name, d.category, d.relation]), [["Cairn Echo", "ARTIST", "PERFORMED_AT:Harbour Rooms"], ["Harbour Rooms", "VENUE", "PERFORMED_AT:Cairn Echo"]]);
   assert.deepEqual(r.usage, { requests: 21, pages: 9, paidProviderCalls: 0 });
+});
+
+test("the job's subject type reaches the queued work; unknown types queue nothing", async () => {
+  const { call, db } = await setup();
+  for (const [index, category] of ["venue", "artist", "festival", "promoter", "label", "radio"].entries()) {
+    const jobKey = String(index + 1).repeat(32);
+    const reply = await call(signed(job({
+      jobKey, idempotencyKey: `nexus-research:${jobKey}:1`,
+      subject: { refs: [], name: `Invented ${category}`, category, siteIdentityStatus: "VERIFIED" },
+      source: { url: `https://invented-${category}.example/`, type: "VENUE_CALENDAR", objective: "LIVE_LISTINGS" },
+    })));
+    assert.equal(reply.body.state, "ACCEPTED", category);
+  }
+  const queued = await rows(db, "select subject_label, subject_entity_type, payload from aire_pipeline_work_item order by subject_label");
+  assert.deepEqual(queued.map((w) => [w.subject_label, w.subject_entity_type, w.payload.declaredSubjectType ?? null, w.payload.requestedExtractors.includes("EVENTS")]), [
+    ["Invented artist", "CREATIVE_ENTITY", null, true],
+    ["Invented festival", "ORGANISATION", "FESTIVAL", true],
+    ["Invented label", "ORGANISATION", "RECORD_LABEL", false],
+    ["Invented promoter", "ORGANISATION", "PROMOTER", true],
+    ["Invented radio", "ORGANISATION", "RADIO", false],
+    ["Invented venue", "VENUE", null, true],
+  ]);
+  const refusal = await call(signed(job({ subject: { refs: [], name: "Invented", category: "studio", siteIdentityStatus: "VERIFIED" } })));
+  assert.deepEqual([refusal.status, refusal.body.state, refusal.body.reason], [422, "REFUSED", "RESEARCH_JOB_SUBJECT_TYPE_UNKNOWN"]);
+  assert.equal((await rows(db, "select count(*)::int as n from aire_pipeline_work_item"))[0].n, 6);
+});
+
+test("a site first read as an artist and now sent as a company is read again under the same identity", async () => {
+  const { call, db, executed } = await setup();
+  const site = { url: "https://invented-collective.example/", type: "ROSTER_SITE", objective: "ROSTER" };
+  const send = async (jobKey: string, category: string) => (await call(signed(job({
+    jobKey, idempotencyKey: `nexus-research:${jobKey}:1`, source: site,
+    subject: { refs: [], name: "Invented Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+
+  assert.equal((await send("1".repeat(32), "artist")).state, "ACCEPTED");
+  assert.equal((await run()).body.claimed, 1);
+  await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("2".repeat(32), "company")).state, "ACCEPTED");
+  assert.equal((await run()).body.claimed, 1);
+  assert.equal(executed.length, 2, "read again, not replayed");
+  const work = await rows(db, "select subject_key, subject_entity_type, result_summary from aire_pipeline_work_item where depth = 0 order by created_at");
+  assert.deepEqual(work.map((w) => w.subject_entity_type), ["CREATIVE_ENTITY", "ORGANISATION"]);
+  assert.equal(work[1].subject_key, work[0].subject_key, "one identity");
+  assert.equal(work[1].result_summary.replayed, false);
+  // The same job again, twice, after the revisit interval: it is now an ordinary repeat and nothing is read again.
+  for (const jobKey of ["3".repeat(32), "4".repeat(32)]) {
+    await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+    const repeat = await send(jobKey, "company");
+    assert.equal(repeat.state, "NO_ACTION", JSON.stringify(repeat));
+    assert.equal((await run()).body.claimed, 0);
+  }
+  assert.equal(executed.length, 2, "read once as a company, not for ever");
+  const sales = await rows(db, "select commercial_disposition->>'fit' as fit, commercial_disposition->>'readiness' as readiness from aire_pipeline_observation");
+  assert.ok(sales.every((s) => s.fit === "NOT_RELEVANT" && s.readiness === "NONE"), JSON.stringify(sales));
+});
+
+// Invented sites. Nexus candidate refs change; the website does not.
+test("a site is found again when its refs change, and it is compared with the kind last read", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string, refs: string[], site: string, identity = site) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: `https://${site}/`, identity, type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs, name: "Invented Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  const age = () => db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  const one = "11111111-1111-4111-8111-111111111111", two = "22222222-2222-4222-8222-222222222222";
+
+  // An earlier record keyed on a candidate ref, as the sites already on record are.
+  await send("1", "artist", [one], "invented-collective.example", "");
+  await run(); await age();
+  assert.equal((await send("2", "company", [two], "invented-collective.example")).state, "ACCEPTED");
+  await run(); await age();
+  assert.equal((await send("3", "company", [], "invented-collective.example")).state, "NO_ACTION");
+  assert.equal((await send("4", "artist", [two], "invented-collective.example")).state, "ACCEPTED", "last read as a company, so an artist job reads again");
+  await run();
+  assert.equal(executed.length, 3);
+  const keys = await rows(db, "select distinct subject_key from aire_pipeline_work_item where depth = 0");
+  assert.equal(keys.length, 1, JSON.stringify(keys));
+
+  // A new record is keyed on the source identity, not on a ref.
+  await send("5", "company", [one], "fresh-collective.example");
+  const [fresh] = await rows(db, "select subject_key from aire_pipeline_observation where idempotency_key = $1", [`nexus-research:${"5".repeat(32)}:1`]);
+  assert.equal(fresh.subject_key, "ext:prestige_nexus_source:fresh-collective.example");
+});
+
+test("a second kind sent while the first is queued is not accepted, and can be sent again later", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: "https://queued-collective.example/", identity: "queued-collective.example", type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs: [], name: "Queued Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  assert.equal((await send("1", "artist")).state, "ACCEPTED");
+  const second = await send("2", "company");
+  // What Nexus reads: the contract, its own job key, REFUSED, the reason, and no visit.
+  assert.equal(second.contractVersion, "nexus.research-job-result.v1", JSON.stringify(second));
+  assert.equal(second.jobKey, "2".repeat(32));
+  assert.equal(second.state, "REFUSED");
+  assert.equal(second.reason, "AIRE_HELD_BEHIND_EARLIER_RESEARCH: this site is queued or was just read as CREATIVE_ENTITY. Send again after that research is 12 hours old.");
+  assert.deepEqual([second.visits, second.discovered], [[], []]);
+  await run();
+  await db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("3", "company")).state, "ACCEPTED");
+  await run();
+  assert.equal(executed.length, 2);
+});
+
+// The same job sent again: before it runs, while it is reading the site, and after it finished.
+test("a repeated SUBMIT or RUN never starts a second visit while the first is running or after it finished", async (context) => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, per_origin_active_leases = 2, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const resultStore = new InMemoryNexusResultStore();
+  let visits = 0, release = () => {}, reading = () => {};
+  const started = new Promise<void>((resolve) => { reading = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  context.after(() => release()); // a failure must not leave the first reader waiting
+  const executeSourceDiscovery = async (input: unknown) => { visits += 1; reading(); if (visits === 1) await gate; return syntheticResult(input as SourceDiscoveryRequest, []); };
+  const runner = (worker: string) => runPipelineWorker({ store, resultStore, executeSourceDiscovery, workerId: worker, batchSize: 5, maxBatches: 1, acceptanceRun: "music-acceptance-1", heartbeatMs: 20 });
+  const run = async (worker: string) => ({ claimed: (await runner(worker)).claimed, items: [] });
+  const submit = async () => (await (await handleResearchJobRequest(signed(job()), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now })).json()).state;
+
+  assert.equal(await submit(), "ACCEPTED");
+  assert.equal(await submit(), "DUPLICATE", "before it runs");
+  const first = run("worker-one");
+  await started;
+  // Bring the lease close to expiry, as a read longer than the lease would; the renewal must push it out again.
+  await db.exec("update aire_pipeline_work_item set lease_expires_at = now() + interval '1 second' where state = 'LEASED'");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal(await submit(), "DUPLICATE", "while the first is still running");
+  assert.equal((await run("worker-two")).claimed, 0);
+  release();
+  assert.equal((await first).claimed, 1);
+  assert.equal(await submit(), "DUPLICATE", "after it finished");
+  assert.equal((await run("worker-three")).claimed, 0);
+  assert.equal(visits, 1);
+});
+
+// A process that dies after the read but before the result is stored leaves no record that the site was read.
+test("after a crash mid-read the lease expires and the site is read again", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+  const [dead] = await store.claim("worker-that-dies", 5, 30, "music-acceptance-1");
+  assert.ok(dead);
+  await db.exec("update aire_pipeline_work_item set lease_expires_at = now() - interval '1 second' where state = 'LEASED'");
+  const [again] = await store.claim("worker-after", 5, 30, "music-acceptance-1");
+  assert.equal(again?.id, dead.id);
+  assert.equal(again?.attempt_count, 2);
+});
+
+// The real crawl with an invented site: once the claim is lost nothing more is requested and nothing is stored.
+test("a claim taken over stores nothing; a read over the longest hold stops asking and keeps what it read", async () => {
+  for (const how of ["taken over", "too long"] as const) {
+    const db = await createPreviewDatabase();
+    await db.query("select set_config('app.preview_role','service_role',false)");
+    await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+    const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+    const resultStore = new InMemoryNexusResultStore();
+    const stored: string[] = [];
+    const set = resultStore.set.bind(resultStore);
+    resultStore.set = async (key, value) => { stored.push(key); await set(key, value); };
+    const asked: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      asked.push(url.pathname);
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      // While the first page is being read another worker takes the item, or time passes.
+      if (how === "taken over") await db.exec("update aire_pipeline_work_item set lease_owner = 'another-worker' where state = 'LEASED'");
+      await new Promise((resolve) => setTimeout(resolve, how === "too long" ? 2500 : 400));
+      return new Response('<html><body><h1>Harbour Rooms</h1><a href="/events">Events</a><a href="/contact">Contact</a></body></html>', { headers: { "content-type": "text/html" } });
+    };
+    await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+    const report = await runPipelineWorker({
+      store, resultStore, workerId: "slow-worker", batchSize: 1, maxBatches: 1, acceptanceRun: "music-acceptance-1",
+      executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} },
+      heartbeatMs: 20, ...(how === "too long" ? { longestReadMs: 1500 } : {}),
+    });
+    assert.deepEqual(asked.filter((path) => path !== "/robots.txt"), ["/"], how);
+    const results = stored.filter((key) => !key.startsWith("terminal-url:"));
+    if (how === "taken over") {
+      assert.equal(report.items[0]!.leaseLost, true, JSON.stringify(report.items));
+      assert.deepEqual(results, []);
+    } else {
+      assert.equal(report.items[0]!.leaseLost ?? false, false, JSON.stringify(report.items));
+      assert.equal(results.length, 1);
+      // Kept, but not finished: the two pages not asked for are read by the next attempt.
+      assert.equal(report.items[0]!.state, "QUEUED", JSON.stringify(report.items));
+      assert.equal(report.items[0]!.errorCode, "SOURCE_PARTIAL_UNREAD_PAGES");
+    }
+  }
+});
+
+// A read that died told AIRE nothing about the site, so it is not the kind last read.
+test("a kind whose job died is read again when Nexus sends it again", async () => {
+  const { call, db, executed } = await setup();
+  const send = async (digit: string, category: string) => (await call(signed(job({
+    jobKey: digit.repeat(32), idempotencyKey: `nexus-research:${digit.repeat(32)}:1`,
+    source: { url: "https://lost-collective.example/", identity: "lost-collective.example", type: "ROSTER_SITE", objective: "ROSTER" },
+    subject: { refs: [], name: "Lost Collective", category, siteIdentityStatus: "VERIFIED" },
+  }, { maxSpawned: 0 })))).body;
+  const run = () => call(signed({ contractVersion: RESEARCH_JOB_CONTRACT, action: "RUN", acceptanceRun: "music-acceptance-1", batchSize: 5 }));
+  const age = () => db.exec("update aire_pipeline_work_item set completed_at = completed_at - interval '13 hours'");
+  assert.equal((await send("1", "company")).state, "ACCEPTED");
+  await run(); await age();
+  assert.equal((await send("2", "artist")).state, "ACCEPTED");
+  await db.exec("update aire_pipeline_work_item set state = 'DEAD', completed_at = now() where state = 'QUEUED'");
+  const again = await send("3", "artist");
+  assert.equal(again.state, "ACCEPTED", JSON.stringify(again));
+  await run();
+  assert.equal(executed.length, 2);
+});
+
+// Invented venue with three listed events, read by the real crawl. Saving them is made to run past the lease.
+test("the claim is renewed while events are registered, and registration stops once it is lost", async () => {
+  for (const how of ["renewed", "taken over"] as const) {
+    const db = await createPreviewDatabase();
+    await db.query("select set_config('app.preview_role','service_role',false)");
+    await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+    const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+    const discovery = new DiscoveryStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+    const record = discovery.recordEvent.bind(discovery);
+    const seen: string[] = [];
+    discovery.recordEvent = async (input) => {
+      if (!seen.length && how === "renewed") {
+        await db.exec("update aire_pipeline_work_item set lease_expires_at = now() + interval '5 seconds' where state = 'LEASED'");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const [row] = await rows(db, "select lease_expires_at > now() + interval '100 seconds' as held from aire_pipeline_work_item where state = 'LEASED'");
+        seen.push(row.held ? "held" : "expired");
+      } else if (!seen.length) {
+        await db.exec("update aire_pipeline_work_item set lease_owner = 'another-worker' where state = 'LEASED'");
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        seen.push("taken");
+      } else seen.push("next");
+      return record(input);
+    };
+    const events = ["2027-03-04", "2027-03-05", "2027-03-06"].map((date, index) =>
+      ({ "@context": "https://schema.org", "@type": "MusicEvent", name: `Invented Night ${index}`, startDate: `${date}T20:00:00Z`, location: { "@type": "Place", name: "Harbour Rooms" }, url: `/events/night-${index}` }));
+    const page = `<html><body><h1>Harbour Rooms</h1><script type="application/ld+json">${JSON.stringify(events)}</script></body></html>`;
+    const fetchImpl = async (input: RequestInfo | URL) => new URL(String(input)).pathname === "/robots.txt"
+      ? new Response("", { status: 404 }) : new Response(page, { headers: { "content-type": "text/html" } });
+    await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+    const report = await runPipelineWorker({
+      store, discovery, resultStore: new InMemoryNexusResultStore(), workerId: "slow-worker", batchSize: 1, maxBatches: 1, acceptanceRun: "music-acceptance-1",
+      executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} }, heartbeatMs: 20,
+    });
+    if (how === "renewed") {
+      assert.deepEqual(seen, ["held", "next", "next"], JSON.stringify(report.items));
+      assert.equal(report.items[0]!.leaseLost, undefined, JSON.stringify(report.items));
+    } else {
+      assert.deepEqual(seen, ["taken"], JSON.stringify(report.items));
+      assert.equal(report.items[0]!.leaseLost, true, JSON.stringify(report.items));
+    }
+  }
+});
+
+// Invented venue listing 520 gigs: registered in batches to the limit of 500. A crash after the first batch is finished
+// from the stored result, with nothing requested from the site again and nothing registered twice.
+test("events above 100 are registered in batches, and a crash between batches leaves no doubles", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const store = new PipelineStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const discovery = new DiscoveryStore(sqlRpc((sql, params) => db.query(sql, params) as any));
+  const record = discovery.recordEvent.bind(discovery);
+  let calls = 0;
+  discovery.recordEvent = async (input) => {
+    if (++calls === 101) throw new Error("invented crash");
+    return record(input);
+  };
+  const events = Array.from({ length: 520 }, (_, index) => ({ "@context": "https://schema.org", "@type": "MusicEvent", name: `Invented Night ${index}`,
+    startDate: new Date(Date.UTC(2027, 0, 1 + index, 20)).toISOString(), location: { "@type": "Place", name: "Harbour Rooms" }, url: `/events/night-${index}` }));
+  const page = `<html><body><h1>Harbour Rooms</h1><script type="application/ld+json">${JSON.stringify(events)}</script></body></html>`;
+  let requests = 0;
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    requests += 1;
+    return new URL(String(input)).pathname === "/robots.txt" ? new Response("", { status: 404 }) : new Response(page, { headers: { "content-type": "text/html" } });
+  };
+  await handleResearchJobRequest(signed(job({}, { maxSpawned: 0 })), { enabled: true, secret, store, readTree: researchJobReader(pgliteClient(db)), run: null, now: () => now });
+  const resultStore = new InMemoryNexusResultStore();
+  const run = () => runPipelineWorker({
+    store, discovery, resultStore, workerId: "batch-worker", batchSize: 1, maxBatches: 1, acceptanceRun: "music-acceptance-1",
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} },
+  });
+  const count = async (sql: string) => Number((await rows(db, sql))[0].n);
+
+  const first = await run();
+  assert.equal(first.items[0]!.outcome, "RETRY", JSON.stringify(first.items));
+  assert.equal(await count("select count(*) as n from aire_discovery_event"), 100);
+  const asked = requests;
+
+  await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  const second = await run();
+  assert.equal(second.items[0]!.state, "SUCCEEDED", JSON.stringify(second.items));
+  assert.equal(requests, asked, "the stored result is used");
+  assert.equal(await count("select count(*) as n from aire_discovery_event"), 500);
+  assert.equal(await count("select count(distinct title) as n from aire_discovery_event"), 500);
+  assert.equal(await count("select count(*) as n from aire_discovery_relationship where relation = 'OCCURS_AT'"), 500);
+  const [item] = await rows(db, "select result_summary from aire_pipeline_work_item where state = 'SUCCEEDED'");
+  assert.equal(item.result_summary.events.truncatedEvents, 20);
 });

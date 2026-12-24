@@ -9,6 +9,9 @@
 // contributes its business domain only, and only as weak evidence.
 import type { validateSourceDiscoveryResult } from "../nexus/contracts.ts";
 import type { FetchedDocument } from "../nexus/source-discovery/types.ts";
+import { isStreetAddress } from "../discovery/contracts.ts";
+import { isNavigationName } from "../nexus/source-discovery/extractors/name-safety.ts";
+import { statedNewDate } from "../nexus/source-discovery/extractors/events.ts";
 import { inferPerformersFromEventTitle, namedPerformers } from "../discovery/first-party.ts";
 import { domainKeyFor } from "../pipeline/identity.ts";
 import {
@@ -16,9 +19,13 @@ import {
   type Assertion, type ExtractionResult, type IndustryKind, type IndustryMention, type IndustryRole, type PartyRef, type Relation, type Strength,
 } from "./contracts.ts";
 import { listeningIdentifiersFrom } from "./listening.ts";
+import { MAX_LISTED_NAMES, readListedNamesFromPages, NOT_ACT_PATH, NOT_ACT_SECTION } from "./lists.ts";
 
 type DiscoveryResult = ReturnType<typeof validateSourceDiscoveryResult>;
-export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null };
+export type SourceSubject = { subjectKey: string; entityType: string; label: string | null; sourceUrl: string; locality: string | null; declaredType?: string | null };
+// Declared organisation types whose own listings may show that they promote. Anyone else listing shows
+// (a label, a radio station, a festival) is not thereby a promoter.
+const MAY_PROMOTE = new Set(["PROMOTER", "ORGANISATION"]);
 
 const ENTITIES: Record<string, string> = { amp: "&", nbsp: " ", quot: '"', apos: "'", "#39": "'", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘" };
 
@@ -84,6 +91,7 @@ const trimTitle = (value: string) => value.replace(/^[\s|,:;.…–—-]+|[\s|,:
 export function sourceName(label: string | null, sourceUrl: string): string | null {
   const title = label?.trim();
   if (!title) return null;
+  if (isNavigationName(title)) return hostOf(sourceUrl) ?? null;
   const parts = title.split(/\s*[|–—]\s*|\s+-(?:\s+|$)/).map(trimTitle).filter(Boolean);
   // A name starts with a capital or a digit; lower case after "Welcome" is a greeting, not a name.
   const named = parts.map((part) => trimTitle(part.replace(/^welcome to\b/i, ""))).filter((part) => /^[\p{Lu}\p{N}]/u.test(part) && !PAGE_WORDS.test(part));
@@ -98,6 +106,13 @@ type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 export const MAX_PROMOTER_LISTINGS = 150;
 export const MAX_LISTING_MENTIONS = 300;
 const WITHDRAWN_EVENT = /cancel|postpon/i;
+
+// Also a moved listing still on a date its own words replaced, as an earlier reading may have stored it.
+function notHappeningAsListed(event: { eventStatus?: string | null; description?: string | null; startAt?: string | null }): boolean {
+  if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) return true;
+  const moved = /reschedul/i.test(event.eventStatus ?? "") ? statedNewDate(event.description) : null;
+  return Boolean(moved && event.startAt) && moved !== new Date(event.startAt!).toISOString().slice(0, 10);
+}
 
 // "The Garage, London" or "Blue Note, London (Late Show)" -> venue "The Garage" in London. The city is
 // kept so venues sharing a name in different cities stay separate records.
@@ -207,11 +222,11 @@ const SELF_ROLE_SIGNALS: Array<[RegExp, IndustryRole]> = [
 
 const ROSTER_PATH = /\/(roster|artists|our-artists|clients|acts|line-?up)(\/|$)/i;
 
-function anchors(html: string): Array<{ href: string; text: string }> {
-  const out: Array<{ href: string; text: string }> = [];
+function anchors(html: string): Array<{ href: string; text: string; at: number }> {
+  const out: Array<{ href: string; text: string; at: number }> = [];
   for (const match of html.matchAll(/<a\s[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const text = htmlToLines(match[2]!).join(" ").trim();
-    if (text) out.push({ href: match[1]!, text });
+    if (text) out.push({ href: match[1]!, text, at: match.index });
   }
   return out;
 }
@@ -251,7 +266,8 @@ export function extractIndustryMentions(params: {
   const add = (mention: Omit<IndustryMention, "evidenceRef" | "observedAt"> & { observedAt?: string }, cap = MAX_MENTIONS_PER_RESULT) => {
     const otherName = mention.from.ref === "SOURCE" ? (mention.to as Party).name : (mention.from as Party).name;
     const dedupe = `${mention.relation}:${partyId(mention.from)}:${partyId(mention.to)}:${mention.assertion}`;
-    if (seen.has(dedupe) || !otherName) return;
+    // A menu label is never anyone's name.
+    if (seen.has(dedupe) || !otherName || isNavigationName(otherName)) return;
     seen.add(dedupe);
     if (mentions.length >= cap) { truncated += 1; return; }
     mentions.push({ ...mention, observedAt: mention.observedAt ?? params.observedAt, evidenceRef: `${params.resultRef}#industry:${sha(`${dedupe}:${mention.sourceUrl}`, 24)}` });
@@ -262,6 +278,11 @@ export function extractIndustryMentions(params: {
   };
 
   const sourceKind = source.entityType;
+  // A declared festival is read as one (line-up, organiser) even when no line on its pages says "festival".
+  if (sourceKind === "ORGANISATION" && source.declaredType === "FESTIVAL") {
+    sourceRoles.add("FESTIVAL");
+    roleEvidence = `${params.resultRef}#industry-role:declared`;
+  }
   for (const document of params.documents.slice(0, 30)) {
     if (document.kind === "PDF" || !/html|^$/i.test(document.contentType ?? "")) continue;
     const html = document.body ?? "";
@@ -348,12 +369,19 @@ export function extractIndustryMentions(params: {
         : sourceRoles.has("RECORD_LABEL") ? "SIGNED_TO" : sourceRoles.has("FESTIVAL") ? "PERFORMS_AT" : null;
       if (relation) {
         let count = 0;
+        // The section a link sits in is named by the last main heading before it.
+        const sections = [...html.matchAll(/<h([123])\b[^>]*>([\s\S]*?)<\/h\1>/gi)].map((match) => ({ at: match.index, level: Number(match[1]), title: htmlToLines(match[2]!).join(" ").trim() }));
         for (const anchor of anchors(html)) {
+          // The section (h1 or h2) and any h3 block inside it, so a card heading never hides the section it sits in.
+          const section = sections.findLast((item) => item.level < 3 && item.at < anchor.at);
+          const block = sections.findLast((item) => item.level === 3 && item.at < anchor.at && item.at > (section?.at ?? -1));
+          if (NOT_ACT_SECTION.test(section?.title ?? "") || NOT_ACT_SECTION.test(block?.title ?? "")) continue;
           const name = cleanName(anchor.text);
           if (name.length < 2 || name.length > 60 || name.split(" ").length > 5 || NAV_WORDS.has(name.toLowerCase()) || !/[a-z]/i.test(name)) continue;
           let href: URL;
           try { href = new URL(anchor.href, document.url); } catch { continue; }
           if (href.protocol !== "https:" && href.protocol !== "http:") continue;
+          if (NOT_ACT_PATH.test(href.pathname)) continue;
           const external = hostOf(href.href) !== sourceHost && !/(instagram|facebook|twitter|x|tiktok|youtube|spotify|soundcloud|bandcamp|apple)\.com$/.test(hostOf(href.href) ?? "");
           if (!external && !ROSTER_PATH.test(href.pathname)) continue;
           if (++count > MAX_ROSTER_ENTRIES) { truncated += 1; continue; }
@@ -381,7 +409,7 @@ export function extractIndustryMentions(params: {
   };
   for (const event of params.result.eventCandidates.slice(0, MAX_MENTIONS_PER_RESULT)) {
     const url = event.sourceEventUrl;
-    if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
+    if (notHappeningAsListed(event)) continue;
     if (sourceKind === "VENUE" || sourceRoles.has("FESTIVAL")) {
       const listedPerformers = namedPerformers(event.performers);
       const candidatePerformers = listedPerformers.length
@@ -402,9 +430,9 @@ export function extractIndustryMentions(params: {
       }
       const organiser = event.organiser ? listedName(event.organiser, sourceLabel) : null;
       if (organiser && organiser.length >= 3) {
-        link(party(organiser, "ORGANISATION", ["PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
+        link(party(organiser, "ORGANISATION", [sourceKind === "ORGANISATION" ? "EVENT_ORGANISER" : "PROMOTER"]), sourceRoles.has("FESTIVAL") ? "ORGANISES" : "PROMOTES_AT", "PARTY_TO_SOURCE", "CURRENT", "MODERATE", 0.6, url, `Event organiser on listing: ${event.title}`);
       }
-    } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3) {
+    } else if (sourceKind === "CREATIVE_ENTITY" && event.venueText && cleanName(event.venueText).length >= 3 && !isStreetAddress(event.venueText)) {
       link(party(cleanName(event.venueText), "VENUE", ["VENUE"], { locality: event.venueLocality ?? null }), "PERFORMS_AT", "SOURCE_TO_PARTY", "CURRENT", "MODERATE", 0.6, url, `Tour date: ${event.title}`);
     }
   }
@@ -416,11 +444,11 @@ export function extractIndustryMentions(params: {
   // keeps the crawl's observation date, not the show date. Promoter, act and venue stay three
   // separate identities; a venue is keyed by name and city, so same-named venues in different
   // cities never merge. Withdrawn (cancelled or postponed) listings are not evidence.
-  if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL")) {
+  if (sourceKind === "ORGANISATION" && !sourceRoles.has("FESTIVAL") && (!source.declaredType || MAY_PROMOTE.has(source.declaredType))) {
     let listings = 0;
     for (const event of params.result.eventCandidates.slice(0, MAX_PROMOTER_LISTINGS)) {
-      if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) continue;
-      const venue = event.venueText ? venueFromListing(event.venueText, sourceLabel) : null;
+      if (notHappeningAsListed(event)) continue;
+      const venue = event.venueText && !isStreetAddress(event.venueText) ? venueFromListing(event.venueText, sourceLabel) : null;
       if (!venue) continue;
       const url = event.sourceEventUrl || event.sourcePageUrl || source.sourceUrl;
       const when = typeof event.startAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(event.startAt) ? ` on ${event.startAt.slice(0, 10)}` : "";
@@ -472,7 +500,19 @@ export function extractIndustryMentions(params: {
     ? params.documents.slice(0, 30).filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost).map((d) => ({ url: d.url, body: d.body ?? "" }))
     : [];
   const listening = listeningIdentifiersFrom(ownPages);
-  return { source: { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) }, mentions, truncated };
+  const read = sourceKind === "VENUE" ? [] : readListedNamesFromPages(params.documents.slice(0, 30)
+    .filter((d) => d.kind !== "PDF" && hostOf(d.url) === sourceHost)
+    .map((d) => ({ url: d.url, body: d.body })));
+  const profile = { roles: [...sourceRoles], genres: [...genres], evidenceRef: roleEvidence, ...(listening.length ? { listening } : {}) };
+  // The stored extraction has a hard size limit in the database. Listed names take only the room that is left, so
+  // adding them can never make a record that would have been stored fail to store. Indented JSON over-counts.
+  let room = RETAINED_EXTRACTION_ROOM - JSON.stringify({ source: profile, mentions, truncated }, null, 1).length;
+  const listed = read.slice(0, MAX_LISTED_NAMES).filter((item) => (room -= JSON.stringify(item, null, 1).length + 8) >= 0);
+  const listedDropped = read.length - listed.length;
+  return { source: { ...profile, ...(listed.length ? { listed } : {}), ...(listedDropped ? { listedDropped } : {}) }, mentions, truncated };
 }
+
+// The table refuses an extraction over 200,000 characters.
+const RETAINED_EXTRACTION_ROOM = 180_000;
 
 export function domainOf(url: string | null) { return domainKeyFor(url); }
