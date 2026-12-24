@@ -14,7 +14,7 @@ Expected: `rolconfig` contains `statement_timeout=8s`. Read on 24 December 2026:
 
 Also relied on: an ended or released attempt makes its own queue entry (queue_id, not the venue) wait the policy's retry backoff (24 h in every
 policy read that day), and `store_nexus_directory_result` never replaces a result that did not fail. Nexus reuses a
-request key only more than 600 s plus a margin after the request.
+request key only more than 900 s after the request (a fixed minimum, set by the programme lead).
 
 Another queue entry of the same venue may start at once. That is enough for two different actions of one venue: each
 sends its own request key, so their results are separate rows, and the store function refuses a different request under

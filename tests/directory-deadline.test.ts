@@ -124,9 +124,27 @@ test('through the homepage check: a result being written at the deadline closes 
  assert.ok(written.includes('nexus.research-result.v1'),written.join());
 });
 
-test('a write that never answers is waited for only so long, then the visit is ended',async()=>{
+test('a write that never answers is waited for only so long, then the visit is ended',{timeout:5000},async()=>{
  const never=new Promise<never>(()=>{}),started=Date.now();
  await assert.rejects(()=>withinDeadline(never,Date.now()+30,()=>true,150),/DEADLINE_EXCEEDED/);
  const waited=Date.now()-started;assert.ok(waited>=170&&waited<2000,String(waited));
  assert.equal(RESULT_WRITE_WAIT_MS,20000,'the pool wait, the statement limit and a margin');
+});
+
+test('through the contact route: the second, thin-page write of a visit is not begun after the deadline',async()=>{
+ const deadline=Date.now()+9000,slow=async(result:Record<string,unknown>)=>{if(String(result.contractVersion).endsWith('result.v1')||String(result.contractVersion).endsWith('result.v2'))await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now())+200));};
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
+ try{
+  const written:Record<string,any>[]=[],at=Date.parse(now),secret='isolated-test-secret',canonical='11111111-1111-4111-8111-111111111111',route={...policy,policyId:'route'};
+  const payload={contractVersion:'nexus.source-discovery-request.v1',discoveryRequestId:'22222222-2222-4222-8222-222222222222',idempotencyKey:'33333333-3333-4333-8333-333333333333',correlationId:'44444444-4444-4444-8444-444444444444',originatingProduct:'event_suite_resources',subjectReference:{canonicalEntityId:canonical,entityType:'VENUE',candidateReference:null},verifiedSourceUrl:'https://venue.example/',acquisitionGoal:'VENUE_EMAIL',venueName:'Test Venue',requestedExtractors:['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS'],freshnessRequirements:{maxAgeHours:720},crawlBudget:{maxRequests:3,maxPages:2,maxBytesPerResponse:1000000,maxRedirects:2,maxRetries:0,timeoutMs:5000,minRequestDelayMs:1500},existingEvidenceRefs:['e:1'],requestedBy:{actorType:'SYSTEM',actorId:'isolated-proof'},createdAt:now};
+  const context={policyId:route.policyId,policySha256:policyHash(route),queueId:'test',identityKey:'canonical:'+canonical,country:'GB',verifiedAt:'2026-10-20T00:00:00Z',evidenceRef:'e:1',gaps:['PUBLIC_CONTACT'],attempts:2};
+  const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(at/1000),done:any[]=[],inner=new InMemoryNexusResultStore(),store=Object.assign(Object.create(inner),{set:async(key:string,result:Record<string,unknown>)=>{written.push(result);await slow(result);await inner.set(key,result);}}) as InMemoryNexusResultStore;
+  const fetchImpl=async()=>{return new Response('<html><body></body></html>',{headers:{'content-type':'text/html'}});};
+  const response=await handleContinuousDirectoryRequest(new Request('https://aire.example/api/integrations/nexus/directory-execute',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body}),
+   {policy:route,approvedPolicyHash:policyHash(route),now:()=>at,deadlineAt:deadline,ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}},executor:{secret,store,sourceDiscoveryOptions:{fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}]}}});
+  await new Promise(resolve=>setTimeout(resolve,500));
+ assert.equal(written[0]?.crawl?.disposition?.code,'THIN_PAGE','the visit reads as a thin page: '+response.status+' '+done[0]?.error);
+ assert.equal(written.length,1,'the thin-page rewrite was not begun');
+ assert.equal(done.length,1);assert.equal(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'RETRYABLE');
+ }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });

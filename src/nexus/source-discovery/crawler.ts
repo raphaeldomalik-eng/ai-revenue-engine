@@ -174,7 +174,7 @@ function hashText(value: string) {
 export function unreadByKind(pending: ReadonlyArray<{ url: string; dims: readonly string[] }>) {
   // No team kind: the chooser rates no page as a team page, so such a count would always read zero.
   const count = { hire: 0, contact: 0, other: 0 };
-  for (const { url, dims } of pending) {
+  for (const { dims } of pending) {
     const kind = dims.some((dim) => dim === "VENUE_FACTS:SPACES" || dim === "VENUE_FACTS:CAPACITY") ? "hire"
       : dims.some((dim) => dim.startsWith("PUBLIC_CONTACT")) ? "contact" : "other";
     count[kind] += 1;
