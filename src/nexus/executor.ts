@@ -9,7 +9,7 @@ import { searchCompaniesHouse, type CompaniesHouseSearchResult } from "../ai-sal
 import { getGooglePlaceDetails, searchGooglePlaces, type GooglePlacesDetailsInput, type GooglePlacesEvidence, type GooglePlacesSearchInput } from "../ai-sales-team/google-places.ts";
 import { createInMemoryGooglePlacesEvidenceStore, type GooglePlacesCallTelemetry, type GooglePlacesEvidenceStore } from "../ai-sales-team/google-places-evidence.ts";
 import { researchCompany } from "../ai-sales-team/research.ts";
-import { CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance, type ResearchContext as ContractResearchContext, type ResearchRequest, type SourceDiscoveryRequest, type SourceExtractor, validateResearchRequest, validateResearchResult, validateSourceDiscoveryRequest, validateSourceDiscoveryResult } from "./contracts.ts";
+import { TEMPORARY_FAULT_RULE, CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance, type ResearchContext as ContractResearchContext, type ResearchRequest, type SourceDiscoveryRequest, type SourceExtractor, validateResearchRequest, validateResearchResult, validateSourceDiscoveryRequest, validateSourceDiscoveryResult } from "./contracts.ts";
 import { crawlVerifiedSource, extractFromFetchedDocuments, isThinPage, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import { deriveEmailAcquisitionOutcome } from "./source-discovery/email-outcome.ts";
 import { acceptVenueEmail, candidateRejection } from "./venue-email.ts";
@@ -195,7 +195,7 @@ export async function executeResearchRequest(input: unknown, suppliedContext: Re
   else if (purpose === "OFFICIAL_WEBSITE" || purpose === "PUBLIC_CONTACT" || purpose === "CONFLICT_RESOLUTION" || purpose === "SOURCE_ENTITY_CLASSIFICATION") { if (context.publicWeb?.facts?.length || context.publicWeb?.evidence?.length) await run("PUBLIC_WEB", async () => ({ provider: "PUBLIC_WEB", purpose, facts: (context.publicWeb?.facts ?? []).map((item) => fact(request, item.fieldName, item.value, item.evidenceRef ?? null, 0.8, now)), evidence: (context.publicWeb?.evidence ?? []).map((item) => baseEvidence(request, "PUBLIC_WEB", item.externalRecordId, item.sourceUrl ?? null, item.payload ?? null, now)), unknowns: [], conflicts: [], cost: null })); else if (allowed.has("PUBLIC_WEB") && options.publicWeb) await run("PUBLIC_WEB", () => options.publicWeb!({ request, context })); else if (!placeId) unknowns.push("No bounded public-web evidence was available; the requested fact remains unresolved."); if (purpose === "CONFLICT_RESOLUTION" && !placeId && request.subject.entityType === "VENUE") await run("GOOGLE_PLACES", () => runGoogle(request, context, options)); else if (purpose === "CONFLICT_RESOLUTION" && !placeId && request.subject.entityType === "UNKNOWN" && allowed.has("GOOGLE_PLACES")) unknowns.push("Unclassified conflict research does not run a venue-first Google text search."); }
   else if (purpose === "COMMERCIAL_CONTACT") { if (allowed.has("APOLLO")) unknowns.push("Apollo commercial-contact execution requires an explicit selected target and is not automatic for Resources acquisition."); else unknowns.push("Apollo is not allowed for this request."); }
   if (allowed.has("OPENAI") && ["VENUE_OPERATOR", "OFFICIAL_WEBSITE", "CONFLICT_RESOLUTION"].includes(purpose) && !facts.length) await run("OPENAI", () => runOpenAI(request, context, options));
-  const uniqueUnknowns = [...new Set(unknowns)]; const status = facts.length && !uniqueUnknowns.length ? "COMPLETED" : facts.length ? "PARTIAL" : errors.some((error) => !error.retryable) ? "UNRESOLVED" : "UNRESOLVED"; const result = validateResearchResult({ contractVersion: CONTRACTS.RESEARCH_RESULT, requestId: request.requestId, idempotencyKey: request.idempotencyKey, status, facts, evidence, unknowns: uniqueUnknowns, conflicts, providerUsage: usage.map((item) => ({ ...item, cost: item.cost ? { currency: item.cost.currency, amount: item.cost.amount } : null })), costSummary: { currency: request.costCeiling.currency, amount: spent }, observedAt: now, researchErrors: errors, recommendation: { advisory: status === "COMPLETED" ? "Proposed facts are ready for Nexus review." : "Keep the subject unresolved until additional allowed evidence is available.", unreportedProviderCosts: usage.filter((item) => !item.cost).map((item) => item.provider) } }); await store.set(request.idempotencyKey, result); return result;
+  const uniqueUnknowns = [...new Set(unknowns)]; const status = facts.length && !uniqueUnknowns.length ? "COMPLETED" : facts.length ? "PARTIAL" : errors.some((error) => !error.retryable) ? "UNRESOLVED" : "UNRESOLVED"; const result = validateResearchResult({ temporaryFaultRule: TEMPORARY_FAULT_RULE, contractVersion: CONTRACTS.RESEARCH_RESULT, requestId: request.requestId, idempotencyKey: request.idempotencyKey, status, facts, evidence, unknowns: uniqueUnknowns, conflicts, providerUsage: usage.map((item) => ({ ...item, cost: item.cost ? { currency: item.cost.currency, amount: item.cost.amount } : null })), costSummary: { currency: request.costCeiling.currency, amount: spent }, observedAt: now, researchErrors: errors, recommendation: { advisory: status === "COMPLETED" ? "Proposed facts are ready for Nexus review." : "Keep the subject unresolved until additional allowed evidence is available.", unreportedProviderCosts: usage.filter((item) => !item.cost).map((item) => item.provider) } }); await store.set(request.idempotencyKey, result); return result;
 }
 
 function sourceFact(request: SourceDiscoveryRequest, fieldName: string, value: unknown, sourceUrl: string, evidenceRef: string, observedAt: string, confidence: number | null = 0.8) { return { subjectEntityType: request.subjectReference.entityType, canonicalEntityId: request.subjectReference.canonicalEntityId, fieldName, value, evidenceRef, confidence, observedAt }; }
@@ -284,6 +284,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     });
   } catch (error) {
     const result = validateSourceDiscoveryResult({
+      temporaryFaultRule: TEMPORARY_FAULT_RULE,
       contractVersion: CONTRACTS.SOURCE_DISCOVERY_RESULT,
       discoveryRequestId: request.discoveryRequestId,
       idempotencyKey: request.idempotencyKey,
@@ -383,6 +384,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       evidenceRefs: [...new Set(evidenceByPage.get(page.url) ?? [])],
     })) };
   const result = validateSourceDiscoveryResult({
+    temporaryFaultRule: TEMPORARY_FAULT_RULE,
     contractVersion: CONTRACTS.SOURCE_DISCOVERY_RESULT,
     discoveryRequestId: request.discoveryRequestId,
     idempotencyKey: request.idempotencyKey,
