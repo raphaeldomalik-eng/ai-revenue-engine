@@ -63,7 +63,7 @@ test('through the contact route: a visit past its deadline stores nothing',async
   const response=await handleContinuousDirectoryRequest(new Request('https://aire.example/api/integrations/nexus/directory-execute',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body}),
    {policy:route,approvedPolicyHash:policyHash(route),now:()=>at,deadlineAt:Date.now()+40,ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}},executor:{secret,store,sourceDiscoveryOptions:{fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}]}}});
   assert.ok(response.status<500||response.status===503);assert.equal(done.length,1);assert.equal(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'RETRYABLE');
-  await new Promise(resolve=>setTimeout(resolve,800));
+  await new Promise(resolve=>setTimeout(resolve,6000));
   assert.equal(await store.get(sourceDiscoveryExecutionKey(payload.idempotencyKey,undefined,payload.acquisitionGoal)),null,'the late result was not stored');
   assert.equal(done.length,1,'and the receipt is written once');
  }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
