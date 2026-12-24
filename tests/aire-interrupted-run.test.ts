@@ -241,3 +241,35 @@ test("a database failure while keeping a 404 is retried under its own reason, ne
   assert.equal((await item()).state, "SUCCEEDED");
   await db.close();
 });
+
+test("a later first attempt completes the links a dead one left out", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc), industry = new IndustryStore(rpc);
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? home : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  };
+  const seed = async (key: string) => {
+    await intakeObservation({ idempotencyKey: key, originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
+      externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: [key], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+    await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+  };
+  const run = (discovery: DiscoveryStore) => runPipelineWorker({ store, discovery, industry, resultStore: new InMemoryNexusResultStore(), workerId: "links-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const links = async () => (await db.query<any>("select from_label, relation, to_label from aire_discovery_relationship order by 1,2,3")).rows;
+  // Events are recorded, then every link fails, and the job is given up.
+  const broken = new DiscoveryStore(rpc);
+  broken.recordRelationship = async () => { throw new Error("invented death"); };
+  await seed("links-seed-one");
+  await run(broken);
+  assert.deepEqual(await links(), []);
+  // The same source read again by a job that knows nothing of the dead one: a first attempt, so nothing says resume.
+  await db.exec("update aire_pipeline_work_item set state = 'QUEUED', attempt_count = 0, checkpoint = null, result_ref = null, available_at = now() where subject_label = 'Lantern Booking Agency'");
+  await run(new DiscoveryStore(rpc));
+  const rows = await links();
+  assert.ok(rows.filter((row) => row.relation === "OCCURS_AT").length === 3, JSON.stringify(rows));
+  await db.close();
+});

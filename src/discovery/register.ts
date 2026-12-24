@@ -180,8 +180,9 @@ export async function registerEvents(params: {
     else if (recorded.outcome === "MATCHED" || recorded.outcome === "LINEUP_REFRESHED") summary.matched += 1;
     else summary.evidenceReused += 1;
     if (recorded.conflicts?.length) summary.conflicts += 1;
-    // Repeat evidence adds nothing new to the graph, unless it now names a corrected line-up.
-    if (recorded.outcome === "EVIDENCE_REUSED" && !params.resume) continue;
+    // Repeat evidence adds nothing new to the graph. A site's own events are linked again all the same, as the run that
+    // first recorded one may have died before its links (the same rows, never doubles). Provider repeats are too many.
+    if (recorded.outcome === "EVIDENCE_REUSED" && !params.resume && event.sourceKind !== "FIRST_PARTY") continue;
 
     const eventKey = `event:${recorded.eventId}`;
     await relate(eventKey, "EVENT", event.title, "OCCURS_AT", venueKey, "VENUE", venue.label, event.evidenceRef, event.sourceKind);
