@@ -170,6 +170,18 @@ function hashText(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+/** Pages the chooser still held when the visit ended, one kind each: numbers only. */
+export function unreadByKind(pending: ReadonlyArray<{ url: string; dims: readonly string[] }>) {
+  // No team kind: the chooser rates no page as a team page, so such a count would always read zero.
+  const count = { hire: 0, contact: 0, other: 0 };
+  for (const { url, dims } of pending) {
+    const kind = dims.some((dim) => dim === "VENUE_FACTS:SPACES" || dim === "VENUE_FACTS:CAPACITY") ? "hire"
+      : dims.some((dim) => dim.startsWith("PUBLIC_CONTACT")) ? "contact" : "other";
+    count[kind] += 1;
+  }
+  return count;
+}
+
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1201,6 +1213,7 @@ async function gapPlannedCrawl(ctx: Ctx, args: CrawlInput, verifiedUrl: string, 
   else if ((pendingGapCandidates && gapsLeft.length) || retryableCandidateFailure) ctx.stats.status = "PARTIAL";
   if (ctx.stats.status === "COMPLETED" || ctx.stats.status === "PARTIAL") ctx.stats.failureClass = undefined;
   ctx.obs.selections = planner.selections;
+  ctx.obs.unreadByKind = unreadByKind(planner.pending());
   ctx.obs.contactPathsRemaining = planner.pending().filter((item) => item.dims.includes("PUBLIC_CONTACT:EMAIL")).length;
   return finish(ctx, { verifiedUrl, finalUrl: htmlDocuments[0]?.url ?? verifiedUrl, documents }, stop, [...planner.satisfied]);
 }

@@ -192,7 +192,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
       disposition={...disposition,retryable:false};
       verification={...verification,reason:PAGE_HAS_ALMOST_NO_CONTENT};
     }
-    crawlReceipt={...crawl.stats,warnings,disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
+    crawlReceipt={...crawl.stats,warnings,disposition,unreadByKind:crawl.observability?.unreadByKind,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
       contactObservations:observed.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;
        const supported=assessment.verified&&accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl);
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
