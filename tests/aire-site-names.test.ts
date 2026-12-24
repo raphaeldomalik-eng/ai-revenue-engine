@@ -78,8 +78,17 @@ test("moved with no new date stated is postponed; a listing that names its old d
     const ld = JSON.stringify({ "@type": "MusicEvent", name: "Lantern Night", url: "https://quaylantern.example/night", startDate: "2027-02-08T20:00:00Z", eventStatus: "https://schema.org/EventRescheduled", location: { "@type": "Place", name: "Quay Lantern" }, ...extra });
     return extractEventsFromDocuments([page(`<script type="application/ld+json">${ld}</script>`)], { venueName: "" }).eventCandidates[0]!;
   };
-  assert.match(event({ description: "Tickets stay valid until 5 June 2027." }).eventStatus!, /Postponed/);
-  assert.equal(event({ description: "Tickets stay valid until 5 June 2027." }).startAt, "2027-02-08T20:00:00Z");
+  // Nothing on the page doubts the listed date: it is the new one, and no old date was given.
+  for (const description of ["Tickets stay valid until 5 June 2027.", "Rescheduled to 8 February.", null]) {
+    const kept = event({ description });
+    assert.match(kept.eventStatus!, /Rescheduled/, String(description));
+    assert.equal(kept.startAt, "2027-02-08T20:00:00Z");
+    assert.equal(kept.previousDateNotGiven, true);
+  }
+  for (const description of ["This night is postponed.", "New date to be confirmed.", "Rescheduled to 22nd March."]) {
+    assert.match(event({ description }).eventStatus!, /Postponed/, description);
+    assert.equal(event({ description }).startAt, "2027-02-08T20:00:00Z");
+  }
   assert.match(event({ previousStartDate: "2027-01-04T20:00:00Z" }).eventStatus!, /Rescheduled/);
 });
 

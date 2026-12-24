@@ -85,6 +85,8 @@ export type EventEvidence = {
   sourceIdentityEvidenceRef?: string;
   timePrecision?: "EXPLICIT_INSTANT" | "DATE_ONLY";
   timeMeaning?: "DOORS_OPEN" | "SHOW_WINDOW" | "DOORS_OR_START" | "DATE_ONLY_DEFAULTED";
+  /** Rescheduled with the new date listed and no old date given. */
+  previousDateNotGiven?: boolean;
   seriesTitle?: string | null;
   performerBillings?: PerformerBillingObservation[];
   outboundArtistUrls?: string[];
@@ -353,8 +355,11 @@ export function extractEventsFromDocuments(documents: FetchedDocument[], options
         event.timePrecision = "DATE_ONLY";
       }
       if (moved || movedFromElsewhere.has(event)) event.eventStatus = "https://schema.org/EventRescheduled";
-      // A status already saying postponed is left as the page gave it.
-      else if (/reschedul/i.test(event.eventStatus ?? "")) event.eventStatus = "https://schema.org/EventPostponed";
+      // Rescheduled means the listed date is the new one; only the page's own words say otherwise.
+      else if (/reschedul/i.test(event.eventStatus ?? "")) {
+        if (dateInDoubt(event.description, event.startAt)) event.eventStatus = "https://schema.org/EventPostponed";
+        else event.previousDateNotGiven = true;
+      }
     }
     event.sourceFingerprint = createHash("sha256").update(JSON.stringify({
       sourceEventUrl: event.sourceEventUrl, sourceExternalId: event.sourceExternalId ?? null,
@@ -378,6 +383,18 @@ const NEW_DATE = [
   `\\bnew date(?:\\s+is)?\\s*[:\\-–]?\\s*(?:the\\s+)?${A_DATE}`,
   `\\b(?:re-?scheduled|moved|postponed)\\b[^.!?]{0,40}?\\b(?:and is )?now (?:taking place |happening )?on\\s+(?:the\\s+)?${A_DATE}`,
 ].map((pattern) => new RegExp(pattern, "i"));
+// Words that leave the listed date in doubt: postponed, a new date still to come, or one given without its year.
+const DATE_IN_DOUBT = /\bpostponed\b|\bnew date\s*(?:is\s+)?(?:still\s+)?(?:to be|tba|tbc)\b/i;
+const YEARLESS_DATE = /\b(?:re-?scheduled|moved)\s+(?:to|for|until)\s+(?:the\s+)?(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\b(?!\.?,?\s+\d{4})/i;
+function dateInDoubt(description: string | null | undefined, startAt: string): boolean {
+  if (DATE_IN_DOUBT.test(description ?? "")) return true;
+  const other = YEARLESS_DATE.exec(description ?? "");
+  if (!other) return false;
+  const month = MONTHS.findIndex((name) => name.startsWith(other[2]!.toLowerCase().slice(0, 3)));
+  const listed = new Date(startAt);
+  return month >= 0 && (listed.getUTCMonth() !== month || listed.getUTCDate() !== Number(other[1]));
+}
+
 // A date in a sentence about these is theirs, not the event's.
 const OTHER_DATE = /\b(?:tickets?|refunds?|sales?|doors|vouchers?|published|posted|updated)\b/i;
 
