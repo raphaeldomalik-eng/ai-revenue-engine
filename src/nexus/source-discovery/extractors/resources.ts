@@ -44,6 +44,9 @@ export const NAME_CONFIRMED = 0.9, NAME_UNCONFIRMED = 0.4;
 const nameKey = (value: string) => value.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^the/, "");
 const nameParts = (value: string) => value.split(/\s*[|·•]\s*|\s+[-–—:]\s+/).map((part) => part.trim()).filter(Boolean);
 
+// A kind of place is not a name, even where the domain is that word.
+const GENERIC_NAME = /^(?:the\s+)?(?:club|bar|pub|venue|theatre|theater|hall|nightclub|restaurant|official(?: site| website)?|uk)$/i;
+
 // The registered name in a host: "harbourrooms" in events.harbourrooms.co.uk. A subdomain never names anything.
 function registeredLabel(host: string): string {
   const parts = host.toLowerCase().replace(/^www\./, "").split(".");
@@ -54,6 +57,7 @@ function registeredLabel(host: string): string {
 /**
  * The site's own name, only on clear evidence: given by two different places on the page (site name, title, structured
  * data, heading), and either the whole of its site name or structured name, or the part that is its registered domain.
+ * A title alone is enough only for the part that is that domain.
  * A general word is never a name, and a tagline is never cut on a guess.
  */
 function confirmedSiteName(host: string, ogName: string | null, structuredNames: string[], title: string | null, heading: string | null): string | null {
@@ -63,6 +67,8 @@ function confirmedSiteName(host: string, ogName: string | null, structuredNames:
   const usable = (name: string) => Boolean(nameKey(name)) && !isNavigationName(name) && !isWebAddress(name) && stated(name);
   const byDomain = places.flat().find((part) => domain.length > 2 && nameKey(part) === domain && usable(part));
   if (byDomain) return byDomain;
+  const inTitle = places[1]!.find((part) => domain.length > 2 && nameKey(part) === domain && !isNavigationName(part) && !isWebAddress(part) && !GENERIC_NAME.test(part));
+  if (inTitle) return inTitle;
   return [ogName, ...structuredNames].find((name): name is string => Boolean(name) && nameParts(name!).length === 1 && usable(name!)) ?? null;
 }
 

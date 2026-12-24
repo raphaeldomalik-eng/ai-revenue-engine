@@ -14,7 +14,7 @@ const og = (name: string) => `<meta property="og:site_name" content="${name}">`;
 
 test("a tagline is cut only where the site shows its own name elsewhere", () => {
   assert.deepEqual(siteName(`<title>Lantern Sounds | Tickets and dates | 4 May</title>${og("Lantern Sounds")}`), ["Lantern Sounds", NAME_CONFIRMED]);
-  assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>`), ["Quay Lantern", NAME_UNCONFIRMED]);
+  assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>`), ["Quay Lantern", NAME_CONFIRMED]);
   assert.deepEqual(siteName(`<title>Quay Lantern | Home of loud nights</title>${og("Quay Lantern")}`), ["Quay Lantern", NAME_CONFIRMED]);
   // Nothing on the page says which part is the name: the name is marked unconfirmed.
   assert.deepEqual(siteName(`<title>Sunfield Weekender 2027 – The biggest party</title>`), ["Sunfield Weekender 2027", NAME_UNCONFIRMED]);
@@ -55,8 +55,10 @@ test("a subdomain or a general word never confirms a name, and a stated name bea
     assert.ok(got === null || got[1] !== NAME_CONFIRMED, `${host}: ${JSON.stringify(got)}`);
   }
   assert.deepEqual(onHost("events.lanternhall.co.uk", `<title>Lantern Hall | What is on</title>${og("Lantern Hall")}`), ["Lantern Hall", NAME_CONFIRMED]);
-  // One statement only is not confirmation, even when it is the domain.
-  assert.deepEqual(onHost("lanternhall.example", `<title>Lantern Hall</title>`)?.[1] === NAME_CONFIRMED, false);
+  // The title alone confirms only the part that is the registered domain, and never a general word.
+  assert.deepEqual(onHost("lanternhall.example", `<title>Lantern Hall! | Nights out</title>`), ["Lantern Hall!", NAME_CONFIRMED]);
+  assert.notEqual(onHost("lanternhall.example", `<title>Quay Rooms</title>`)?.[1], NAME_CONFIRMED);
+  for (const [host, word] of [["venue.example", "Venue"], ["theclub.example", "The Club"], ["events.example", "Events"]] as const) assert.notEqual(onHost(host, `<title>${word}</title>`)?.[1], NAME_CONFIRMED, word);
   const facts = [{ fieldName: "siteName", value: "Dancing till late in the old town", confidence: NAME_UNCONFIRMED }, { fieldName: "tradingName", value: "Lantern Hall" }];
   assert.equal(identityName(facts, ["siteName", "tradingName"]), "Lantern Hall");
   for (const word of ["About Us", "Welcome To The", "Contact", "www.lanternhall.example"]) assert.equal(identityName([{ fieldName: "tradingName", value: word }], ["tradingName"]), null, word);
