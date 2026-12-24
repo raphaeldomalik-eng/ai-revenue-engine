@@ -6,8 +6,10 @@ export type StandingPolicy={policyId:string;version:number;enabled:boolean;valid
 export const ADAPTIVE_MAX_EXTRA_REQUESTS=26;
 export type DirectoryWork={queueId:string;identityKey:string;country:string;verifiedSourceUrl:string;verifiedAt:string|null;evidenceRef:string;entityType:string;gaps:string[];ownership:string;status:string;attempts:number;requestBudget:number;adaptiveExtraRequests?:number;runId?:string;cacheObservedAt?:string;cacheSatisfiedGaps?:string[];nextAttemptAt?:string;identityConflict?:boolean;suppressed?:boolean};
 export type Reservation={policyId:string;policySha256:string;queueId:string;identityKey:string;country:string;host:string;reservationKey:string;requestBudget:number;day:string;runId?:string;action?:DirectoryAction};
-export type ExecutionReceipt={requestCount:number;costUsd:number;status:string;retryable?:boolean;resultRef?:string;nextAttemptAt?:string;failureCode?:string};
-export type Completion=Reservation&{state:string;requestCount:number|null;costUsd:number|null;nextAttemptAt:string|null;error?:string;resultRef?:string};
+export type ExecutionReceipt={requestCount:number;costUsd:number;status:string;retryable?:boolean;resultRef?:string;nextAttemptAt?:string;failureCode?:string;crawlStatus?:string;incompleteReason?:string};
+/** The receipt's own word on the visit: absent when no crawl status is known. */
+export const incompleteness=(visit:{crawlStatus?:string;incompleteReason?:string})=>visit.crawlStatus?{crawlStatus:visit.crawlStatus,incomplete:visit.crawlStatus!=='COMPLETED',...(visit.incompleteReason?{incompleteReason:visit.incompleteReason}:{})}:{};
+export type Completion=Reservation&{state:string;requestCount:number|null;costUsd:number|null;nextAttemptAt:string|null;error?:string;resultRef?:string;crawlStatus?:string;incomplete?:boolean;incompleteReason?:string};
 export type ContinuousLedger={reserve:(r:Reservation)=>Promise<boolean>;complete:(r:Completion)=>Promise<void>;denialReason?:(r:Reservation)=>Promise<string|null>;nextEligibleAt?:(r:Reservation)=>Promise<string|null>;isQuarantined?:(policyId:string,identityKey:string)=>Promise<boolean>};
 const stable=(v:unknown):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+stable(x)).join(',')+'}':JSON.stringify(v)??'null';
 export const policyHash=(p:unknown)=>createHash('sha256').update(stable(p)).digest('hex');
@@ -70,7 +72,7 @@ export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:St
   const ok=!receipt.retryable&&['COMPLETED','PARTIAL'].includes(receipt.status);failures=0;
   const state=ok?'COMPLETED':receipt.status==='BLOCKED'||receipt.retryable===false?'QUARANTINED':'RETRYABLE';
   const nextRetryAt=state==='RETRYABLE'?new Date(Math.max(Date.parse(now)+p.retryBackoffHours*3600000*2**item.attempts,Number.isFinite(Date.parse(receipt.nextAttemptAt??''))?Date.parse(receipt.nextAttemptAt!):0)).toISOString():null;retainGuard(nextRetryAt);
-  await ledger.complete({...reservation,state,requestCount:receipt.requestCount,costUsd:receipt.costUsd,resultRef:receipt.resultRef,nextAttemptAt:nextRetryAt,...(receipt.failureCode?{error:receipt.failureCode}:{})});
+  await ledger.complete({...reservation,state,requestCount:receipt.requestCount,costUsd:receipt.costUsd,resultRef:receipt.resultRef,nextAttemptAt:nextRetryAt,...(receipt.failureCode?{error:receipt.failureCode}:{}),...incompleteness(receipt)});
    if(receipt.failureCode&&['TERMINAL_URL_HISTORY_READ_FAILED','TERMINAL_URL_HISTORY_WRITE_FAILED'].includes(receipt.failureCode)){result.stopped=receipt.failureCode;break;}
   if(failures>=p.stopAfterConsecutiveFailures){result.stopped='CONSECUTIVE_FAILURE_LIMIT';break;}
  }

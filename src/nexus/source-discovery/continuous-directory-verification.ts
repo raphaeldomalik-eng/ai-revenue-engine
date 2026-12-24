@@ -1,4 +1,4 @@
-import {thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
+import {visitMark,thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
 import {isThinPage} from './crawler.ts';
 import {activeDirectoryAuditConfig,prepareDirectoryAudit} from './directory-audit-capture.ts';
 import {contentCoverage} from "./content-coverage.ts";
@@ -16,7 +16,7 @@ import {withoutVisitorText} from './extractors/address-safety.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
 import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
 import {extractFromFetchedDocuments,type CrawlOutput,type FetchLike,type ResolveHost} from './crawler.ts';
-import {policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
+import {incompleteness,policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy,type RecoveryEntry} from './continuous-directory-recovery.ts';
 import type {RenderAdapter} from './render.ts';
 
@@ -129,7 +129,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    if(!reservation||reservation.policyId!==options.policy.policyId||reservation.policySha256!==options.approvedPolicyHash||reservation.identityKey!==identity||reservation.queueId!==context.queueId)return Response.json({code:'DIRECTORY_CACHED_RESERVATION_SCOPE'},{status:409});
    const view=storedDirectoryVerifierAcquisition(cached,input);
    const decision=view.directoryVerification as {state:string};
-   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:decision.state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId});
+   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:decision.state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId,...incompleteness(visitMark(cached.directoryCrawlReceipt as Parameters<typeof visitMark>[0]))});
    return Response.json({result:validateResearchResult(view),verification:decision,receipt:cacheReceipt});
   }
   const previous=await options.store.verificationHistory?.({identityKey:identity,policyId:options.policy.policyId,
@@ -225,7 +225,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    // The independent corpus was sealed before extraction/identity acceptance in onCrawl.
     await options.store.set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt});
    const retryable=retryableProviderFailure(result);
-   return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code};
+   return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code,...visitMark(crawlReceipt as Parameters<typeof visitMark>[0])};
   },now);
   const returned=result as ReturnType<typeof validateResearchResult>|null;
   const contactOutcome=returned?.evidence.find(e=>(e.payload as Record<string,unknown>)?.kind==='FIRST_PARTY_WEBSITE')?.payload as Record<string,unknown>|undefined;

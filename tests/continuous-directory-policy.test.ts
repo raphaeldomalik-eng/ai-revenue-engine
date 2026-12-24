@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {visitMark} from '../src/nexus/source-discovery/crawl-disposition.ts';
 import {policyHash,validateStandingPolicy,selectContinuousWork,runContinuousDirectoryTick} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
 const now='2026-10-21T12:00:00Z';
 const policy={policyId:'resources-continuous-v1',version:1,enabled:true,validFrom:'2026-10-21T00:00:00Z',validUntil:'2026-11-21T00:00:00Z',countries:['GB','ZA'],maxVenuesPerDay:1000,maxRequestsPerDay:14000,maxRequestsPerVenue:14,maxBatchVenues:26,paidProviderBudgetUsd:0,minHostDelayMs:1500,freshnessHours:720,maxAttempts:3,retryBackoffHours:24,stopAfterConsecutiveFailures:5,publicationAllowed:false,outreachAllowed:false};
@@ -72,4 +73,23 @@ test('terminal-history operational failure quarantines and stops the batch befor
  let calls=0;const receipts:any[]=[];
  const result=await runContinuousDirectoryTick([item('a'),item('b')],policy,policyHash(policy),{reserve:async()=>true,complete:async receipt=>{receipts.push(receipt)}},async()=>{calls++;return {requestCount:3,costUsd:0,status:'BLOCKED',retryable:false,failureCode:'TERMINAL_URL_HISTORY_WRITE_FAILED'}},now);
  assert.equal(calls,1);assert.equal(result.stopped,'TERMINAL_URL_HISTORY_WRITE_FAILED');assert.equal(result.actualHttpRequestsKnown,3);assert.equal(receipts[0].state,'QUARANTINED');assert.equal(receipts[0].nextAttemptAt,null);
+});
+
+test('a partial visit is kept as completed but marked incomplete, with its reason, and a full one is marked complete',async()=>{
+ const mark=async(receipt:Record<string,unknown>)=>{let completed:any;await runContinuousDirectoryTick([item()],policy,policyHash(policy),{reserve:async()=>true,complete:async c=>{completed=c;}},async()=>({requestCount:2,costUsd:0,...receipt}) as any,now);return completed;};
+ const partial=await mark({status:'PARTIAL',retryable:false,...visitMark({status:'PARTIAL',warnings:['Required HTML pages remain beyond the finite crawl budget.']})});
+ assert.equal(partial.state,'COMPLETED');assert.equal(partial.incomplete,true);assert.equal(partial.crawlStatus,'PARTIAL');assert.equal(partial.incompleteReason,'PAGE_LIMIT');assert.equal(partial.nextAttemptAt,null,'a lasting partial is neither retried nor quarantined');
+ const full=await mark({status:'COMPLETED',...visitMark({status:'COMPLETED',warnings:[]})});
+ assert.equal(full.incomplete,false);assert.equal(full.crawlStatus,'COMPLETED');assert.equal('incompleteReason' in full,false);
+ const temporary=await mark({status:'PARTIAL',retryable:true,...visitMark({status:'PARTIAL',warnings:['Candidate page unavailable: https://a.example.org/x: timed out']})});
+ assert.equal(temporary.state,'RETRYABLE');assert.equal(temporary.incomplete,true);assert.equal(temporary.incompleteReason,'PAGE_UNAVAILABLE');
+ const unmarked=await mark({status:'COMPLETED'});
+ assert.equal('incomplete' in unmarked,false,'no crawl status is unknown, never complete');
+});
+test('the reason a visit is incomplete is read from what the crawl recorded, or is unknown',()=>{
+ assert.equal(visitMark({status:'PARTIAL',unreadPages:['https://a.example.org/x'],warnings:['Required HTML pages remain beyond the finite crawl budget.']}).incompleteReason,'TIME_LIMIT');
+ assert.equal(visitMark({status:'PARTIAL',warnings:['Required HTML pages remain beyond the finite crawl budget.','Required HTML source unavailable: https://a.example.org/x: 500']}).incompleteReason,'PAGE_UNAVAILABLE');
+ assert.equal(visitMark({status:'PARTIAL',warnings:['Conflicting first-party address evidence requires review.']}).incompleteReason,'UNKNOWN');
+ assert.equal(visitMark({status:'BLOCKED',warnings:[],disposition:{code:'ROBOTS_EXCLUDED'}}).incompleteReason,'ROBOTS_EXCLUDED');
+ assert.deepEqual(visitMark(undefined),{});
 });
