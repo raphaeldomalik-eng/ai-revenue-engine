@@ -1,0 +1,17 @@
+# Directory visit deadline: precondition before a server release
+
+A visit on the render server writes no result later than 280 s after the request arrived. Nexus relies on one upper
+limit of 600 s after the request's own timestamp (300 s signature age + 280 s + the database's write limit).
+
+That holds only while the database limits the API's writes to 8 s. Read it before the release starts (read only):
+
+```sql
+select rolname, rolconfig from pg_roles where rolname = 'authenticator';
+```
+
+Expected: `rolconfig` contains `statement_timeout=8s`. Read on 24 December 2026: `statement_timeout=8s`,
+`lock_timeout=8s`; `service_role` sets none of its own. If it is missing or longer, stop and tell the programme lead.
+
+Also relied on: an ended or released attempt makes its queue entry wait the policy's retry backoff (24 h in every
+policy read that day), and `store_nexus_directory_result` never replaces a result that did not fail. Nexus reuses a
+request key only more than 600 s plus a margin after the request.

@@ -354,33 +354,14 @@ test('a run that dies halfway holds its venue until the lease ends, is released 
  }
 });
 
-test('a visit that finishes late cannot write its result over a newer attempt',async()=>{
+test('a late write from an older attempt does not replace the newer result already stored',async()=>{
  const f=await setup();try{
   const files=fs.readdirSync('supabase/migrations'),apply=async(suffix:string)=>f.db.exec(fs.readFileSync('supabase/migrations/'+files.find(n=>n.endsWith(suffix))!,'utf8'));
-  await apply('_nexus_executor_results.sql').catch(()=>{});await apply('_resources_directory_store_result_v2_and_run_queue_isolation.sql');await apply('_resources_initial_inventory_phase.sql');await apply('_directory_claimed_result_store.sql');
-  const inventory={snapshotSha256:'d'.repeat(64),total:10,remaining:2,byCountry:{GB:2,ZA:0}},day=new Date().toISOString().slice(0,10);
-  const run=(await f.db.query('select public.open_nexus_directory_run($1,$2,$3,10,140,$4) r',['p',hash,'worker',inventory])).rows[0] as any;
-  const reserve=async(key:string,venue:string)=>(await f.db.query('select public.reserve_nexus_directory_run_work($1) r',[{policyId:'p',policySha256:hash,runId:run.r.runId,day,host:venue+'.example',identityKey:venue,queueId:venue,reservationKey:key.repeat(64),country:'GB',action:'VERIFY_WEBSITE',requestBudget:6}])).rows[0] as any;
+  await apply('_nexus_executor_results.sql').catch(()=>{});await apply('_resources_directory_store_result_v2_and_run_queue_isolation.sql');
   const key='11111111-1111-5111-8111-111111111111';
-  const result=(from:string)=>({contractVersion:'nexus.research-result.v1',requestId:'22222222-2222-4222-8222-222222222222',directoryRequestSha256:'same',from});
-  const store=async(from:string,reservation:string,deadline=new Date(Date.now()+60_000))=>((await f.db.query('select public.store_nexus_directory_result_claimed($1,$2,$3,$4) r',[key,result(from),reservation.repeat(64),deadline.toISOString()])).rows[0] as any).r.state;
+  const store=async(from:string,retryable=false)=>((await f.db.query('select public.store_nexus_directory_result($1,$2) r',[key,{contractVersion:'nexus.research-result.v1',requestId:'22222222-2222-4222-8222-222222222222',directoryRequestSha256:'same',status:retryable?'UNRESOLVED':'COMPLETED',researchErrors:[],from}])).rows[0] as any).r.state;
   const held=async()=>(await f.db.query('select result_payload->>$1 v from public.nexus_executor_results where idempotency_key=$2',['from',key])).rows.map((r:any)=>r.v);
-
-  assert.equal((await reserve('a','dead')).r.state,'RESERVED');
-  assert.equal(await store('old','a',new Date(Date.now()-1000)),'DEADLINE_EXCEEDED');assert.deepEqual(await held(),[]);
-  // The old attempt is closed as ended; a newer one is running.
-  await f.db.exec("update public.nexus_directory_work_receipt set state='RETRYABLE',next_attempt_at=now()-interval '1 second',completed_at=now()-interval '1 hour'");
-  assert.equal((await reserve('b','dead')).r.state,'RESERVED');
-  assert.equal(await store('old','a'),'CLAIM_LOST','late while the newer attempt runs');assert.deepEqual(await held(),[]);
-  assert.equal(await store('new','b'),'STORED');
-  await f.db.exec("update public.nexus_directory_work_receipt set state='COMPLETED' where state='RESERVED'");
-  assert.equal(await store('old','a'),'CLAIM_LOST','late after the newer attempt stored');assert.deepEqual(await held(),['new']);
-  assert.equal(await store('nobody','c'),'CLAIM_LOST');
-  // A lease that ran out is no claim either.
-  assert.equal((await reserve('d','stale')).r.state,'RESERVED');
-  await f.db.exec("update public.nexus_directory_work_receipt set lease_until=now()-interval '1 second' where reservation_key=repeat('d',64)");
-  assert.equal(await store('stale','d'),'CLAIM_LOST');
-  const fn=(await f.db.query("select proconfig::text c, has_function_privilege('anon',oid,'execute') anon from pg_proc where proname='store_nexus_directory_result_claimed'")).rows[0] as any;
-  assert.match(fn.c,/statement_timeout=10s/);assert.equal(fn.anon,false);
+  assert.equal(await store('newer'),'STORED');
+  assert.equal(await store('older, late'),'REUSED');assert.deepEqual(await held(),['newer']);
  }finally{await f.db.close();}
 });

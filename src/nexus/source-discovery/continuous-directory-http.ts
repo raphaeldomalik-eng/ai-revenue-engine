@@ -1,4 +1,4 @@
-import {claimedStore} from './directory-claim.ts';
+import {deadlineStore} from './directory-claim.ts';
 import {thinPageIsFinal,visitMark,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
 import {createHash} from 'node:crypto';
 import {handleNexusExecuteRequest,directoryBudgetAccountingRequired,type NexusHttpOptions} from '../http.ts';
@@ -84,18 +84,18 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
   }
   let output:Record<string,unknown>|null=null,unread:Record<string,number>|undefined;
   const reading=options.executor.sourceDiscoveryOptions;
-  const storeFor=(reservationKey:string)=>options.deadlineAt===undefined?options.executor.store:claimedStore(options.executor.store,{reservationKey,deadlineAt:options.deadlineAt});
+  const resultStore=options.deadlineAt===undefined?options.executor.store:deadlineStore(options.executor.store,options.deadlineAt);
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
    const scopeId=uuid(reservation.reservationKey),listingId=uuid(item.identityKey),manifestSha256=createHash('sha256').update(JSON.stringify({policySha256:options.approvedPolicyHash,reservation,input})).digest('hex');
    const scoped={...input,batchExecution:{scopeId,listingId,manifestSha256}};
    const scope:SourceDiscoveryBatchScope={scopeId,manifestSha256,validFrom:now,validUntil:new Date(Math.min(options.policy.validUntil===null?Infinity:Date.parse(options.policy.validUntil),nowMs+6*3600000)).toISOString(),maxVenues:1,maxRequestsPerVenue:venueRequestBudget,maxTotalRequests:venueRequestBudget,paidProviderBudgetUsd:0,records:[{listingId,host:reservation.host,idempotencyKey:input.idempotencyKey,requestSha256:sourceDiscoveryRequestSha256(scoped)}]};
    const envelope=buildNexusEnvelope(scoped,secret,String(Math.floor(nowMs/1000)));
-   const response=await handleNexusExecuteRequest(new Request(request.url,{method:'POST',headers:{'content-type':'application/json','x-nexus-timestamp':envelope.timestamp,'x-nexus-signature':envelope.signature},body:envelope.body}),{...options.executor,store:storeFor(reservation.reservationKey),sourceDiscoveryOptions:{...reading,onCrawlObservability:async value=>{unread=value.unreadByKind;await reading?.onCrawlObservability?.(value);}},now:()=>nowMs,allowResearch:false,allowSourceDiscovery:!directoryBudgetAccountingRequired(),allowContentInterpretation:false,allowScopedSourceDiscovery:true,sourceDiscoveryBatchScope:scope});
+   const response=await handleNexusExecuteRequest(new Request(request.url,{method:'POST',headers:{'content-type':'application/json','x-nexus-timestamp':envelope.timestamp,'x-nexus-signature':envelope.signature},body:envelope.body}),{...options.executor,store:resultStore,sourceDiscoveryOptions:{...reading,onCrawlObservability:async value=>{unread=value.unreadByKind;await reading?.onCrawlObservability?.(value);}},now:()=>nowMs,allowResearch:false,allowSourceDiscovery:!directoryBudgetAccountingRequired(),allowContentInterpretation:false,allowScopedSourceDiscovery:true,sourceDiscoveryBatchScope:scope});
    if(!response.ok)throw Error(`EXISTING_EXECUTOR_${response.status}`);
    let result=validateSourceDiscoveryResult(await response.json());
    if(result.crawl.disposition?.code==='THIN_PAGE'&&thinPageIsFinal((cached?.crawl as {disposition?:{code?:string}}|undefined)?.disposition?.code,item.attempts,options.policy.maxAttempts)){
     result={...result,crawl:{...result.crawl,retryable:false,warnings:[...result.crawl.warnings,PAGE_HAS_ALMOST_NO_CONTENT].slice(-200),disposition:{...result.crawl.disposition,retryable:false}}};
-    await storeFor(reservation.reservationKey).set(cacheKey,result as unknown as Record<string,unknown>);
+    await resultStore.set(cacheKey,result as unknown as Record<string,unknown>);
    }
    output=result as unknown as Record<string,unknown>;return {requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,resultRef:input.discoveryRequestId,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,failureCode:result.crawl.disposition?.code??undefined,...visitMark({...result.crawl,unreadByKind:unread})};
   },now,options.deadlineAt);

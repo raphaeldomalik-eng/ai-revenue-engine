@@ -2,10 +2,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {policyHash,runContinuousDirectoryTick} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
-import {claimedStore} from '../src/nexus/source-discovery/directory-claim.ts';
+import {deadlineStore,DATABASE_WRITE_LIMIT_MS} from '../src/nexus/source-discovery/directory-claim.ts';
+import {DEFAULT_REQUEST_TIMEOUT_MS} from '../scripts/directory-render-server.ts';
+import {NEXUS_MAX_AGE_SECONDS} from '../src/nexus/transport.ts';
+import fs from 'node:fs';
 import {InMemoryNexusResultStore,sourceDiscoveryExecutionKey} from '../src/nexus/executor.ts';
+import {handleDirectoryVerificationRequest} from '../src/nexus/source-discovery/continuous-directory-verification.ts';
 import {handleContinuousDirectoryRequest} from '../src/nexus/source-discovery/continuous-directory-http.ts';
-import {SupabaseDirectoryResultStore} from '../src/nexus/source-discovery/continuous-directory-store.ts';
 import {nexusSignatureFor} from '../src/nexus/transport.ts';
 
 const now='2026-10-21T12:00:00Z';
@@ -13,7 +16,7 @@ const policy={policyId:'deadline-test',version:1,enabled:true,validFrom:'2026-10
 const item={queueId:'a',country:'GB',identityKey:'canonical:a',verifiedSourceUrl:'https://a.example.org',verifiedAt:'2026-10-20T00:00:00Z',evidenceRef:'e:a',entityType:'VENUE' as const,gaps:['PUBLIC_CONTACT'],ownership:'INTERNAL' as const,status:'PENDING' as const,attempts:0,requestBudget:14};
 const RESULT={contractVersion:'nexus.research-result.v1',requestId:'r'};
 const visit=async(deadlineMs:number,work:(store:InMemoryNexusResultStore)=>Promise<void>)=>{
- const inner=new InMemoryNexusResultStore(),done:any[]=[],deadlineAt=Date.now()+deadlineMs,store=claimedStore(inner,{reservationKey:'k',deadlineAt});
+ const inner=new InMemoryNexusResultStore(),done:any[]=[],deadlineAt=Date.now()+deadlineMs,store=deadlineStore(inner,deadlineAt);
  let late:Promise<unknown>=Promise.resolve();
  const outcome=await runContinuousDirectoryTick([item],policy,policyHash(policy),{reserve:async()=>true,complete:async r=>{done.push(r)}},()=>{const running=work(store as InMemoryNexusResultStore).then(()=>({requestCount:1,costUsd:0,status:'COMPLETED'}));late=running.catch(()=>{});return running;},now,deadlineAt);
  await late;
@@ -28,7 +31,7 @@ test('within the deadline the result is stored and the receipt completed',async(
 test('a visit still running at the deadline is closed then, and its late result is not stored',async()=>{
  let release!:()=>void;const wait=new Promise<void>(resolve=>{release=resolve;});
  let closedBeforeItFinished=false,finished=false,refused='';
- const inner=new InMemoryNexusResultStore(),deadlineAt=Date.now()+50,store=claimedStore(inner,{reservationKey:'k',deadlineAt}),done:any[]=[];
+ const inner=new InMemoryNexusResultStore(),deadlineAt=Date.now()+50,store=deadlineStore(inner,deadlineAt),done:any[]=[];
  let late:Promise<unknown>=Promise.resolve();
  await runContinuousDirectoryTick([item],policy,policyHash(policy),{reserve:async()=>true,complete:async r=>{closedBeforeItFinished=!finished;done.push(r)}},()=>{const running=(async()=>{await wait;finished=true;await store.set('key',RESULT);return {requestCount:1,costUsd:0,status:'COMPLETED'};})();late=running.catch(e=>{refused=(e as Error).message;});return running;},now,deadlineAt);
  ended(done);assert.equal(closedBeforeItFinished,true,'nobody waits for the lease');
@@ -44,12 +47,12 @@ test('a long parse with nothing to store afterwards is still ended, not complete
  ended(v.done);
 });
 test('what is not a result is still written after the deadline: pages and history stay',async()=>{
- const inner=new InMemoryNexusResultStore(),store=claimedStore(inner,{reservationKey:'k',deadlineAt:Date.now()-1});
+ const inner=new InMemoryNexusResultStore(),store=deadlineStore(inner,Date.now()-1);
  await store.set('history',{contractVersion:'nexus.terminal-url-observation.v1'});
  assert.ok(await inner.get('history'));
 });
 
-test('through the contact route: a visit past its deadline stores nothing, and the database is asked under the visit\'s own claim',async()=>{
+test('through the contact route: a visit past its deadline stores nothing',async()=>{
  const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
  try{
   const at=Date.parse(now),secret='isolated-test-secret',canonical='11111111-1111-4111-8111-111111111111',route={...policy,policyId:'route'};
@@ -65,12 +68,25 @@ test('through the contact route: a visit past its deadline stores nothing, and t
   assert.equal(done.length,1,'and the receipt is written once');
  }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });
-test('the directory store sends the claim and the deadline with the result, and refuses anything but stored',async()=>{
- const calls:any[]=[];let state='STORED';
- const directory=new SupabaseDirectoryResultStore({rpc:async(name:string,args:unknown)=>{calls.push([name,args]);return {data:{state},error:null};}} as never);
- const deadlineAt=Date.now()+1000,claimed=claimedStore(directory,{reservationKey:'k',deadlineAt});
- await claimed.set('key',RESULT);
- assert.deepEqual(calls[0],['store_nexus_directory_result_claimed',{p_key:'key',p_result:RESULT,p_reservation_key:'k',p_deadline:new Date(deadlineAt).toISOString()}]);
- state='CLAIM_LOST';await assert.rejects(()=>claimed.set('key',RESULT),/DIRECTORY_RESULT_NOT_STORED/);
- state='DEADLINE_EXCEEDED';await assert.rejects(()=>claimed.set('key',RESULT),/DEADLINE_EXCEEDED/);
+test('the limit Nexus was given holds only with the 8 s database write limit, and the precondition says so',()=>{
+ assert.equal(DATABASE_WRITE_LIMIT_MS,8000);assert.equal(DEFAULT_REQUEST_TIMEOUT_MS,280000);
+ assert.ok(NEXUS_MAX_AGE_SECONDS*1000+DEFAULT_REQUEST_TIMEOUT_MS+DATABASE_WRITE_LIMIT_MS<=600000);
+ const precondition=fs.readFileSync('docs/quality/directory-visit-deadline.md','utf8');
+ assert.match(precondition,/statement_timeout=8s/);assert.match(precondition,/rolname = 'authenticator'/);
+});
+
+test('through the homepage check: a result that would be stored after the deadline is not stored',async()=>{
+ const at=Date.parse('2026-10-21T06:15:00Z'),secret='fixture-only',id='11111111-1111-4111-8111-111111111111';
+ const route={policyId:'verification-test',version:2,enabled:true,actions:['ENRICH_VERIFIED_VENUE','VERIFY_WEBSITE'],validFrom:'2026-10-21T00:00:00Z',validUntil:'2027-01-01T00:00:00Z',countries:['GB','ZA'],maxVenuesPerDay:100,maxRequestsPerDay:1400,maxRequestsPerVenue:14,maxBatchVenues:26,paidProviderBudgetUsd:0,minHostDelayMs:1000,freshnessHours:720,maxAttempts:3,retryBackoffHours:24,stopAfterConsecutiveFailures:5,publicationAllowed:false,outreachAllowed:false};
+ const now='2026-10-21T06:15:00Z',at0=now;
+ const payload={contractVersion:'nexus.research-request.v1',requestId:id,idempotencyKey:id,correlationId:id,originatingProduct:'event_suite_resources',subject:{canonicalEntityId:null,entityType:'UNKNOWN',candidateReference:{sourceSystem:'openstreetmap',sourceRecordId:'node/1'}},researchPurpose:'SOURCE_ENTITY_CLASSIFICATION',requestedFactTypes:['officialWebsite','schemaOrgTypes','address','classificationSignals'],providerAllowances:['PUBLIC_WEB'],costCeiling:{currency:'USD',amount:0},freshnessRequirements:{maxAgeHours:720},existingEvidenceRefs:['osm:node/1'],requestedBy:{actorType:'SYSTEM',actorId:'directory'},createdAt:now,researchContext:{targetName:'Alpha Hall',targetWebsite:'https://alpha.example/',territory:'GB',locality:'Bristol',existingFacts:[{fieldName:'formattedAddress',value:'10 High Street, Bristol, BS1 1AA',evidenceRef:'osm:node/1'}]}};
+ const context={policyId:route.policyId,policySha256:policyHash(route),action:'VERIFY_WEBSITE',canonicalImportAllowed:false,queueId:'a'.repeat(64),identityKey:'openstreetmap:node/1',country:'GB',evidenceRef:'osm:node/1',gaps:['OFFICIAL_WEBSITE','SOURCE_CLASSIFICATION'],attempts:0,requestBudget:6};
+ const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(at/1000),done:any[]=[],written:string[]=[],inner=new InMemoryNexusResultStore();
+ const store={get:(key:string)=>inner.get(key),set:async(key:string,result:Record<string,unknown>)=>{written.push(String(result.contractVersion));await inner.set(key,result);}};
+ const fetchImpl=async(input:RequestInfo|URL)=>{await new Promise(resolve=>setTimeout(resolve,120));if(new URL(String(input)).pathname==='/robots.txt')return new Response('',{status:404});return new Response('<html><head><title>Alpha Hall Bristol</title></head><body><h1>Alpha Hall</h1><p>10 High Street, Bristol BS1 1AA</p></body></html>',{headers:{'content-type':'text/html'}});};
+ const response=await handleDirectoryVerificationRequest(new Request('https://aire.example/api/integrations/nexus/directory-verify',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body}),
+  {policy:route,approvedPolicyHash:policyHash(route),secret,store,now:()=>at,deadlineAt:Date.now()+40,fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}],ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}}} as never);
+ assert.equal(done.length,1,String(response.status));assert.equal(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'RETRYABLE');
+ await new Promise(resolve=>setTimeout(resolve,9000));
+ assert.deepEqual(written.filter(c=>c==='nexus.research-result.v1'),[],'the late result was not stored; written: '+written.join());
 });
