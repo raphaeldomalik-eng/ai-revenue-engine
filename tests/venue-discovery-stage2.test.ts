@@ -13,22 +13,25 @@ function hotel(url=path, name="Holiday Inn Newport", street="The Coldra", postco
     address:{"@type":"PostalAddress",streetAddress:street,addressLocality:"Newport",postalCode:postcode,addressCountry:country}})+'</script>';
 }
 const visible = "<h1>Holiday Inn Newport</h1><p>The Coldra Newport, NP18 2YG United Kingdom</p>";
-function examine(body:string,url=path,name="HOLIDAY INN",held=address,locality="Newport") {
+// Found by search by default. A property page is only ever accepted on the property rules when the website is already held.
+function examine(body:string,url=path,name="HOLIDAY INN",held=address,locality="Newport",searched=true) {
   const doc:FetchedDocument={url,body,kind:"HTML",sourceHash:createHash("sha256").update(body).digest("hex"),
     bytes:Buffer.byteLength(body),observedAt:"2026-12-15T00:00:00Z",contentType:"text/html",retrieval:"STATIC"};
   const extracted=extractFromFetchedDocuments([doc],["IDENTITY","SOURCE_CLASSIFICATION","VENUE_FACTS"],name);
-  const verdict=assessWebsiteIdentity({venueName:name,country:"GB",heldAddress:held,finalUrl:url,requireOperatedSite:true,
+  const verdict=assessWebsiteIdentity({venueName:name,country:"GB",heldAddress:held,finalUrl:url,requireOperatedSite:searched,
     context:{locality,targetWebsite:url,territory:"GB",existingFacts:[{fieldName:"formattedAddress",value:held,evidenceRef:"retained"}]},
     documents:[doc],identityFacts:extracted.identityFacts});
   return {verdict,extracted};
 }
 
 test("a property suffix requires corroborated location, street, path and postcode",()=>{
-  const {verdict,extracted}=examine(visible+hotel());
+  const {verdict,extracted}=examine(visible+hotel(),path,undefined,undefined,undefined,false);
   assert.deepEqual(extracted.identityFacts.filter(f=>f.fieldName==="address").map(f=>f.value),
     ["The Coldra, Newport, NP18 2YG, United Kingdom","The Coldra Newport, NP18 2YG United Kingdom"]);
   assert.equal(verdict.verified,true);
   assert.equal(verdict.scopeUrl,path+"/");
+  // Accepted cost of refusing listings: this genuine chain page waits for review when a search found it.
+  assert.equal(examine(visible+hotel()).verdict.reason,"GROUP_PAGE_OPERATOR_NOT_PROVEN");
   assert.equal(withinPropertyScope(path.replace("nptuk","other"),verdict.scopeUrl!),false);
   assert.equal(examine(visible+hotel(path.replace("nptuk","other"))).verdict.verified,false);
   assert.equal(examine(visible+hotel(path,undefined,"Other Road")).verdict.verified,false);

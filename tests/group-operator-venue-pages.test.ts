@@ -77,8 +77,9 @@ function request(identity: Record<string, unknown>) {
   };
 }
 const page = (url: string, body: string) => [{ url, body, kind: "HTML" }];
-const assess = (heldAddress: string | null, url: string, body: string, venueName = "The Lanesborough") =>
-  assessWebsiteIdentity({ venueName, country: "GB", heldAddress, context: { locality: "London", existingFacts: [] }, finalUrl: url, identityFacts: [], requireOperatedSite: true, documents: page(url, body) });
+// The group rule itself, on a website already held. A page found by search is checked separately: this rule alone never accepts it.
+const assess = (heldAddress: string | null, url: string, body: string, venueName = "The Lanesborough", requireOperatedSite = false) =>
+  assessWebsiteIdentity({ venueName, country: "GB", heldAddress, context: { locality: "London", existingFacts: [] }, finalUrl: url, identityFacts: [], requireOperatedSite, documents: page(url, body) });
 
 test("scope: a venue-named path on a multi-property host is a path prefix; venue-named hosts and homepages are not", () => {
   assert.equal(propertyScopeFor(LANES, "The Lanesborough"), SCOPE);
@@ -96,18 +97,38 @@ test("scope: a venue-named path on a multi-property host is a path prefix; venue
   assert.equal(headingNamesVenue("The Lanesborough Club & Spa", "The Lanesborough"), false);
 });
 
-test("Lanesborough-like property page verifies with a path-prefix scope, even under the operated-site requirement", () => {
+test("Lanesborough-like held property page verifies with a path-prefix scope; found by search it is held for review", () => {
   const result = assess(HELD_ADDRESS, LANES, LANES_PAGE);
   assert.equal(result.verified, true);
   assert.equal(result.state, "SELECTED");
   assert.equal(result.scopeUrl, SCOPE);
   assert.ok(result.signals.includes(`verified scope: PATH_PREFIX ${SCOPE}`));
   assert.ok(result.signals.includes("held postcode published on property page"));
+  const searched = assess(HELD_ADDRESS, LANES, LANES_PAGE, "The Lanesborough", true);
+  assert.equal(searched.reason, "GROUP_PAGE_OPERATOR_NOT_PROVEN", "the cost of refusing listings: a real operator page found by search waits too");
+  assert.equal(searched.verified, false);
   // Identity facts alone (stored-verifier path) carry the same proof when they belong to that exact page.
   const fromFacts = assessGroupPropertyPage({ venueName: "The Lanesborough", country: "GB", heldAddress: HELD_ADDRESS, pageUrl: LANES, identityFacts: [{ fieldName: "pageTitle", value: "The Lanesborough | Oetker Collection", sourceUrl: LANES }, { fieldName: "address", value: "The Lanesborough, Hyde Park Corner, London SW1X 7TA", sourceUrl: LANES }] });
   assert.equal(fromFacts.applicable && fromFacts.verified, true);
   // A record joining two premises holds two postcodes; either one on the page proves the property.
   assert.equal(assess("Hyde Park Corner, London SW1X 7TA, 1 Other Road, London W1K 1AA", LANES, LANES_PAGE).verified, true);
+});
+
+const LISTING = "https://www.venue-listings.example/places/fernleigh-barn";
+const LISTING_PAGE = `<html><head><title>Fernleigh Barn | Venue Listings</title></head><body><h1>Fernleigh Barn</h1><address>Fernleigh Barn, Orchard Lane, Exampleton ZZ1 1ZZ</address></body></html>`;
+const listing = (requireOperatedSite: boolean, existingFacts: Array<{ fieldName: string; value: unknown; evidenceRef?: string }> = []) =>
+  assessWebsiteIdentity({ venueName: "Fernleigh Barn", country: "GB", heldAddress: "Orchard Lane, Exampleton ZZ1 1ZZ", context: { locality: "Exampleton", existingFacts }, finalUrl: LISTING, identityFacts: [], requireOperatedSite, documents: page(LISTING, LISTING_PAGE) });
+
+test("a search-found listing page with the venue's name and postcode is not the venue's website", () => {
+  const found = listing(true);
+  assert.equal(found.verified, false);
+  assert.equal(found.state, "UNVERIFIED", "held for review, not rejected: a real group page looks the same");
+  assert.equal(found.reason, "GROUP_PAGE_OPERATOR_NOT_PROVEN");
+  assert.equal(found.scopeUrl, undefined);
+  assert.deepEqual(found.signals, [], "no path-prefix grant travels with a refusal");
+  // A website Nexus or AIRE already holds, or an accepted association, is not a search guess and still verifies.
+  assert.equal(listing(false).verified, true);
+  assert.equal(listing(true, [{ fieldName: "verifiedWebsiteOriginMatch", value: true, evidenceRef: "evidence:fixture" }]).verified, true);
 });
 
 test("the group homepage never verifies as the venue, even when it lists the venue and its postcode", () => {
@@ -196,7 +217,7 @@ test("rendered fetches: navigation, documents and the final URL must stay inside
   await assert.rejects(guardedRender({ ...base, adapter: adapter(LANES), url: `${GROUP}/hotels/le-bristol-paris/` }), RenderRefusal);
 });
 
-test("official website discovery: the Lanesborough page is selected as its path prefix and contact discovery stays inside it", async () => {
+test("official website discovery: a searched group property page is held for review and nothing outside it is requested", async () => {
   const { fetchImpl, seen } = siteFetch(GROUP_SITES);
   const provider = search([
     { url: `${GROUP}/`, title: "Oetker Collection | Masterpiece Hotels" },
@@ -205,18 +226,13 @@ test("official website discovery: the Lanesborough page is selected as its path 
   ]);
   const result = await executeOfficialWebsiteDiscovery(request({ venueName: "The Lanesborough", locality: "London", formattedAddress: HELD_ADDRESS }),
     { searchProvider: provider, fetchImpl, resolveHost: resolver, now: () => NOW, sourceDiscoveryBudget: { minRequestDelayMs: 0 } }) as any;
-  assert.equal(result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
-  assert.equal(result.officialWebsite.url, SCOPE);
-  assert.ok(result.officialWebsite.verificationSignals.includes(`verified scope: PATH_PREFIX ${SCOPE}`));
-  assert.ok(result.candidates.find((item: any) => item.state === "SELECTED").reasons.includes("PROPERTY_PATH_ALIGNMENT"));
+  assert.notEqual(result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
+  const held = result.candidates.find((item: any) => item.reasons.includes("GROUP_PAGE_OPERATOR_NOT_PROVEN"));
+  assert.ok(held, JSON.stringify(result.candidates));
+  assert.ok(held.reasons.includes("PROPERTY_PATH_ALIGNMENT"));
+  assert.equal(held.state, "UNVERIFIED");
   assert.equal(seen.some(sibling), false, `sibling fetched: ${seen.join(", ")}`);
   assert.equal(seen.includes(`${GROUP}/`), false, "operator homepage fetched");
-  const scopeFact = result.sourceDiscovery.identityFacts.find((fact: any) => fact.fieldName === "verifiedWebsiteScope");
-  assert.deepEqual(scopeFact?.value, { kind: "PATH_PREFIX", url: SCOPE });
-  assert.equal(result.sourceDiscovery.source.verifiedUrl, SCOPE);
-  const emails = result.publicContacts.filter((item: any) => item.type === "EMAIL").map((item: any) => item.value);
-  assert.ok(emails.includes("events@lanesborough.com"), JSON.stringify(result.publicContacts));
-  assert.equal(emails.some((value: string) => /oetkercollection|lebristolparis/.test(value)), false, "operator directory and sibling mailboxes are never this venue's contact");
 });
 
 // Production case (run af1eecde, 2026-12-14): held name carries a trailing "HOTEL"; the held address joins the
@@ -269,7 +285,7 @@ test("multi-address held record: every held postcode is considered, including a 
   assert.equal(reasonOf(groupOf("Unit B2, Some Street, London W1B 1PR", LANES_PAGE.replace("SW1X 7TA", "B2 1AA"), LANES, "The Lanesborough")), "PROPERTY_PAGE_POSTCODE_NOT_PUBLISHED", "a unit number inside an address part is not a truncated postcode");
 });
 
-test("official website discovery on the cached search results: the operator property page is offered to the property rule and selected only with consistent held evidence", async () => {
+test("official website discovery on the cached search results: the operator property page is offered to the property rule and held for review even with consistent held evidence", async () => {
   const cached: PublicWebSearchResult[] = [
     { url: LANES, title: "The Lanesborough London | Luxury Hotel in Knightsbridge" },
     { url: "https://www.booking.com/hotel/gb/the-lanesborough.en-gb.html", title: "The Lanesborough, Oetker Hotels, London" },
@@ -290,8 +306,8 @@ test("official website discovery on the cached search results: the operator prop
   assert.notEqual(prod.result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
   assert.equal(prod.seen.includes(`${GROUP}/`), false, "operator homepage never fetched");
   const fixed = await run("LANESBOROUGH PLACE, LONDON, SW1X 7T, 1 PORTLAND PLACE, LONDON, W1B 1PR");
-  assert.equal(fixed.result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
-  assert.equal(fixed.result.officialWebsite.url, SCOPE);
+  assert.notEqual(fixed.result.websiteStatus, "OFFICIAL_WEBSITE_DISCOVERED_AND_VERIFIED");
+  assert.ok(fixed.result.candidates.some((item: any) => item.reasons.includes("GROUP_PAGE_OPERATOR_NOT_PROVEN")), JSON.stringify(fixed.result.candidates));
   assert.equal(fixed.seen.some(sibling), false);
 });
 
