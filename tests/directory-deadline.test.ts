@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {policyHash,runContinuousDirectoryTick} from '../src/nexus/source-discovery/continuous-directory-policy.ts';
-import {deadlineStore,DATABASE_WRITE_LIMIT_MS} from '../src/nexus/source-discovery/directory-claim.ts';
+import {deadlineStore,withinDeadline,DATABASE_WRITE_LIMIT_MS,DATABASE_POOL_WAIT_MS,RESULT_WRITE_WAIT_MS} from '../src/nexus/source-discovery/directory-claim.ts';
 import {DEFAULT_REQUEST_TIMEOUT_MS} from '../scripts/directory-render-server.ts';
 import {NEXUS_MAX_AGE_SECONDS} from '../src/nexus/transport.ts';
 import fs from 'node:fs';
@@ -70,7 +70,7 @@ test('through the contact route: a visit past its deadline stores nothing',async
 });
 test('the limit Nexus was given holds only with the 8 s database write limit, and the precondition says so',()=>{
  assert.equal(DATABASE_WRITE_LIMIT_MS,8000);assert.equal(DEFAULT_REQUEST_TIMEOUT_MS,280000);
- assert.ok(NEXUS_MAX_AGE_SECONDS*1000+DEFAULT_REQUEST_TIMEOUT_MS+DATABASE_WRITE_LIMIT_MS<=600000);
+ assert.ok(NEXUS_MAX_AGE_SECONDS*1000+DEFAULT_REQUEST_TIMEOUT_MS+DATABASE_POOL_WAIT_MS+DATABASE_WRITE_LIMIT_MS<=600000);
  const precondition=fs.readFileSync('docs/quality/directory-visit-deadline.md','utf8');
  assert.match(precondition,/statement_timeout=8s/);assert.match(precondition,/rolname = 'authenticator'/);
 });
@@ -122,4 +122,11 @@ test('through the homepage check: a result being written at the deadline closes 
   {policy:route,approvedPolicyHash:policyHash(route),secret,store,now:()=>at,deadlineAt:deadline,fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}],ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}}} as never);
  assert.equal(done.length,1,String(response.status));assert.notEqual(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'COMPLETED');
  assert.ok(written.includes('nexus.research-result.v1'),written.join());
+});
+
+test('a write that never answers is waited for only so long, then the visit is ended',async()=>{
+ const never=new Promise<never>(()=>{}),started=Date.now();
+ await assert.rejects(()=>withinDeadline(never,Date.now()+30,()=>true,150),/DEADLINE_EXCEEDED/);
+ const waited=Date.now()-started;assert.ok(waited>=170&&waited<2000,String(waited));
+ assert.equal(RESULT_WRITE_WAIT_MS,20000,'the pool wait, the statement limit and a margin');
 });
