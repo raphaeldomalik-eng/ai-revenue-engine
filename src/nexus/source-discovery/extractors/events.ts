@@ -187,6 +187,7 @@ function normalizeEvent(node: Record<string, unknown>, document: FetchedDocument
     state: "DISCOVERED",
     confidence: null,
   };
+  if (text(node.previousStartDate)) movedFromElsewhere.add(event);
   const identity = explicitEventUrl ?? [normalizeComparable(title), startAt.slice(0, 10), normalizeComparable(event.venueText)].join("|");
   return { event, identity };
 }
@@ -343,12 +344,17 @@ export function extractEventsFromDocuments(documents: FetchedDocument[], options
     const inheritsOwnVenue = Boolean(ownVenue) && (!event.venueText || normalizeComparable(event.venueText) === ownVenue);
     event.venueCountryCode ??= countryFromVenueText(event.venueText)
       ?? (inheritsOwnVenue ? ukAddressOnPage(documents.find((document) => document.url === event.sourcePageUrl)) : null);
-    // Moved to a date the page states: the old date is no longer when it happens. No time is carried over.
-    const moved = /reschedul|postpon/i.test(event.eventStatus ?? "") ? statedNewDate(event.description) : null;
-    if (moved && moved !== new Date(event.startAt).toISOString().slice(0, 10)) {
-      event.startAt = `${moved}T00:00:00.000Z`;
-      event.endAt = null;
-      event.timePrecision = "DATE_ONLY";
+    // RESCHEDULED means the date on the record is the new one. Moved with no new date stated is POSTPONED.
+    if (/reschedul|postpon/i.test(event.eventStatus ?? "")) {
+      const moved = statedNewDate(event.description);
+      if (moved && moved !== new Date(event.startAt).toISOString().slice(0, 10)) {
+        event.startAt = `${moved}T00:00:00.000Z`;
+        event.endAt = null;
+        event.timePrecision = "DATE_ONLY";
+      }
+      if (moved || movedFromElsewhere.has(event)) event.eventStatus = "https://schema.org/EventRescheduled";
+      // A status already saying postponed is left as the page gave it.
+      else if (/reschedul/i.test(event.eventStatus ?? "")) event.eventStatus = "https://schema.org/EventPostponed";
     }
     event.sourceFingerprint = createHash("sha256").update(JSON.stringify({
       sourceEventUrl: event.sourceEventUrl, sourceExternalId: event.sourceExternalId ?? null,
@@ -364,17 +370,34 @@ export function extractEventsFromDocuments(documents: FetchedDocument[], options
 }
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
-const MOVED_TO = /\b(?:re-?scheduled|postponed|moved)\b[^.!?]{0,40}?\b(?:to|until)\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})\.?,?\s+(\d{4})\b/i;
+const WEEKDAY = "(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s+)?";
+const A_DATE = `${WEEKDAY}(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?([a-z]{3,9})\\.?,?\\s+(\\d{4})\\b`;
+// Only words that give this event's new date: the date follows them directly.
+const NEW_DATE = [
+  `\\b(?:re-?scheduled|moved|postponed)\\s+(?:from\\s+[^.!?]{4,40}?\\s+)?(?:to|for|until)\\s+(?:the\\s+)?${A_DATE}`,
+  `\\bnew date(?:\\s+is)?\\s*[:\\-–]?\\s*(?:the\\s+)?${A_DATE}`,
+  `\\b(?:re-?scheduled|moved|postponed)\\b[^.!?]{0,40}?\\b(?:and is )?now (?:taking place |happening )?on\\s+(?:the\\s+)?${A_DATE}`,
+].map((pattern) => new RegExp(pattern, "i"));
+// A date in a sentence about these is theirs, not the event's.
+const OTHER_DATE = /\b(?:tickets?|refunds?|sales?|doors|vouchers?|published|posted|updated)\b/i;
 
-/** The new date a rescheduled or postponed event's own words give, day and year included; otherwise nothing. */
+/** The new date a moved event's own words give, day and year included; otherwise nothing. */
 export function statedNewDate(description: string | null | undefined): string | null {
-  const match = MOVED_TO.exec(description ?? "");
-  if (!match) return null;
-  const word = match[2]!.toLowerCase();
-  const month = MONTHS.findIndex((name) => name === word || name.slice(0, 3) === word || (word === "sept" && name === "september"));
-  const date = new Date(Date.UTC(Number(match[3]), month, Number(match[1])));
-  return month >= 0 && date.getUTCDate() === Number(match[1]) ? date.toISOString().slice(0, 10) : null;
+  for (const sentence of (description ?? "").split(/(?<=[.!?])\s+/)) {
+    for (const pattern of NEW_DATE) {
+      const match = pattern.exec(sentence);
+      if (!match || OTHER_DATE.test(sentence.slice(0, match.index))) continue;
+      const word = match[2]!.toLowerCase();
+      const month = MONTHS.findIndex((name) => name === word || name.slice(0, 3) === word || (word === "sept" && name === "september"));
+      const date = new Date(Date.UTC(Number(match[3]), month, Number(match[1])));
+      if (month >= 0 && date.getUTCDate() === Number(match[1])) return date.toISOString().slice(0, 10);
+    }
+  }
+  return null;
 }
+
+// Listings whose own data names the date they were moved from: their start date is already the new one.
+const movedFromElsewhere = new WeakSet<object>();
 
 function blankEvent(title: string, startAt: string, eventUrl: string, document: FetchedDocument): EventEvidence {
   return {

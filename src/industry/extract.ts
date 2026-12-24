@@ -106,9 +106,13 @@ type Party = Exclude<PartyRef, { ref: "SOURCE" }>;
 export const MAX_PROMOTER_LISTINGS = 150;
 export const MAX_LISTING_MENTIONS = 300;
 const WITHDRAWN_EVENT = /cancel|postpon/i;
-// A rescheduled listing with no stated new date is not evidence of an appearance on its old one.
-const notHappeningAsListed = (event: { eventStatus?: string | null; description?: string | null }) =>
-  WITHDRAWN_EVENT.test(event.eventStatus ?? "") ? !statedNewDate(event.description) : /reschedul/i.test(event.eventStatus ?? "") && !statedNewDate(event.description);
+
+// Also a moved listing still on a date its own words replaced, as an earlier reading may have stored it.
+function notHappeningAsListed(event: { eventStatus?: string | null; description?: string | null; startAt?: string | null }): boolean {
+  if (WITHDRAWN_EVENT.test(event.eventStatus ?? "")) return true;
+  const moved = /reschedul/i.test(event.eventStatus ?? "") ? statedNewDate(event.description) : null;
+  return Boolean(moved && event.startAt) && moved !== new Date(event.startAt!).toISOString().slice(0, 10);
+}
 
 // "The Garage, London" or "Blue Note, London (Late Show)" -> venue "The Garage" in London. The city is
 // kept so venues sharing a name in different cities stay separate records.

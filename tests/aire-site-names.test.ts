@@ -62,3 +62,21 @@ test("a subdomain or a general word never confirms a name, and a stated name bea
   for (const word of ["About Us", "Welcome To The", "Contact", "www.lanternhall.example"]) assert.equal(identityName([{ fieldName: "tradingName", value: word }], ["tradingName"]), null, word);
   assert.equal(sourceName("About Us", "https://lanternhall.example/"), "lanternhall.example");
 });
+
+test("only words that give the event's new date move it", () => {
+  for (const words of ["Postponed; tickets remain valid until 5 June 2027.", "Rescheduled. Refunds are available until 1 May 2027.", "The show is postponed, doors open as before on 3 May 2027.",
+    "Postponed. Published 2 January 2027.", "This night has moved. Tickets on sale from 4 April 2027.", "Postponed to allow refurbishment since 3 March 2027."]) assert.equal(statedNewDate(words), null, words);
+  assert.equal(statedNewDate("Now rescheduled from 8 February 2027 to 22 March 2027. Tickets remain valid."), "2027-03-22");
+  assert.equal(statedNewDate("Postponed and now taking place on Friday 7 May 2027."), "2027-05-07");
+  assert.equal(statedNewDate("New date: 9th June 2027."), "2027-06-09");
+});
+
+test("moved with no new date stated is postponed; a listing that names its old date keeps its new one", () => {
+  const event = (extra: Record<string, unknown>) => {
+    const ld = JSON.stringify({ "@type": "MusicEvent", name: "Lantern Night", url: "https://quaylantern.example/night", startDate: "2027-02-08T20:00:00Z", eventStatus: "https://schema.org/EventRescheduled", location: { "@type": "Place", name: "Quay Lantern" }, ...extra });
+    return extractEventsFromDocuments([page(`<script type="application/ld+json">${ld}</script>`)], { venueName: "" }).eventCandidates[0]!;
+  };
+  assert.match(event({ description: "Tickets stay valid until 5 June 2027." }).eventStatus!, /Postponed/);
+  assert.equal(event({ description: "Tickets stay valid until 5 June 2027." }).startAt, "2027-02-08T20:00:00Z");
+  assert.match(event({ previousStartDate: "2027-01-04T20:00:00Z" }).eventStatus!, /Rescheduled/);
+});
