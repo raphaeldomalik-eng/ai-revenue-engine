@@ -9,25 +9,30 @@ export const DEADLINE_EXCEEDED='DEADLINE_EXCEEDED';
 export const DATABASE_WRITE_LIMIT_MS=8_000;
 const RESULTS=new Set(['nexus.research-result.v1','nexus.source-discovery-result.v1','nexus.source-discovery-result.v2']);
 
-export function deadlineStore<T extends NexusResultStore>(store:T,deadlineAt:number):T{
+/** `onResultWrite` is told when a result write begins in time: from then on the visit is waited for, not ended. */
+export function deadlineStore<T extends NexusResultStore>(store:T,deadlineAt:number,onResultWrite?:()=>void):T{
  const limited=Object.create(store) as T;
  limited.set=async(key:string,result:Record<string,unknown>)=>{
   // Asked at the write itself: a long parse can pass the deadline before any timer has had a turn.
-  if(RESULTS.has(String(result.contractVersion))&&Date.now()>deadlineAt)throw Error(DEADLINE_EXCEEDED);
+  if(RESULTS.has(String(result.contractVersion))){
+   if(Date.now()>deadlineAt)throw Error(DEADLINE_EXCEEDED);
+   onResultWrite?.();
+  }
   return store.set(key,result);
  };
  return limited;
 }
 
-/** Ends the wait at the deadline. Work that fails or finishes after it counts as past it. */
-export async function withinDeadline<T>(work:Promise<T>,deadlineAt:number|undefined):Promise<T>{
+/** Ends the wait at the deadline. Work that fails or finishes after it counts as past it, unless its result was
+ * already being written: then the receipt says what really happened. The database ends that write within its limit. */
+export async function withinDeadline<T>(work:Promise<T>,deadlineAt:number|undefined,resultUnderway:()=>boolean=()=>false):Promise<T>{
  if(deadlineAt===undefined)return work;
  let timer:ReturnType<typeof setTimeout>|undefined;
  work.catch(()=>{});
  try{
-  const value=await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error(DEADLINE_EXCEEDED)),Math.max(0,deadlineAt-Date.now()));})]);
-  if(Date.now()>deadlineAt)throw Error(DEADLINE_EXCEEDED);
+  const value=await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{if(!resultUnderway())reject(Error(DEADLINE_EXCEEDED));},Math.max(0,deadlineAt-Date.now()));})]);
+  if(Date.now()>deadlineAt&&!resultUnderway())throw Error(DEADLINE_EXCEEDED);
   return value;
- }catch(error){throw Date.now()>=deadlineAt?Error(DEADLINE_EXCEEDED):error;}
+ }catch(error){throw Date.now()>=deadlineAt&&!resultUnderway()?Error(DEADLINE_EXCEEDED):error;}
  finally{if(timer)clearTimeout(timer);}
 }

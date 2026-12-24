@@ -84,7 +84,8 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
   }
   let output:Record<string,unknown>|null=null,unread:Record<string,number>|undefined;
   const reading=options.executor.sourceDiscoveryOptions;
-  const resultStore=options.deadlineAt===undefined?options.executor.store:deadlineStore(options.executor.store,options.deadlineAt);
+  let underway=false;
+  const resultStore=options.deadlineAt===undefined?options.executor.store:deadlineStore(options.executor.store,options.deadlineAt,()=>{underway=true;});
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
    const scopeId=uuid(reservation.reservationKey),listingId=uuid(item.identityKey),manifestSha256=createHash('sha256').update(JSON.stringify({policySha256:options.approvedPolicyHash,reservation,input})).digest('hex');
    const scoped={...input,batchExecution:{scopeId,listingId,manifestSha256}};
@@ -98,7 +99,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
     await resultStore.set(cacheKey,result as unknown as Record<string,unknown>);
    }
    output=result as unknown as Record<string,unknown>;return {requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,resultRef:input.discoveryRequestId,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,failureCode:result.crawl.disposition?.code??undefined,...visitMark({...result.crawl,unreadByKind:unread})};
-  },now,options.deadlineAt);
+  },now,options.deadlineAt,()=>underway);
   const crawl=(output as {crawl?:{status?:string;retryable?:boolean}}|null)?.crawl;
   return Response.json({result:output,receipt},{headers:receipt.nextAttemptAt?{'Retry-After':String(Math.max(1,Math.ceil((Date.parse(receipt.nextAttemptAt)-nowMs)/1000)))}:undefined,status:receipt.stopped||receipt.actualRequestsUnknown||crawl?.retryable||crawl?.status==='FAILED'&&crawl?.retryable!==false?503:receipt.executed?200:receipt.denied?409:202});
  }catch(error){return Response.json({code:error instanceof Error?error.message:'DIRECTORY_REQUEST_FAILED'},{status:400})}

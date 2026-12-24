@@ -90,3 +90,36 @@ test('through the homepage check: a result that would be stored after the deadli
  await new Promise(resolve=>setTimeout(resolve,9000));
  assert.deepEqual(written.filter(c=>c==='nexus.research-result.v1'),[],'the late result was not stored; written: '+written.join());
 });
+
+test('through the contact route: a result being written at the deadline closes the receipt as what it is',async()=>{
+ const deadline=Date.now()+12000,slow=async(result:Record<string,unknown>)=>{if(String(result.contractVersion).endsWith('result.v1')||String(result.contractVersion).endsWith('result.v2'))await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now())+200));};
+ const old=process.env.VERCEL_ENV;process.env.VERCEL_ENV='production';
+ try{
+  const at=Date.parse(now),secret='isolated-test-secret',canonical='11111111-1111-4111-8111-111111111111',route={...policy,policyId:'route'};
+  const payload={contractVersion:'nexus.source-discovery-request.v1',discoveryRequestId:'22222222-2222-4222-8222-222222222222',idempotencyKey:'33333333-3333-4333-8333-333333333333',correlationId:'44444444-4444-4444-8444-444444444444',originatingProduct:'event_suite_resources',subjectReference:{canonicalEntityId:canonical,entityType:'VENUE',candidateReference:null},verifiedSourceUrl:'https://venue.example/',acquisitionGoal:'VENUE_EMAIL',venueName:'Test Venue',requestedExtractors:['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS'],freshnessRequirements:{maxAgeHours:720},crawlBudget:{maxRequests:3,maxPages:2,maxBytesPerResponse:1000000,maxRedirects:2,maxRetries:0,timeoutMs:5000,minRequestDelayMs:1500},existingEvidenceRefs:['e:1'],requestedBy:{actorType:'SYSTEM',actorId:'isolated-proof'},createdAt:now};
+  const context={policyId:route.policyId,policySha256:policyHash(route),queueId:'test',identityKey:'canonical:'+canonical,country:'GB',verifiedAt:'2026-10-20T00:00:00Z',evidenceRef:'e:1',gaps:['PUBLIC_CONTACT'],attempts:0};
+  const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(at/1000),done:any[]=[],inner=new InMemoryNexusResultStore(),store=Object.assign(Object.create(inner),{set:async(key:string,result:Record<string,unknown>)=>{await slow(result);await inner.set(key,result);}}) as InMemoryNexusResultStore;
+  const fetchImpl=async()=>{return new Response('<html><body><h1>Test Venue</h1><p>A hall for hire.</p></body></html>',{headers:{'content-type':'text/html'}});};
+  const response=await handleContinuousDirectoryRequest(new Request('https://aire.example/api/integrations/nexus/directory-execute',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body}),
+   {policy:route,approvedPolicyHash:policyHash(route),now:()=>at,deadlineAt:deadline,ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}},executor:{secret,store,sourceDiscoveryOptions:{fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}]}}});
+  assert.equal(done.length,1,String(response.status));assert.notEqual(done[0].error,'DEADLINE_EXCEEDED');assert.notEqual(done[0].incompleteReason,'DEADLINE_EXCEEDED');
+ // The receipt carries the visit's own outcome (this stand-in site reads as retryable), with its requests and result.
+ assert.equal(typeof done[0].requestCount,'number');assert.equal(done[0].resultRef,payload.discoveryRequestId);
+ assert.ok(await inner.get(sourceDiscoveryExecutionKey(payload.idempotencyKey,undefined,payload.acquisitionGoal)));
+ }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
+});
+test('through the homepage check: a result being written at the deadline closes the receipt as what it is',async()=>{
+ const deadline=Date.now()+12000,slow=async(result:Record<string,unknown>)=>{if(String(result.contractVersion).endsWith('result.v1')||String(result.contractVersion).endsWith('result.v2'))await new Promise(resolve=>setTimeout(resolve,Math.max(0,deadline-Date.now())+200));};
+ const at=Date.parse('2026-10-21T06:15:00Z'),secret='fixture-only',id='11111111-1111-4111-8111-111111111111';
+ const route={policyId:'verification-test',version:2,enabled:true,actions:['ENRICH_VERIFIED_VENUE','VERIFY_WEBSITE'],validFrom:'2026-10-21T00:00:00Z',validUntil:'2027-01-01T00:00:00Z',countries:['GB','ZA'],maxVenuesPerDay:100,maxRequestsPerDay:1400,maxRequestsPerVenue:14,maxBatchVenues:26,paidProviderBudgetUsd:0,minHostDelayMs:1000,freshnessHours:720,maxAttempts:3,retryBackoffHours:24,stopAfterConsecutiveFailures:5,publicationAllowed:false,outreachAllowed:false};
+ const now='2026-10-21T06:15:00Z',at0=now;
+ const payload={contractVersion:'nexus.research-request.v1',requestId:id,idempotencyKey:id,correlationId:id,originatingProduct:'event_suite_resources',subject:{canonicalEntityId:null,entityType:'UNKNOWN',candidateReference:{sourceSystem:'openstreetmap',sourceRecordId:'node/1'}},researchPurpose:'SOURCE_ENTITY_CLASSIFICATION',requestedFactTypes:['officialWebsite','schemaOrgTypes','address','classificationSignals'],providerAllowances:['PUBLIC_WEB'],costCeiling:{currency:'USD',amount:0},freshnessRequirements:{maxAgeHours:720},existingEvidenceRefs:['osm:node/1'],requestedBy:{actorType:'SYSTEM',actorId:'directory'},createdAt:now,researchContext:{targetName:'Alpha Hall',targetWebsite:'https://alpha.example/',territory:'GB',locality:'Bristol',existingFacts:[{fieldName:'formattedAddress',value:'10 High Street, Bristol, BS1 1AA',evidenceRef:'osm:node/1'}]}};
+ const context={policyId:route.policyId,policySha256:policyHash(route),action:'VERIFY_WEBSITE',canonicalImportAllowed:false,queueId:'a'.repeat(64),identityKey:'openstreetmap:node/1',country:'GB',evidenceRef:'osm:node/1',gaps:['OFFICIAL_WEBSITE','SOURCE_CLASSIFICATION'],attempts:0,requestBudget:6};
+ const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(at/1000),done:any[]=[],written:string[]=[],inner=new InMemoryNexusResultStore();
+ const store={get:(key:string)=>inner.get(key),set:async(key:string,result:Record<string,unknown>)=>{await slow(result);written.push(String(result.contractVersion));await inner.set(key,result);}};
+ const fetchImpl=async(input:RequestInfo|URL)=>{if(new URL(String(input)).pathname==='/robots.txt')return new Response('',{status:404});return new Response('<html><head><title>Alpha Hall Bristol</title></head><body><h1>Alpha Hall</h1><p>10 High Street, Bristol BS1 1AA</p></body></html>',{headers:{'content-type':'text/html'}});};
+ const response=await handleDirectoryVerificationRequest(new Request('https://aire.example/api/integrations/nexus/directory-verify',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body}),
+  {policy:route,approvedPolicyHash:policyHash(route),secret,store,now:()=>at,deadlineAt:deadline,fetchImpl,resolveHost:async()=>[{address:'1.1.1.1',family:4}],ledger:{reserve:async()=>true,complete:async(r:any)=>{done.push(r)}}} as never);
+ assert.equal(done.length,1,String(response.status));assert.notEqual(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'COMPLETED');
+ assert.ok(written.includes('nexus.research-result.v1'),written.join());
+});

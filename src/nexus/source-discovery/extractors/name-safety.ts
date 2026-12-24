@@ -48,7 +48,7 @@ export function cleanVenueNameCandidate(raw: string | null | undefined, venueNam
 /** A button or link: its words in front make it a request to the reader, not the name of a room. */
 const CALL_TO_ACTION = /^(?:read more\b|find out\b|click here\b|enquir\w*|(?:book|reserve) (?:a|an|the|your|our|now|online|today|this)\b|(?:view|see|discover|explore) (?:a|an|the|your|our|all|more|this)\b)/i;
 /** An event held at a place: its heading names the event, not a room. */
-const EVENT_HEADING = /\b(?:open (?:evenings?|days?|weekends?)|(?:bridal|wedding|christmas) (?:fair|fayre)s?|fayres?|show[- ]?rounds?|wedding showcases?|viewing (?:evenings?|days?))\b/i;
+const EVENT_HEADING = /\b(?:open (?:evenings?|days?|weekends?)|(?:bridal|wedding|christmas) (?:fair|fayre)s?|fayres?(?!\s+(?:room|suite|hall|lounge|barn)\b)|show[- ]?rounds?|wedding showcases?|viewing (?:evenings?|days?))\b/i;
 /** A space or room name must be a name: not a heading, FAQ, package, show, bedroom, review site or sentence. */
 const NOT_A_SPACE = /\b(?:frequently asked|faqs?|tripadvisor|google|facebook|instagram|trustpilot|reviews?|testimonials?|step\s*\d+|check the|package|packages|includes?|included|tailored|need to know|bed(?:room)?s?|double room|twin room|single room|accommodation|ensuite|en-suite|shows?|tickets?|menus?|offers?|deals?|terms|policy|contact|cookies?|newsletter|book(?:ing)? now|enquir\w*|news|blog|about us|how to|what(?:'s|’s)?|why|where|when|capacity|capacities|layouts?|prices?|pricing|hire|facilities|features|overview|introduction|welcome|programme|rates?|exclusive|parties)\b|[?!:]\s*$|^\d+$/i;
 export function plausibleSpaceName(name: string | null | undefined): boolean {

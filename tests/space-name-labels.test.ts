@@ -10,12 +10,12 @@ const REFUSED = [
   "View All Rooms", "See More Spaces", "Find Out More", "Click Here", "Reserve Your Table",
   // An event at a place, not a place.
   "Wedding Open Evenings Co. Down", "Wedding Open Day", "Open Weekend", "Wedding Bridal Fair Co. Down", "Summer Wedding Fayre",
-  "Christmas Fair", "Wedding Showround in County Down", "Private Show Rounds", "Wedding Showcase", "Viewing Evenings",
+  "Christmas Fair", "Village Summer Fayre", "Fayres", "Christmas Fayre Room", "Wedding Showround in County Down", "Private Show Rounds", "Wedding Showcase", "Viewing Evenings",
 ];
 const KEPT = [
   "The Gallery Room", "The Pamper Room", "Farm Cottage", "The Showroom", "Wedding Barn", "Evening Bar", "The Book Room",
   "Book Room", "The Reading Room", "The Open Hearth", "Open Plan Studio", "The Fair View Suite", "Fairfax Hall", "The Round Room",
-  "Discovery Suite", "The Viewing Gallery", "The Explorers Lounge",
+  "Discovery Suite", "The Viewing Gallery", "The Explorers Lounge", "The Fayre Room", "Fayre Barn",
 ];
 
 test("calls to action and events at a place are not space names", () => {

@@ -62,7 +62,7 @@ export function settlement(receipt:ExecutionReceipt,attempts:number,backoffHours
   return {state,nextRetryAt};
 }
 /** Uses the existing AIRE executor via a supplied adapter. No crawler/provider implementation here. */
-export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:StandingPolicy,approvedHash:string,ledger:ContinuousLedger,execute:(item:DirectoryWork,reservation:Reservation)=>Promise<ExecutionReceipt>,now=new Date().toISOString(),deadlineAt?:number){
+export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:StandingPolicy,approvedHash:string,ledger:ContinuousLedger,execute:(item:DirectoryWork,reservation:Reservation)=>Promise<ExecutionReceipt>,now=new Date().toISOString(),deadlineAt?:number,resultUnderway?:()=>boolean){
  const p=validateStandingPolicy(policy,approvedHash,now),selection=selectContinuousWork(items,p,now),day=new Date(now).toISOString().slice(0,10);
  const result={selected:selection.selected.length,cacheReused:selection.reuseCache.length,quarantined:selection.quarantined.length,needsWebsiteResolution:selection.websiteResolution.length,deferred:selection.deferred.length,executed:0,denied:0,denialReasons:[] as string[],actualHttpRequestsKnown:0,actualRequestsUnknown:0,knownCostUsd:0,unknownCostReceipts:0,nextAttemptAt:null as string|null,stopped:null as string|null};let failures=0;
  const retainGuard=(value:string|null)=>{if(value&&Number.isFinite(Date.parse(value))&&Date.parse(value)>Date.parse(now)&&(!result.nextAttemptAt||Date.parse(value)>Date.parse(result.nextAttemptAt)))result.nextAttemptAt=value;};
@@ -72,7 +72,7 @@ export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:St
   if(!await ledger.reserve(reservation)){result.denied++;const reason=await ledger.denialReason?.(reservation);if(reason)result.denialReasons.push(reason);retainGuard(await ledger.nextEligibleAt?.(reservation)??null);continue;}
   result.executed++;
   let receipt:ExecutionReceipt;
-  try{receipt=await withinDeadline(execute(item,reservation),deadlineAt)}catch(error){
+  try{receipt=await withinDeadline(execute(item,reservation),deadlineAt,resultUnderway)}catch(error){
    failures++;result.actualRequestsUnknown++;result.unknownCostReceipts++;
    const nextRetryAt=new Date(Date.parse(now)+p.retryBackoffHours*3600000*2**item.attempts).toISOString();retainGuard(nextRetryAt);
    await ledger.complete({...reservation,state:'RETRYABLE',requestCount:null,costUsd:null,nextAttemptAt:nextRetryAt,error:error instanceof Error?error.message:'EXECUTION_FAILED',...(error instanceof Error&&error.message===DEADLINE_EXCEEDED?{incomplete:true,incompleteReason:DEADLINE_EXCEEDED}:{})});
