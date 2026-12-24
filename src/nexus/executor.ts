@@ -33,6 +33,8 @@ export type SourceDiscoveryExecutorOptions = { fetchImpl?: FetchLike; resolveHos
   onDocuments?: (documents: CrawlOutput["documents"]) => void;
   /** AIRE-local: the pipeline worker's claim on this work. Once lost the crawl stops and nothing is stored. */
   claimLost?: () => boolean;
+  readFirst?: string[];
+  alreadyRead?: string[];
   // Asked before anything is stored: it throws when another worker may hold the work. Without it claimLost decides.
   confirmClaim?: () => Promise<void>;
   // Given a replayable result and its pages before the result is stored: what only the pages can say is kept here.
@@ -163,7 +165,9 @@ export function sourceDiscoveryReplayable(result: Record<string, unknown> | null
   if (!result || typeof result !== "object") return false;
   const crawl = result.crawl;
   if (!crawl || typeof crawl !== "object") return false;
-  const summary = crawl as { status?: unknown; retryable?: unknown };
+  const summary = crawl as { status?: unknown; retryable?: unknown; unreadPages?: unknown };
+  // Cut off by time: what was read stands as stored, and the rest is read under the next part's own key.
+  if (Array.isArray(summary.unreadPages) && summary.unreadPages.length && (summary.status === "COMPLETED" || summary.status === "PARTIAL")) return true;
   if (summary.retryable === true) return false;
   if (summary.status === "COMPLETED" || summary.status === "PARTIAL") return true;
   if (summary.retryable === false && (summary.status === "BLOCKED" || summary.status === "FAILED")) return true;
@@ -259,6 +263,8 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
       renderTourWidgets: options.renderTourWidgets === true,
       listPages: options.listPages === true,
       claimLost: options.claimLost,
+      readFirst: options.readFirst,
+      alreadyRead: options.alreadyRead,
       userAgent: options.userAgent,
       politeness: options.politeness,
       sleep: options.sleep,
@@ -338,7 +344,8 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   const warnings = boundCrawlWarnings([...crawl.stats.warnings, ...extracted.warnings]);
   const crawlStatus = crawl.stats.status === "COMPLETED" && warnings.length ? "PARTIAL" : crawl.stats.status;
   const disposition = classifyCrawlDisposition(crawl,{identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
-  const retryable = disposition.retryable;
+  const unreadPages = [...new Set(crawl.stats.unreadPages ?? [])].slice(0, 100);
+  const retryable = disposition.retryable || unreadPages.length > 0;
   const emailFound = emailGoal && publicContacts.some((contact) => contact.type === "EMAIL" && !contact.reviewRequired);
   const emailOutcome = deriveEmailAcquisitionOutcome({
     emailGoal,
@@ -372,7 +379,7 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
     idempotencyKey: request.idempotencyKey,
     subjectReference: request.subjectReference,
     source: { verifiedUrl: request.verifiedSourceUrl, finalUrl: crawl.finalUrl, observedAt: now, sourceHash },
-    crawl: { status: crawlStatus, warnings, requestCount: crawl.stats.requestCount, pageCount: crawl.stats.pageCount, bytesRead: crawl.stats.bytesRead, redirects: crawl.stats.redirects, blockedCount: crawl.stats.blockedCount, retryable, emailOutcome, evidenceManifest, disposition, ...(crawl.stats.diagnostics?{diagnostics:crawl.stats.diagnostics}:{} ) },
+    crawl: { status: crawlStatus, warnings, requestCount: crawl.stats.requestCount, pageCount: crawl.stats.pageCount, bytesRead: crawl.stats.bytesRead, redirects: crawl.stats.redirects, blockedCount: crawl.stats.blockedCount, retryable, emailOutcome, ...(unreadPages.length ? { unreadPages } : {}), evidenceManifest, disposition, ...(crawl.stats.diagnostics?{diagnostics:crawl.stats.diagnostics}:{} ) },
     identityFacts, publicContacts, venueFacts,
     imageCandidates: extracted.imageCandidates.map((item) => ({ ...item, discoveredAt: item.discoveredAt || observedAtFor(item.sourcePageUrl) })),
     eventCandidates: extracted.eventCandidates,

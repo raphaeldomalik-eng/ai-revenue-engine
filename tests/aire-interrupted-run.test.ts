@@ -144,3 +144,41 @@ test("a gig listed only by a street address is kept, with the text as written an
   assert.deepEqual(await all("select subject_label from aire_pipeline_observation where subject_entity_type = 'VENUE'"), []);
   await db.close();
 });
+
+test("a read cut off by time is stored as partial and the next attempt reads the rest", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc), resultStore = new InMemoryNexusResultStore();
+  const opened: string[] = [];
+  let slow = true;
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === "/robots.txt") return new Response("", { status: 404 });
+    opened.push(pathname);
+    // The first read spends its whole time on the entry page.
+    if (pathname === "/" && slow) { slow = false; await new Promise((done) => setTimeout(done, 1500)); }
+    return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? home : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+  };
+  await intakeObservation({ idempotencyKey: "cut-read-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
+    externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+  const run = (longestReadMs?: number) => runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore, workerId: "cut-read-worker", batchSize: 1, maxBatches: 1, longestReadMs,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const item = async () => (await db.query<any>("select state, last_error_code, last_error from aire_pipeline_work_item where subject_label = 'Lantern Booking Agency'")).rows[0];
+  const booked = async () => (await db.query<any>("select count(*)::int as n from aire_industry_relationship where relation = 'BOOKS'")).rows[0].n;
+  await run(1000);
+  const cut = await item();
+  assert.equal(cut.state, "QUEUED");
+  assert.equal(cut.last_error_code, "SOURCE_PARTIAL_UNREAD_PAGES");
+  assert.match(cut.last_error, /\/roster/);
+  assert.equal((await db.query("select 1 from aire_discovery_event")).rows.length, 3, "what was read is registered");
+  await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  await run();
+  assert.equal((await item()).state, "SUCCEEDED");
+  assert.ok(opened.includes("/roster"), opened.join(" "));
+  assert.equal(await booked(), 3);
+  assert.equal((await db.query("select 1 from aire_discovery_event")).rows.length, 3);
+  await db.close();
+});

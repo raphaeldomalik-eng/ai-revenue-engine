@@ -533,7 +533,9 @@ test("a claim taken over stores nothing; a read over the longest hold stops aski
     } else {
       assert.equal(report.items[0]!.leaseLost ?? false, false, JSON.stringify(report.items));
       assert.equal(results.length, 1);
-      assert.equal(report.items[0]!.state, "SUCCEEDED", JSON.stringify(report.items));
+      // Kept, but not finished: the two pages not asked for are read by the next attempt.
+      assert.equal(report.items[0]!.state, "QUEUED", JSON.stringify(report.items));
+      assert.equal(report.items[0]!.errorCode, "SOURCE_PARTIAL_UNREAD_PAGES");
     }
   }
 });

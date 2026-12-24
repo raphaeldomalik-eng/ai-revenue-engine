@@ -254,7 +254,12 @@ async function networkRequest(ctx: Ctx, url: string, accept: string, maxBytes: n
       const held = await terminalSnapshot(ctx, url);
       if (held) { ctx.stats.requestCount -= 1; return held; }
       // Checked after the origin queue, immediately before the site is contacted.
-      if (ctx.input.claimLost?.()) { ctx.stats.requestCount -= 1; throw new CrawlRefusal("The claim on this work was lost; no further request is made.", "TERMINAL"); }
+      if (ctx.input.claimLost?.()) {
+        ctx.stats.requestCount -= 1;
+        // Kept, so that the next attempt opens them. A read whose claim is lost stores nothing.
+        if (!url.endsWith("/robots.txt")) (ctx.stats.unreadPages ??= []).push(url);
+        throw new CrawlRefusal("The time allowed for this read ran out; this page was not read.", "TERMINAL");
+      }
       if (!ctx.fetchImpl) {
         const response = await fetchPinned({ url, resolveHost: ctx.resolveHost, userAgent: ctx.userAgent, accept, maxBytes, timeoutMs: ctx.budget.timeoutMs, headers, skipBodyStatuses: [404, 410], refuseContentType: refuseByHeaders });
         return retainTerminalSnapshot(ctx, url, { status: response.status, headers: response.headers, bytes: new Uint8Array(await response.arrayBuffer()) });
@@ -707,6 +712,13 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
   let requiredTraversalIncomplete = false;
   const rendered = { count: 0 };
   const listKinds = new Set<string>();
+  // A continued read: the pages left unread come next, and pages already read are not opened again.
+  for (const url of args.alreadyRead ?? []) queuedPages.add(url);
+  for (const url of args.readFirst ?? []) {
+    if (url === verifiedUrl || !ctx.site.admitUrl(url, verifiedUrl)) continue;
+    queuedPages.add(url);
+    queue.push({ url, calendar: false, rank: 0.5 });
+  }
   while (queue.length && ctx.stats.requestCount < args.budget.maxRequests) {
     // Music research: a page a list names can be queued after many other links, so the next page is chosen by rank
     // and the same page limit is applied when a page is opened, not when it is queued.

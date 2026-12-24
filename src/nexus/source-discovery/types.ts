@@ -79,6 +79,7 @@ export type CrawlStats = {
   pageCount: number;
   bytesRead: number;
   redirects: number;
+  unreadPages?: string[];
   blockedCount: number;
   retries: number;
   warnings: string[];
@@ -204,6 +205,9 @@ export type CrawlInput = {
   listPages?: boolean;
   /** True once the caller no longer holds the work being crawled: no further request or render is started. */
   claimLost?: () => boolean;
+  /** From a read that ran out of time: the pages it did not reach, and the pages it did. */
+  readFirst?: string[];
+  alreadyRead?: string[];
   /**
    * Path-prefix scope (HTTPS URL ending in "/") for a venue page on a multi-property operator website. Every static,
    * rendered, redirected and seeded page must stay under it, apart from operator-shared contact/brochure/terms pages

@@ -66,7 +66,8 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
   const freshnessBucket = Math.floor(now.getTime() / (item.freshness_hours * 3_600_000));
   // A declared organisation type is part of the key, so a result read as something else is never replayed for it.
   const readAs = typeof item.payload.declaredSubjectType === "string" ? `:${item.payload.declaredSubjectType}` : "";
-  const idempotencyKey = uuidFrom(`aire-pipeline:${item.subject_key}:${verifiedSourceUrl}:${extractors.join(",")}:${freshnessBucket}${readAs}`);
+  const part = continuationOf(item);
+  const idempotencyKey = uuidFrom(`aire-pipeline:${item.subject_key}:${verifiedSourceUrl}:${extractors.join(",")}:${freshnessBucket}${readAs}${part ? `:part${part.part}` : ""}`);
   const venueName = typeof item.payload.venueName === "string" && item.payload.venueName.trim() ? item.payload.venueName.trim() : null;
   return {
     contractVersion: CONTRACTS.SOURCE_DISCOVERY_REQUEST,
@@ -96,6 +97,13 @@ export function sourceDiscoveryRequestFor(item: WorkItem, now: Date) {
     createdAt: now.toISOString(),
   };
 }
+
+// A read that ran out of time is continued by the next attempt, as its own part with its own stored result.
+type Continuation = { part: number; unread: string[]; read: string[] };
+const continuationOf = (item: Pick<WorkItem, "checkpoint">): Continuation | null => {
+  const value = item.checkpoint?.continuation as Continuation | undefined;
+  return value && Number.isInteger(value.part) && Array.isArray(value.unread) && Array.isArray(value.read) ? value : null;
+};
 
 // Roster, line-up and release pages are planned only for Nexus research on a source that is not a venue.
 export const readsListPages = (item: Pick<WorkItem, "originating_product" | "subject_entity_type">) =>
@@ -221,17 +229,20 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   const executionKey = sourceDiscoveryExecutionKey(request.idempotencyKey, SOURCE_DISCOVERY_EXECUTION_VERSION, null);
   const resultRef = `nexus_executor_results:${executionKey}`;
   const replayed = sourceDiscoveryReplayable(await deps.resultStore.get(executionKey));
-  await deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed }, leaseSeconds);
+  const continuation = continuationOf(item);
+  const carried = continuation ? { continuation } : {};
+  await deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed, ...carried }, leaseSeconds);
 
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
   let documents: FetchedDocument[] = [];
   // Held until everything found has been registered; each renewal records the stage reached.
-  let stage: Record<string, unknown> = { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed };
+  let stage: Record<string, unknown> = { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed, ...carried };
   const claim = holdLease(
     () => deps.store.checkpoint(item.id, workerId, stage, leaseSeconds),
     leaseSeconds * 1000, deps.heartbeatMs ?? (leaseSeconds * 1000) / 3, deps.longestReadMs ?? LONGEST_HELD_MS,
   );
   const executorOptions = { ...(deps.executorOptions ?? {}), listPages: readsListPages(item), claimLost: claim.stopReading, confirmClaim: claim.confirm,
+    ...(continuation ? { readFirst: continuation.unread, alreadyRead: continuation.read } : {}),
     beforeStore: (stored: SourceResult, pages: FetchedDocument[]) => keepPageFacts(item, deps, stored, resultRef, pages), onDocuments: (fetched: FetchedDocument[]) => { documents = fetched; } };
   let result: ReturnType<typeof validateSourceDiscoveryResult>;
   try {
@@ -251,13 +262,21 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   };
 
   if (result.crawl.status === "COMPLETED" || result.crawl.status === "PARTIAL") {
-    stage = { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef };
+    stage = { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef, ...carried };
     await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
     const events = await registerFirstPartyEvents(item, deps, result, resultRef, expansion, claim);
     const industry = await processIndustry(item, deps, result, resultRef, documents, replayed);
     if (industry && "failed" in industry && industry.failed === PAGE_FACTS_NOT_HELD) {
       return { replayed, expansion, events, industry, outcome: { kind: "HELD", holdReason: "PAGE_FACTS_NOT_HELD", errorCode: PAGE_FACTS_NOT_HELD, resultSummary: { ...summary, expansion, ...(events ? { events } : {}), industry }, usage } };
+    }
+    const unread = result.crawl.unreadPages ?? [];
+    if (unread.length) {
+      // Recorded only after what was read is registered. Never reported as finished: out of attempts, it ends as an error.
+      const read = [...new Set([...(continuation?.read ?? []), ...((result.crawl.evidenceManifest?.pages ?? []) as Array<{ url: string }>).map((page) => page.url)])];
+      stage = { ...stage, continuation: { part: (continuation?.part ?? 1) + 1, unread, read } };
+      await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
+      return { replayed, expansion, events, industry, outcome: { kind: "RETRY", errorCode: "SOURCE_PARTIAL_UNREAD_PAGES", error: `${unread.length} page(s) not read: ${unread.join(" ")}`.slice(0, 1000), usage } };
     }
     const industryFound = Boolean(industry && "mentions" in industry && industry.mentions > 0);
     const evidenceFound = summary.identityFacts + summary.publicContacts + summary.venueFacts + summary.eventCandidates > 0 || industryFound;
