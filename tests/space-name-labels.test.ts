@@ -38,7 +38,7 @@ const read = (html: string) => extractResourcesFromDocuments([{
   url: "https://example-lodge.test/spaces", finalUrl: "https://example-lodge.test/spaces", status: 200, contentType: "text/html",
   body: `<html><head><title>Example Lodge</title></head><body><main>${html}</main></body></html>`,
   sourceHash: "space-name-labels", observedAt: "2026-12-24T00:00:00.000Z",
-} as Parameters<typeof extractResourcesFromDocuments>[0][number]], ["VENUE_FACTS"], "Example Lodge");
+} as unknown as Parameters<typeof extractResourcesFromDocuments>[0][number]], ["VENUE_FACTS"], "Example Lodge");
 const spacesRead = (html: string) => read(html).venueFacts.flatMap((fact) => fact.fieldName === "spaces" ? [String(fact.value)]
   : fact.fieldName === "capacity" && (fact.value as { space: string | null }).space ? [(fact.value as { space: string }).space] : []);
 
