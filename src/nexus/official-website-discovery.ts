@@ -276,8 +276,14 @@ export function assessWebsiteIdentity(input: { venueName: string; country: "GB" 
   const group=assessGroupPropertyPage({venueName:input.venueName,country:input.country,heldAddress:input.heldAddress,pageUrl:input.finalUrl,identityFacts:input.identityFacts,documents:input.documents});
   if(group.applicable && !group.verified && group.reason==='PROPERTY_PAGE_ADDRESS_CONFLICT')
     return {verified:false,state:'REJECTED' as const,reason:'ADDRESS_POSTCODE_CONFLICT',path:null,signals:[] as string[],nameSignal:true};
-  if(group.applicable&&group.verified&&(typeof acceptedScope!=='string'||withinAcceptedSite(input.finalUrl,acceptedScope)))
+  const acceptedAssociation=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true&&f.evidenceRef);
+  if(group.applicable&&group.verified&&(typeof acceptedScope!=='string'||withinAcceptedSite(input.finalUrl,acceptedScope))){
+    // A directory listing publishes the venue's name and postcode exactly as an operator's property page does, so a
+    // page found by search is not accepted on this rule alone: it stays open for review until the operator is shown.
+    if(input.requireOperatedSite&&!acceptedAssociation&&!siteOperatedBySubject(input.venueName,input.finalUrl,input.identityFacts).operated)
+      return {verified:false,state:'UNVERIFIED' as const,reason:'GROUP_PAGE_OPERATOR_NOT_PROVEN',path:null,signals:[] as string[],nameSignal:true};
     return {verified:true,state:'SELECTED' as const,reason:'VERIFIED_DIRECT',path:'DIRECT',signals:group.signals,nameSignal:true,scopeUrl:group.scopeUrl};
+  }
   const acceptedOperator=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true)&&input.context.existingFacts?.some(f=>f.fieldName==='acceptedWebsiteAssociation'&&Boolean((f.value as Record<string,unknown>)?.operatorName));
   const sitePostcodes=input.identityFacts.filter(f=>f.fieldName==='address'&&typeof f.value==='string'&&(typeof acceptedScope!=='string'||!f.sourceUrl||withinAcceptedSite(f.sourceUrl,acceptedScope))).map(f=>postcodeOf(f.value as string,input.country)).filter(Boolean) as string[];
   // A domain that spells every distinctive word of the venue name (wyllyottstheatre.co.uk) is the venue's own.
@@ -310,7 +316,6 @@ export function assessWebsiteIdentity(input: { venueName: string; country: "GB" 
       : { verified: false, state: "REJECTED" as const, reason: "NO_SAME_ENTITY_IDENTITY_EVIDENCE", path: null, signals: [] as string[], nameSignal: false };
   }
   if(typeof acceptedScope==='string'&&!withinAcceptedSite(input.finalUrl,acceptedScope))return {verified:false,state:'UNVERIFIED' as const,reason:'OUTSIDE_ACCEPTED_SITE_SCOPE',path:null,signals:[] as string[],nameSignal:verification.nameSignal};
-  const acceptedAssociation=input.context.existingFacts?.some(f=>f.fieldName==='verifiedWebsiteOriginMatch'&&f.value===true&&f.evidenceRef);
   if (!acceptedAssociation && isGenericVenueName(input.venueName) && !verification.signals.includes('matching property postcode') && !addressCorroborated(input.identityFacts, input.heldAddress, input.country)) {
     return { verified: false, state: "UNVERIFIED" as const, reason: "GENERIC_NAME_REQUIRES_ADDRESS_CORROBORATION", path: null, signals: [] as string[], nameSignal: true };
   }

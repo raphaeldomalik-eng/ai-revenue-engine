@@ -10,12 +10,12 @@ import type {ResearchRequest} from '../src/nexus/contracts.ts';
 // Minimal observations from the frozen 14 December cohort. No network adapters.
 const at='2026-12-14T11:00:00Z';
 const receipt={source:'WEB' as const,query:'fixture',observedAt:at,provider:'serper-google-search'};
-function assess(name:string,locality:string,address:string,url:string,title:string,observed?:string) {
+function assess(name:string,locality:string,address:string,url:string,title:string,observed?:string,searched=true) {
  const identityFacts=[{fieldName:'siteName',value:title,sourceUrl:url},
    ...(observed?[{fieldName:'address',value:observed,sourceUrl:url}]:[])];
  return assessWebsiteIdentity({venueName:name,heldAddress:address,country:'GB',finalUrl:url,
    context:{locality,targetWebsite:url,existingFacts:[{fieldName:'formattedAddress',value:address,evidenceRef:'held'}]},
-   identityFacts,requireOperatedSite:true});
+   identityFacts,requireOperatedSite:searched});
 }
 
 test('Newport profile outranks a similar domain and retains the property, never a brand-wide grant',()=>{
@@ -43,7 +43,9 @@ test('Elgin selects the council deep link and vetoes a contradictory country bef
  assert.equal(assess(name,locality,address,'https://elginlibrary.example/',name).verified,false);
  assert.equal(assess(name,locality,address,url,name,'IV30 1HS, United States').reason,'ADDRESS_COUNTRY_CONFLICT');
  // Synthetic positive and negative controls for a council branch.
- assert.equal(assess(name,locality,address,url,name,address).scopeUrl,url);
+ // Accepted cost of refusing listings: a council's own page found by search waits for review.
+ assert.equal(assess(name,locality,address,url,name,address).reason,'GROUP_PAGE_OPERATOR_NOT_PROVEN');
+ assert.equal(assess(name,locality,address,url,name,address,false).scopeUrl,url);
  assert.equal(assess(name,locality,address,url,name,'Cooper Park, Elgin IV30 2AB').verified,false);
 });
 
