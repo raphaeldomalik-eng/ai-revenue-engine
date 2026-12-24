@@ -58,7 +58,7 @@ export function thinPageIsFinal(seenBefore: unknown, attempts: number, maxAttemp
 
 
 /** What the receipt keeps about how much of the site was read. No crawl status gives no mark: that visit is unknown, never complete. */
-export function visitMark(crawl:{status?:string;warnings?:string[];unreadPages?:string[];disposition?:{code?:string;category?:string};unreadByKind?:Record<string,number>}|null|undefined):{crawlStatus?:string;incompleteReason?:string;unreadByKind?:Record<string,number>}{
+export function visitMark(crawl:{status?:string;warnings?:string[];unreadPages?:string[];disposition?:{code?:string|null;category?:string};unreadByKind?:Record<string,number>}|null|undefined):{crawlStatus?:string;incompleteReason?:string;unreadByKind?:Record<string,number>}{
   if(!crawl?.status)return {};
   const unread=crawl.unreadByKind?{unreadByKind:crawl.unreadByKind}:{};
   if(crawl.status==='COMPLETED')return {crawlStatus:crawl.status,...unread};

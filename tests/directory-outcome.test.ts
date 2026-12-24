@@ -111,7 +111,7 @@ test('a database that does not answer ends the outcome request with a refusal to
 
 test('after a dead attempt is released and its receipt overwritten, its key still reads NOT_STORED',async()=>{
  const h=harness();
- const answer=async(rows:ReturnType<typeof receipt>[])=>{const value=await(await outcome(h.options.store,request(),async()=>rows)).json();return [value.outcome,value.reason];};
+ const answer=async(rows:any[])=>{const value=await(await outcome(h.options.store,request(),async()=>rows)).json();return [value.outcome,value.reason];};
  // What the reservation function leaves behind: same row and times of reservation, state RETRYABLE, request count unknown, never completed.
  const released={...receipt('RETRYABLE',now,now-1),nextAttemptAt:new Date(now+86_400_000).toISOString()};
  assert.deepEqual(await answer([released]),['NOT_STORED','ATTEMPT_ENDED_WITHOUT_RESULT']);

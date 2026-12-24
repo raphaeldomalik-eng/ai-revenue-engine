@@ -144,7 +144,7 @@ test('a replay closes the receipt its own send left open, and no other',async()=
   // Another send's open receipt is left alone.
   assert.equal((await handleContinuousDirectoryRequest(request(),opts(record,async()=>({reservationKey:'f'.repeat(64),day:taken.day})))).status,200);
   assert.equal((await handleContinuousDirectoryRequest(request({attempts:1}),opts(record,async()=>({reservationKey:taken.reservationKey,day:taken.day})))).status,200);
-  assert.deepEqual(done,[]);
+  assert.equal(done.length,0);
   // The same send closes its own, with what the stored result says.
   const again=await handleContinuousDirectoryRequest(request(),opts(record,async()=>({reservationKey:taken.reservationKey,day:taken.day})));
   assert.equal(again.status,200);assert.equal(done.length,1);

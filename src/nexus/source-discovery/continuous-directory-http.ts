@@ -69,7 +69,7 @@ export async function handleContinuousDirectoryRequest(request:Request,options:C
    if(open){
     const reservation=reservationFor(item,options.policy,options.approvedPolicyHash,open.day);
     if(reservation.reservationKey===open.reservationKey){
-     const visit={requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,failureCode:result.crawl.disposition?.code,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,...visitMark(result.crawl)};
+     const visit={requestCount:result.crawl.requestCount,costUsd:0,status:result.crawl.status,retryable:result.crawl.retryable,failureCode:result.crawl.disposition?.code??undefined,nextAttemptAt:result.crawl.disposition?.retryNotBefore??undefined,...visitMark(result.crawl)};
      const {state,nextRetryAt}=settlement(visit,item.attempts,options.policy.retryBackoffHours,now);
      await options.ledger.complete({...reservation,state,requestCount:visit.requestCount,costUsd:0,nextAttemptAt:nextRetryAt,resultRef:input.discoveryRequestId,...(visit.failureCode?{error:visit.failureCode}:{}),...incompleteness(visit)});
     }
