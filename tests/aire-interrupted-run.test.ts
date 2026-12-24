@@ -1,6 +1,7 @@
 // A run can die after any database write. Invented booking agency: three gigs and a roster.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { crawlVerifiedSource } from "../src/nexus/source-discovery/crawler.ts";
 import { createPreviewDatabase } from "../scripts/lead-preview/database.ts";
 import { DiscoveryStore } from "../src/discovery/store.ts";
 import { IndustryStore } from "../src/industry/store.ts";
@@ -290,4 +291,51 @@ test("a source known only by a web address or a menu label takes the name its pa
   const rows = (await db.query<any>("select label, aliases from aire_industry_entity")).rows;
   assert.deepEqual(rows, [{ label: "Lantern Booking Agency", aliases: [] }]);
   await db.close();
+});
+
+test("a continued read takes a calendar feed left unread, before or after the cut, as a feed", async () => {
+  const feed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nSUMMARY:Invented night\r\nDTSTART:20270301T200000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+  const withFeed = home.replace("</body>", `<a href="/events.ics">Calendar</a></body>`);
+  assert.notEqual(withFeed, home);
+  for (const slowPath of ["/", "/events.ics"]) {
+    const db = await createPreviewDatabase();
+    await db.query("select set_config('app.preview_role','service_role',false)");
+    await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+    const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+    const store = new PipelineStore(rpc), resultStore = new InMemoryNexusResultStore();
+    let slow = true;
+    const fetchImpl = async (input: RequestInfo | URL) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === "/robots.txt") return new Response("", { status: 404 });
+      // The time runs out while this one is fetched.
+      if (pathname === slowPath && slow) { slow = false; await new Promise((done) => setTimeout(done, 1500)); }
+      if (pathname === "/events.ics") return new Response(feed, { headers: { "content-type": "text/calendar" } });
+      return pathname === "/" || pathname === "/roster" ? new Response(pathname === "/" ? withFeed : roster, { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+    };
+    await intakeObservation({ idempotencyKey: "feed-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Lantern Booking Agency",
+      externalRefs: [], sourceUrl: "https://lantern-agency.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["BOOKING_AGENCY"], marketScope: "GB" }, store);
+    await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"BOOKING_AGENCY"}'::jsonb`);
+    const run = (longestReadMs?: number) => runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore, workerId: "feed-worker", batchSize: 1, maxBatches: 1, longestReadMs,
+      executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+    const item = async () => (await db.query<any>("select state, last_error_code, last_error from aire_pipeline_work_item where subject_label = 'Lantern Booking Agency'")).rows[0];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await run(attempt === 0 ? 1000 : undefined);
+      await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+    }
+    const ended = await item();
+    assert.equal(ended.state, "SUCCEEDED", `${slowPath}: ${JSON.stringify(ended)}`);
+    await db.close();
+  }
+});
+
+test("a browser render left out for lack of time is recorded as not read", async () => {
+  const shell = `<html><head><title>Lantern Hall</title></head><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/static/js/main.abc123.js"></script></body></html>`;
+  let lost = false, rendered = 0;
+  const crawl = await crawlVerifiedSource({ verifiedUrl: "https://lantern-hall.example/", requestedExtractors: ["IDENTITY"], budget: { maxPages: 2, maxRequests: 6, maxBytesPerResponse: 1_000_000, maxRedirects: 2, maxRetries: 0, timeoutMs: 8000, minRequestDelayMs: 0 },
+    claimLost: () => lost, renderAdapter: { render: async () => { rendered += 1; return { finalUrl: "https://lantern-hall.example/", html: shell }; } } as any,
+    fetchImpl: async (input: RequestInfo | URL) => { const { pathname } = new URL(String(input)); if (pathname === "/robots.txt") return new Response("", { status: 404 }); lost = true; return new Response(shell, { headers: { "content-type": "text/html" } }); },
+    resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} });
+  assert.equal(rendered, 0);
+  assert.deepEqual(crawl.stats.unreadPages, ["https://lantern-hall.example/"]);
+  assert.equal(crawl.stats.status, "PARTIAL");
 });

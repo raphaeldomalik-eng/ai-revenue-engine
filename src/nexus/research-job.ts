@@ -196,7 +196,8 @@ const n = (value: unknown) => (typeof value === "number" && Number.isFinite(valu
 export function researchJobResult(jobKey: string, tree: JobTree) {
   const visits = tree.items.filter((w) => w.state in VISIT_OUTCOME).map((w) => {
     const summary = w.result_summary ?? {};
-    const code = w.last_error_code ?? (summary.crawlStatus as string | undefined) ?? w.state;
+    // An error code left by an earlier attempt is not the outcome of work that ended well.
+    const code = (w.state === "DEAD" ? w.last_error_code : null) ?? (summary.crawlStatus as string | undefined) ?? w.state;
     const restricted = /ROBOTS|BLOCKED|FORBIDDEN|RESTRICT/i.test(String(code));
     const industry = (summary.industry ?? {}) as Record<string, unknown>;
     const events = (summary.events ?? {}) as Record<string, unknown>;

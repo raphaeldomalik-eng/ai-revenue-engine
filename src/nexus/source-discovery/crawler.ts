@@ -599,7 +599,15 @@ async function completeStaticRetrieval(ctx: Ctx, document: FetchedDocument, rend
   if ((!assessment.shell || hydrationAdequate) && !needsTourWidgetRender) return enriched;
   const adapter = ctx.input.renderAdapter;
   const policy = ctx.input.renderPolicy ?? DEFAULT_RENDER_POLICY;
-  if (ctx.input.claimLost?.()) return enriched;
+  if (ctx.input.claimLost?.()) {
+    // A render that would have run is left to do, so the read is partial and not complete.
+    if (adapter && renderedSoFar.count < policy.maxRenderedPages) {
+      (ctx.stats.unreadPages ??= []).push(document.url);
+      if (ctx.stats.status === "COMPLETED") ctx.stats.status = "PARTIAL";
+      ctx.stats.warnings.push(`The time allowed for this read ran out; ${document.url} was not rendered.`);
+    }
+    return enriched;
+  }
   if (!adapter || renderedSoFar.count >= policy.maxRenderedPages || ctx.stats.requestCount >= ctx.budget.maxRequests) {
     ctx.obs.renderNeededButUnavailable.push(document.url);
     ctx.stats.warnings.push(adapter
@@ -707,8 +715,11 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
   for (const url of args.alreadyRead ?? []) queuedPages.add(url);
   for (const url of args.readFirst ?? []) {
     if (url === verifiedUrl || !ctx.site.admitUrl(url, verifiedUrl)) continue;
-    queuedPages.add(url);
-    queue.push({ url, calendar: false, rank: 0.5 });
+    // A feed left unread is still a feed: it is never counted as a page.
+    const calendar = ICS_URL.test(url);
+    if (calendar) queuedCalendars.add(url);
+    else queuedPages.add(url);
+    queue.push({ url, calendar, rank: calendar ? 5 : 0.5 });
   }
   while (queue.length && ctx.stats.requestCount < args.budget.maxRequests) {
     // Music research: a page a list names can be queued after many other links, so the next page is chosen by rank
@@ -740,7 +751,7 @@ async function legacyLinkFollowing(ctx: Ctx, args: CrawlInput, verifiedUrl: stri
       if (!item.calendar) document = await completeStaticRetrieval(ctx, document, rendered);
       documents.push(document);
       ctx.stats.bytesRead += document.bytes;
-      if (item.calendar) continue;
+      if (item.calendar || document.kind === "CALENDAR") continue;
       ctx.stats.pageCount += 1;
       if (document.kind === "PDF") { ctx.obs.pdfDocuments += 1; continue; }
       if (document.retrieval !== "RENDERED") ctx.obs.staticPages += 1;
