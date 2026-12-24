@@ -182,3 +182,35 @@ test("a read cut off by time is stored as partial and the next attempt reads the
   assert.equal((await db.query("select 1 from aire_discovery_event")).rows.length, 3);
   await db.close();
 });
+
+test("a page with almost no content is looked at again after a day and then ends, neither success nor error", async () => {
+  const db = await createPreviewDatabase();
+  await db.query("select set_config('app.preview_role','service_role',false)");
+  await db.exec("update aire_pipeline_control set paused = false, max_active_leases = 10");
+  const rpc = sqlRpc((sql, params) => db.query(sql, params) as any);
+  const store = new PipelineStore(rpc), resultStore = new InMemoryNexusResultStore();
+  let visits = 0;
+  const fetchImpl = async (input: RequestInfo | URL) => {
+    if (new URL(String(input)).pathname !== "/") return new Response("", { status: 404 });
+    visits += 1;
+    return new Response(`<html><head><title>Quiet Lamp</title></head><body><a href="https://instagram.com/quietlamp">Instagram</a></body></html>`, { headers: { "content-type": "text/html" } });
+  };
+  await intakeObservation({ idempotencyKey: "thin-page-seed", originatingProduct: "prestige_nexus", observationKind: "SOURCE_URL", subjectEntityType: "ORGANISATION", subjectLabel: "Quiet Lamp",
+    externalRefs: [], sourceUrl: "https://quiet-lamp.example/", sourceClass: "OFFICIAL_FIRST_PARTY_PAGE", evidenceRefs: ["seed:one"], roles: ["RECORD_LABEL"], marketScope: "GB" }, store);
+  await db.exec(`update aire_pipeline_work_item set payload = payload || '{"declaredSubjectType":"RECORD_LABEL"}'::jsonb`);
+  const run = () => runPipelineWorker({ store, discovery: new DiscoveryStore(rpc), industry: new IndustryStore(rpc), resultStore, workerId: "thin-page-worker", batchSize: 1, maxBatches: 1,
+    executorOptions: { fetchImpl, resolveHost: async () => [{ address: "1.1.1.1", family: 4 }], sleep: async () => {} } });
+  const item = async () => (await db.query<any>("select state, last_error_code, result_summary->>'reason' as reason, extract(epoch from (available_at - now())) / 3600 as hours from aire_pipeline_work_item where subject_label = 'Quiet Lamp'")).rows[0];
+  await run();
+  const first = await item();
+  assert.equal(first.state, "QUEUED");
+  assert.equal(first.last_error_code, "THIN_PAGE");
+  assert.ok(Number(first.hours) > 23, String(first.hours));
+  await db.exec("update aire_pipeline_work_item set available_at = now() where state = 'QUEUED'");
+  await run();
+  const second = await item();
+  assert.equal(second.state, "NO_FURTHER_ACTION");
+  assert.equal(second.reason, "PAGE_HAS_ALMOST_NO_CONTENT");
+  assert.equal(visits, 2);
+  await db.close();
+});

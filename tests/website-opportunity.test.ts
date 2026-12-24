@@ -6,7 +6,7 @@ import { CONTRACTS, validateSourceDiscoveryResult } from "../src/nexus/contracts
 import { assessWebsiteOpportunity } from "../src/nexus/source-discovery/website-opportunity.ts";
 import type { FetchedDocument } from "../src/nexus/source-discovery/types.ts";
 
-const html = "<html><head><title>Example Venue</title></head><body><h1>Example Venue</h1><p>A local venue hosting events and conferences with meeting rooms and catering.</p></body></html>";
+const html = "<html><head><title>Example Venue</title></head><body><h1>Example Venue</h1><p>A local venue hosting events and conferences with meeting rooms and catering. The house has two rooms, a bar and a courtyard, with level access from the street, a hearing loop, parking behind the building and a box office open on weekday afternoons for anyone who prefers to call in.</p></body></html>";
 const budget = { maxPages: 1, maxRequests: 2, maxBytesPerResponse: 100000, maxRedirects: 0, maxRetries: 0, timeoutMs: 1000, minRequestDelayMs: 0 };
 const resolver = async () => [{ address: "93.184.216.34", family: 4 }];
 function fixture() {

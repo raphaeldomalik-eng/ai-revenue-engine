@@ -230,7 +230,8 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
   const resultRef = `nexus_executor_results:${executionKey}`;
   const replayed = sourceDiscoveryReplayable(await deps.resultStore.get(executionKey));
   const continuation = continuationOf(item);
-  const carried = continuation ? { continuation } : {};
+  const seenThin = item.checkpoint?.thinPage === true;
+  const carried = { ...(continuation ? { continuation } : {}), ...(seenThin ? { thinPage: true } : {}) };
   await deps.store.checkpoint(item.id, workerId, { stage: "SOURCE_DISCOVERY_STARTED", executionKey, replayed, ...carried }, leaseSeconds);
 
   const execute = deps.executeSourceDiscovery ?? executeSourceDiscoveryRequest;
@@ -261,7 +262,14 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
     warnings: result.crawl.warnings.slice(0, 5),
   };
 
-  if (result.crawl.status === "COMPLETED" || result.crawl.status === "PARTIAL") {
+  const read = result.crawl.status === "COMPLETED" || result.crawl.status === "PARTIAL";
+  // A page with almost no content is neither success nor error until it has been looked at again, a day later.
+  const thin = read && (result.crawl.disposition as { code?: string } | undefined)?.code === "THIN_PAGE";
+  if (thin && !seenThin && item.attempt_count < item.max_attempts) {
+    await deps.store.checkpoint(item.id, workerId, { ...stage, thinPage: true }, leaseSeconds);
+    return { replayed, outcome: { kind: "RETRY", errorCode: "THIN_PAGE", error: "The page has almost no content; it is looked at once more after a day.", retryNotBefore: new Date(now.getTime() + 24 * 3_600_000).toISOString(), usage } };
+  }
+  if (read) {
     stage = { stage: "SOURCE_DISCOVERY_RESULT_STORED", executionKey, resultRef, ...carried };
     await deps.store.checkpoint(item.id, workerId, stage, leaseSeconds);
     const expansion = await expandFromDiscoveryResult({ store: deps.store, item, discoveryResult: result, resultRef });
@@ -285,7 +293,7 @@ async function runSourceDiscovery(item: WorkItem, deps: WorkerDeps, workerId: st
       expansion,
       events,
       industry,
-      outcome: { kind: evidenceFound || expansion.routed > 0 ? "SUCCEEDED" : "NO_FURTHER_ACTION", resultRef, resultSummary: { ...summary, expansion, ...(events ? { events } : {}), ...(industry ? { industry } : {}) }, usage },
+      outcome: { kind: !thin && (evidenceFound || expansion.routed > 0) ? "SUCCEEDED" : "NO_FURTHER_ACTION", resultRef, resultSummary: { ...summary, ...(thin ? { reason: "PAGE_HAS_ALMOST_NO_CONTENT" } : {}), expansion, ...(events ? { events } : {}), ...(industry ? { industry } : {}) }, usage },
     };
   }
   const warning = result.crawl.warnings[0] ?? `Source discovery ${result.crawl.status.toLowerCase()}.`;

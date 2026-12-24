@@ -199,14 +199,6 @@ async function terminalSnapshot(ctx: Ctx, url: string): Promise<ResponseSnapshot
 // Statuses that say "not now": a time-out, too many requests and every server-side error, the 52x range included.
 const isTemporaryStatus = (status: number) => status === 408 || status === 429 || status >= 500;
 
-// Only a clear sign: the title or main heading is a maintenance notice, and the page holds little else.
-const NOTICE = /^\W*(?:(?:this |our )?(?:web)?site (?:is )?(?:currently )?(?:(?:down|closed|unavailable|offline) for (?:scheduled )?maintenance|under maintenance)|(?:(?:we are|we.re) )?(?:currently )?(?:down for|under|undergoing) (?:scheduled )?maintenance|(?:scheduled )?maintenance(?: mode)?)\W*$/i;
-function isMaintenanceNotice(html: string): boolean {
-  if (html.length > 20_000 || (html.match(/<a\s[^>]*href=/gi)?.length ?? 0) > 1) return false;
-  const headings = ["title", "h1"].map((tag) => visibleText(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "i").exec(html)?.[1] ?? "").trim());
-  return headings.some((text) => NOTICE.test(text.split(/\s+[-–|]\s+/)[0]!)) && visibleText(html).length < 400;
-}
-
 async function retainTerminalSnapshot(ctx: Ctx, url: string, snapshot: ResponseSnapshot): Promise<ResponseSnapshot> {
   if (snapshot.status === 404 || snapshot.status === 410) {
     try { await ctx.input.terminalUrlHistory?.set({ url, status: snapshot.status, observedAt: ctx.now().toISOString(), source: "DIRECT_HTTP_RESPONSE" }); }
@@ -509,7 +501,6 @@ async function fetchResource(ctx: Ctx, url: string, mode: FetchMode): Promise<{ 
     if (!decision.kind) throw new ContentSkipped(decision.reason);
     if (decoded.bytes.length > ceiling) throw new ContentSkipped(`${decision.kind} body exceeded its size limit.`);
     if (decision.kind === "HTML") {
-      if (isMaintenanceNotice(decodeText(decoded.bytes, decoded.headers.get("content-type")))) throw new CrawlRefusal(`Maintenance page from ${current}`, "RETRYABLE");
       // A refresh stub is navigation, not evidence that the venue has no email.
       // Use exactly the HTTP redirect path; every next request still checks
       // robots, pinned public DNS, batch hosts, delays and the HTTP ceiling.
@@ -1263,6 +1254,25 @@ export async function crawlVerifiedSource(args: CrawlInput): Promise<CrawlOutput
 /** Established ranked link-following is kept whenever no requested profile asks for gap planning (e.g. EVENTS-only). */
 function gapPlanned(profiles: ExtractorProfile[]) {
   return profiles.some((profile) => profile.strategy === "GAP_PLANNED");
+}
+
+/**
+ * Almost no text, and nothing stated besides a name, social links or a logo. Judged by how the page is built, never by
+ * its words: a maintenance notice, a parked shell and a very small site look alike until it is looked at again.
+ */
+export function isThinPage(document: FetchedDocument): boolean {
+  if (document.kind === "PDF") return false;
+  const body = `${document.body}${document.derivedMarkup ?? ""}`;
+  if (visibleText(body).trim().length >= 200) return false;
+  // Content held elsewhere, or a way to reach someone.
+  if (/<(?:iframe|frame|form)\b|http-equiv=["']?refresh|href=["']\s*(?:mailto|tel):/i.test(body)) return false;
+  const own = new URL(document.url);
+  const ownPage = hrefTags(body).some((link) => {
+    try { const url = new URL(link.attrs.href ?? "", own); return url.origin === own.origin && url.pathname !== own.pathname; } catch { return false; }
+  });
+  if (ownPage || readListedNames({ url: document.url, body }).length) return false;
+  const found = extractFromFetchedDocuments([document], ["IDENTITY", "PUBLIC_CONTACT", "EVENTS", "VENUE_FACTS"]);
+  return !found.eventCandidates.length && !found.publicContacts.length && !found.venueFacts.length && !found.identityFacts.some((fact) => fact.fieldName === "address");
 }
 
 export function extractFromFetchedDocuments(documents: FetchedDocument[], requestedExtractors: SourceExtractor[], venueName = "") {

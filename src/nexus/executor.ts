@@ -10,7 +10,7 @@ import { getGooglePlaceDetails, searchGooglePlaces, type GooglePlacesDetailsInpu
 import { createInMemoryGooglePlacesEvidenceStore, type GooglePlacesCallTelemetry, type GooglePlacesEvidenceStore } from "../ai-sales-team/google-places-evidence.ts";
 import { researchCompany } from "../ai-sales-team/research.ts";
 import { CONTRACTS, officialWebsiteDetailsAuthorization, type ProviderAllowance, type ResearchContext as ContractResearchContext, type ResearchRequest, type SourceDiscoveryRequest, type SourceExtractor, validateResearchRequest, validateResearchResult, validateSourceDiscoveryRequest, validateSourceDiscoveryResult } from "./contracts.ts";
-import { crawlVerifiedSource, extractFromFetchedDocuments, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
+import { crawlVerifiedSource, extractFromFetchedDocuments, isThinPage, type CrawlBudget, type CrawlObservability, type FetchLike, type ResolveHost } from "./source-discovery/crawler.ts";
 import { deriveEmailAcquisitionOutcome } from "./source-discovery/email-outcome.ts";
 import { acceptVenueEmail, candidateRejection } from "./venue-email.ts";
 import { selectVenueProfile } from "./source-discovery/venue/profile-synthesis.ts";
@@ -343,7 +343,8 @@ export async function executeSourceDiscoveryRequest(input: unknown, options: Sou
   }
   const warnings = boundCrawlWarnings([...crawl.stats.warnings, ...extracted.warnings]);
   const crawlStatus = crawl.stats.status === "COMPLETED" && warnings.length ? "PARTIAL" : crawl.stats.status;
-  const disposition = classifyCrawlDisposition(crawl,{identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
+  const thinPage = !rejectedSource && crawl.documents.length === 1 && isThinPage(crawl.documents[0]!);
+  const disposition = classifyCrawlDisposition(crawl,{thinPage,identityVerified:!rejectedSource,contactAccepted:emailGoal?publicContacts.some(c=>c.type==="EMAIL"&&!c.reviewRequired):undefined});
   const unreadPages = [...new Set(crawl.stats.unreadPages ?? [])].slice(0, 100);
   const retryable = disposition.retryable || unreadPages.length > 0;
   const emailFound = emailGoal && publicContacts.some((contact) => contact.type === "EMAIL" && !contact.reviewRequired);

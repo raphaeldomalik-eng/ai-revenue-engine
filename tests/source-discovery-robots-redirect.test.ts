@@ -32,7 +32,7 @@ function discovery(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function page(body = "<html><title>Example Venue</title></html>") {
+function page(body = "<html><title>Example Venue</title><body><p>The house has two rooms, a bar and a courtyard, with level access from the street, a hearing loop, parking behind the building and a box office open on weekday afternoons for anyone who prefers to call in.</p></body></html>") {
   return new Response(body, { status: 200, headers: { "content-type": "text/html" } });
 }
 
