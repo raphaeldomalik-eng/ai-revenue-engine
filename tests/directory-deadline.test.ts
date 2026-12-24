@@ -148,3 +148,9 @@ test('through the contact route: the second, thin-page write of a visit is not b
  assert.equal(done.length,1);assert.equal(done[0].error,'DEADLINE_EXCEEDED');assert.equal(done[0].state,'RETRYABLE');
  }finally{if(old===undefined)delete process.env.VERCEL_ENV;else process.env.VERCEL_ENV=old;}
 });
+
+test('work that fails for another reason after the deadline counts as past it, unless its result was being written',async()=>{
+ const late=async()=>{await Promise.resolve();const until=Date.now()+60;while(Date.now()<until){/* a slow parse that then fails */}throw Error('OTHER_FAILURE');};
+ await assert.rejects(()=>withinDeadline(late(),Date.now()+20),/DEADLINE_EXCEEDED/);
+ await assert.rejects(()=>withinDeadline(late(),Date.now()+20,()=>true),/OTHER_FAILURE/);
+});

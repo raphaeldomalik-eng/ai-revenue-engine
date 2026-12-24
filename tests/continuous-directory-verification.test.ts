@@ -228,3 +228,11 @@ test('a bare maintenance page is looked at once more, then has almost no content
  assert.ok(!second.result.researchErrors?.some((e:{retryable:boolean})=>e.retryable),JSON.stringify(second.result.researchErrors));assert.equal(pages,2);
  assert.ok(h.counts().states.includes('QUARANTINED'));
 });
+
+test('closing a lost receipt from the cached result keeps how much of the site was read',async()=>{
+  const h=harness(),closed:any[]=[];let lost=true;const complete=h.options.ledger.complete;
+  h.options.ledger.complete=async r=>{if(lost){lost=false;throw Error('LOST_DATABASE_ACK')}closed.push(r);await complete(r)};
+  await handleDirectoryVerificationRequest(request(),h.options);
+  assert.equal((await handleDirectoryVerificationRequest(request(),h.options)).status,200);
+  assert.equal(closed.length,1);assert.equal(typeof closed[0].crawlStatus,'string',JSON.stringify(closed[0]));assert.equal(typeof closed[0].incomplete,'boolean');
+});
