@@ -39,7 +39,7 @@ test('first-pass verification retains actual HTTP/page and contact observations 
  const h=harness();let saved:any;const set=h.options.store.set.bind(h.options.store);h.options.store.set=async(k,v)=>{saved=v;await set(k,v)};
  await handleDirectoryVerificationRequest(request(),h.options);
  assert(saved.directoryCrawlReceipt);assert(saved.directoryCrawlReceipt.contentCoverage.fields.description);assert(saved.directoryCrawlReceipt.contentCoverage.gaps.includes('wifi'));assert(saved.directoryCrawlReceipt.evidenceManifest.requests.some((r:any)=>r.status===200));
- assert(saved.directoryCrawlReceipt.evidenceManifest.pages.length>0);assert(Array.isArray(saved.directoryCrawlReceipt.contactObservations));
+ assert(saved.directoryCrawlReceipt.evidenceManifest.pages.length>0);assert(Array.isArray(saved.directoryCrawlReceipt.contactObservations));assert(saved.directoryDecidingEvidence.keepUntil);assert(saved.directoryDecidingEvidence.pages.length>0);assert.doesNotMatch(JSON.stringify(saved.directoryDecidingEvidence),/@/);
  const before=h.counts().requests;await handleDirectoryVerificationRequest(request(),h.options);assert.equal(h.counts().requests,before);
 });
 

@@ -12,6 +12,7 @@ import {boundCrawlWarnings,boundStoredCrawlWarnings,executeResearchRequest,InMem
 import {createPublicWebProvider,withVerifiedNexusOrigin} from '../public-web.ts';
 import {assessWebsiteIdentity,candidateRejection} from '../official-website-discovery.ts';
 import {cleanVenueName} from '../search/discovery-ladder.ts';
+import {decidingEvidence} from './deciding-evidence.ts';
 import {visibleText} from './html.ts';
 import {withoutVisitorText} from './extractors/address-safety.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
@@ -225,7 +226,8 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    const crawl=observation.crawl as CrawlOutput|null;
    if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
    // The independent corpus was sealed before extraction/identity acceptance in onCrawl.
-    await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt});
+    await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt,
+      directoryDecidingEvidence:decidingEvidence({venueName:research.targetName!,country:context.country,observedAt:now,documents:crawl.documents,identityFacts:extractFromFetchedDocuments(crawl.documents,['IDENTITY'],research.targetName!).identityFacts})});
    const retryable=retryableProviderFailure(result);
    return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code,...visitMark(crawlReceipt as Parameters<typeof visitMark>[0])};
   },now,options.deadlineAt,()=>underway);
