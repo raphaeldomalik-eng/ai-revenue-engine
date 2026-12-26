@@ -70,6 +70,8 @@ export type SourceProfile = {
   /** Set with `listed`: what the source is called, and which reader read the names. */
   listedBy?: string;
   listedVersion?: string;
+  /** When the pages that held the names were read: the read time of the result, never the time of storing. */
+  listedReadAt?: string;
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };

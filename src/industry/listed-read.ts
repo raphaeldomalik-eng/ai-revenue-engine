@@ -14,7 +14,9 @@ export type ListedReader = (storedBefore: string) => Promise<StoredListing[]>;
 
 export type ListedItem = {
   id: string; listType: ListKind; source: { key: string; name: string; roles: string[] }; pageUrl: string; observedAt: string;
-  extractionVersion: string; edition: null; complete: false; truncated: boolean; entries: Array<{ key: string; name: string; url: string | null }>;
+  extractionVersion: string; edition: null;
+  /** A list is only served when it holds names; AIRE keeps no record that would confirm an empty or unreadable one. */
+  state: "NAMES"; complete: false; truncated: boolean; entries: Array<{ key: string; name: string; url: string | null }>;
 };
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -28,8 +30,10 @@ const nameKey = (name: string) => name.normalize("NFKC").toLowerCase().replace(/
 /** Every list once, from its latest reading, in id order. */
 export function listedItems(rows: StoredListing[]): ListedItem[] {
   const lists = new Map<string, ListedItem>();
-  for (const { source, storedAt } of [...rows].sort((a, b) => Date.parse(a.storedAt) - Date.parse(b.storedAt))) {
+  for (const { source, storedAt } of [...rows].sort((a, b) => Date.parse(a.source.listedReadAt ?? "") - Date.parse(b.source.listedReadAt ?? "") || Date.parse(a.storedAt) - Date.parse(b.storedAt))) {
     const read = new Map<string, ListedItem>();
+    const readAt = Date.parse(source.listedReadAt ?? "");
+    if (Number.isNaN(readAt)) continue;
     for (const listed of source.listed ?? []) {
       const pageUrl = web(listed.sourceUrl), name = listed.name.trim();
       // No contact value is served: a name that reads as an address is left out.
@@ -40,8 +44,8 @@ export function listedItems(rows: StoredListing[]): ListedItem[] {
       if (!item) {
         item = {
           id, listType: listed.kind, source: { key, name: (source.listedBy?.trim() || key).slice(0, 200), roles: [...source.roles].sort() },
-          pageUrl, observedAt: new Date(storedAt).toISOString(), extractionVersion: source.listedVersion ?? LISTED_NAMES_VERSION,
-          edition: null, complete: false, truncated: Boolean(source.listedDropped), entries: [],
+          pageUrl, observedAt: new Date(readAt).toISOString(), extractionVersion: source.listedVersion ?? LISTED_NAMES_VERSION,
+          edition: null, state: "NAMES", complete: false, truncated: Boolean(source.listedDropped), entries: [],
         };
         read.set(id, item);
       }

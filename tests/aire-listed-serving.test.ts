@@ -28,6 +28,10 @@ test("a source's list is served whole, with stable ids, and only when it can be 
   assert.deepEqual(again.entries.map((entry) => entry.key), list.entries.map((entry) => entry.key));
   assert.equal(listedPage(stored, null, 100).snapshot, page.snapshot);
   assert.equal(listedPage(stored, list.id, 100).items.length, 0);
+  // Dated by when the pages were read: storing it again later does not move the date, and one without a read time is not served.
+  assert.deepEqual([list.state, list.observedAt, again.observedAt], ["NAMES", "2026-12-04T10:00:00.000Z", "2026-12-04T10:00:00.000Z"]);
+  const undated = source(); delete undated.listedReadAt;
+  assert.equal(listedPage([{ source: undated, storedAt: "2026-12-10T10:00:00.000Z" }], null, 100).total, 0);
 
   const secret = "test-secret", now = Date.parse("2026-12-05T00:00:00.000Z");
   const ask = () => {

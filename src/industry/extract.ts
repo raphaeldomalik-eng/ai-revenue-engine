@@ -510,7 +510,7 @@ export function extractIndustryMentions(params: {
   let room = RETAINED_EXTRACTION_ROOM - JSON.stringify({ source: { ...profile, listedBy, listedVersion: LISTED_NAMES_VERSION }, mentions, truncated }, null, 1).length;
   const listed = read.slice(0, MAX_LISTED_NAMES).filter((item) => (room -= JSON.stringify(item, null, 1).length + 8) >= 0);
   const listedDropped = read.length - listed.length;
-  return { source: { ...profile, ...(listed.length ? { listed, listedBy, listedVersion: LISTED_NAMES_VERSION } : {}), ...(listedDropped ? { listedDropped } : {}) }, mentions, truncated };
+  return { source: { ...profile, ...(listed.length ? { listed, listedBy, listedVersion: LISTED_NAMES_VERSION, listedReadAt: params.observedAt } : {}), ...(listedDropped ? { listedDropped } : {}) }, mentions, truncated };
 }
 
 // The table refuses an extraction over 200,000 characters.
