@@ -68,8 +68,8 @@ export type RenderServerOptions={
  onTimeout?:()=>void|Promise<void>;
  browserStats?:()=>BrowserStats;
  /** Test seams; default to the shared route handlers and host probes. */
- handle?:(request:Request,env:DirectoryExecuteEnv,sourceDiscoveryOptions:SourceDiscoveryExecutorOptions)=>Promise<Response>;
- handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter)=>Promise<Response>;
+ handle?:(request:Request,env:DirectoryExecuteEnv,sourceDiscoveryOptions:SourceDiscoveryExecutorOptions,deadlineAt:number)=>Promise<Response>;
+ handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter,deadlineAt:number)=>Promise<Response>;
  handleResearchJob?:(request:Request,env:EnvLike,renderAdapter:RenderAdapter)=>Promise<Response>;
  handleOutcome?:(request:Request,env:EnvLike)=>Promise<Response>;
  diskFreeMb?:()=>number|null;
@@ -129,8 +129,8 @@ const TIMED_OUT=Symbol('timeout');
 export function createDirectoryRenderServer(options:RenderServerOptions):Server{
  const limit=options.maxBodyBytes??NEXUS_MAX_BODY_BYTES;
  const timeoutMs=options.requestTimeoutMs??DEFAULT_REQUEST_TIMEOUT_MS;
- const handleExecute=options.handle??((request,env,sourceDiscoveryOptions)=>handleDirectoryExecute(request,env,{sourceDiscoveryOptions}));
- const handleVerify=options.handleVerify??((request,env,renderAdapter)=>handleDirectoryVerify(request,env,{renderAdapter}));
+ const handleExecute=options.handle??((request,env,sourceDiscoveryOptions,deadlineAt)=>handleDirectoryExecute(request,env,{sourceDiscoveryOptions,deadlineAt}));
+ const handleVerify=options.handleVerify??((request,env,renderAdapter,deadlineAt)=>handleDirectoryVerify(request,env,{renderAdapter,deadlineAt}));
  const handleResearchJob=options.handleResearchJob??((request,env,renderAdapter)=>{
   const enabled=env.AIRE_NEXUS_RESEARCH_JOB_ENABLED?.trim()==='true';
   const secret=env.NEXUS_HMAC_SECRET?.trim()??'';
@@ -192,9 +192,9 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    for(const name of ['content-type','x-nexus-timestamp','x-nexus-signature','x-nexus-cache-only']){const value=req.headers[name];if(typeof value==='string')headers.set(name,value);}
    const request=new Request(`http://127.0.0.1${path}`,{method:'POST',headers,body:new Uint8Array(body)});
    const work=route==='directory-execute'
-    ?handleExecute(request,options.env,sourceDiscoveryOptions)
+    ?handleExecute(request,options.env,sourceDiscoveryOptions,started+timeoutMs)
     :route==='directory-verify'
-     ?handleVerify(request,options.env,options.renderAdapter)
+     ?handleVerify(request,options.env,options.renderAdapter,started+timeoutMs)
      :handleResearchJob(request,options.env,options.renderAdapter);
    work.catch(()=>{});// an abandoned (timed-out) request must not raise an unhandled rejection
    const timeout=new Promise<typeof TIMED_OUT>(resolve=>{timer=setTimeout(()=>resolve(TIMED_OUT),timeoutMs);});

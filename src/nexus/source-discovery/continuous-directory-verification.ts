@@ -1,4 +1,5 @@
-import {thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
+import {deadlineStore} from './directory-claim.ts';
+import {visitMark,thinPageIsFinal,PAGE_HAS_ALMOST_NO_CONTENT} from './crawl-disposition.ts';
 import {isThinPage} from './crawler.ts';
 import {activeDirectoryAuditConfig,prepareDirectoryAudit} from './directory-audit-capture.ts';
 import {contentCoverage} from "./content-coverage.ts";
@@ -16,7 +17,7 @@ import {withoutVisitorText} from './extractors/address-safety.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
 import {parseNexusEnvelope,verifyNexusSignature,NEXUS_MAX_BODY_BYTES} from '../transport.ts';
 import {extractFromFetchedDocuments,type CrawlOutput,type FetchLike,type ResolveHost} from './crawler.ts';
-import {policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
+import {incompleteness,policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy,type RecoveryEntry} from './continuous-directory-recovery.ts';
 import type {RenderAdapter} from './render.ts';
 
@@ -24,7 +25,7 @@ type ContinuationEntry={queueId:string;requestId:string;identityKey:string;host:
 type Continuation={sourcePolicyId:string;sourcePolicySha256:string;originalRequestBudget:number;priorRequestCount:number;additionalRequestBudget:number;entries:ContinuationEntry[]};
 export type VerificationPolicy=RecoveryPolicy&{continuation?:Continuation};
 /** renderAdapter: injected only by the private SA render service; Vercel passes none (JavaScript-only pages stay unrendered). */
-export type DirectoryVerificationOptions={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;renderAdapter?:RenderAdapter;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
+export type DirectoryVerificationOptions={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;deadlineAt?:number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;renderAdapter?:RenderAdapter;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
 export function validatedVerificationContinuation(policy:VerificationPolicy):Continuation|null{
  const c=policy.continuation;if(!c)return null;
  const window=Date.parse(policy.validUntil??'')-Date.parse(policy.validFrom);
@@ -129,7 +130,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    if(!reservation||reservation.policyId!==options.policy.policyId||reservation.policySha256!==options.approvedPolicyHash||reservation.identityKey!==identity||reservation.queueId!==context.queueId)return Response.json({code:'DIRECTORY_CACHED_RESERVATION_SCOPE'},{status:409});
    const view=storedDirectoryVerifierAcquisition(cached,input);
    const decision=view.directoryVerification as {state:string};
-   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:decision.state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId});
+   if(request.headers.get('x-nexus-cache-only')!=='true')await options.ledger.complete({...reservation,state:decision.state==='VERIFIED'?'COMPLETED':'QUARANTINED',requestCount:Number(cached.directoryRequestCount),costUsd:0,nextAttemptAt:null,resultRef:input.requestId,...incompleteness(visitMark(cached.directoryCrawlReceipt as Parameters<typeof visitMark>[0]))});
    return Response.json({result:validateResearchResult(view),verification:decision,receipt:cacheReceipt});
   }
   const previous=await options.store.verificationHistory?.({identityKey:identity,policyId:options.policy.policyId,
@@ -140,6 +141,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   let result:ReturnType<typeof validateResearchResult>|null=null;
   let verification:{state:string;url:string|null;evidenceRef:string|null;signals:string[];reason:string}|null=null;
   let crawlReceipt:Record<string,unknown>|null=null;
+  let underway=false;
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
    const observation:{crawl:CrawlOutput|null}={crawl:null};
     const auditConfig=activeDirectoryAuditConfig(options.auditCapture,input.requestId,options.now?.()??Date.now());
@@ -192,7 +194,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
       disposition={...disposition,retryable:false};
       verification={...verification,reason:PAGE_HAS_ALMOST_NO_CONTENT};
     }
-    crawlReceipt={...crawl.stats,warnings,disposition,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
+    crawlReceipt={...crawl.stats,warnings,disposition,unreadByKind:crawl.observability?.unreadByKind,finalUrl:crawl.finalUrl,evidenceManifest:crawl.evidenceManifest,
       contactObservations:observed.slice(0,100).map(c=>{const verdict=c.type==='EMAIL'?acceptVenueEmail(c.value,c.sourceUrl,research.targetName!,c.label??''):null;
        const supported=assessment.verified&&accepted.some(a=>a.type===c.type&&a.value.toLowerCase()===c.value.toLowerCase()&&a.sourceUrl===c.sourceUrl);
        return {...c,accepted:supported,rejectionReason:supported?null:verdict&&!verdict.accepted?verdict.reason:!assessment.verified?'WEBSITE_IDENTITY_UNRESOLVED':'NOT_ACCEPTED_BY_EXISTING_SOURCE_SCOPE',...(c.type==='CONTACT_FORM'?{usability:'OBSERVED_NOT_USABILITY_CONFIRMED'}:{})};}),
@@ -223,10 +225,10 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    const crawl=observation.crawl as CrawlOutput|null;
    if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
    // The independent corpus was sealed before extraction/identity acceptance in onCrawl.
-    await options.store.set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt});
+    await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt});
    const retryable=retryableProviderFailure(result);
-   return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code};
-  },now);
+   return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code,...visitMark(crawlReceipt as Parameters<typeof visitMark>[0])};
+  },now,options.deadlineAt,()=>underway);
   const returned=result as ReturnType<typeof validateResearchResult>|null;
   const contactOutcome=returned?.evidence.find(e=>(e.payload as Record<string,unknown>)?.kind==='FIRST_PARTY_WEBSITE')?.payload as Record<string,unknown>|undefined;
   return Response.json({result,verification,receipt,contactOutcome:contactOutcome?.contactOutcome??'CRAWL_INCOMPLETE'},{headers:receipt.nextAttemptAt?{'Retry-After':String(Math.max(1,Math.ceil((Date.parse(receipt.nextAttemptAt)-nowMs)/1000)))}:undefined,status:receipt.stopped||receipt.actualRequestsUnknown||result&&retryableProviderFailure(result)?503:receipt.denied?409:result?200:202});

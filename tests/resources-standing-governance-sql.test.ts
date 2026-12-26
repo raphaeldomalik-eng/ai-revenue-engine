@@ -317,3 +317,51 @@ test('actual HTTP plus active or uncertain reservations and unjournalled debt st
  assert.equal((await f.db.query('select count(*)::int n from public.nexus_directory_work_receipt')).rows[0].n,100);assert.equal((await f.db.query("select has_function_privilege('anon','public.reserve_nexus_directory_run_work(jsonb)','execute') allowed")).rows[0].allowed,false);
  }finally{await f.db.close();}}
 });
+
+test('a run that dies halfway holds its venue until the lease ends, is released by the next reservation, and is counted once',async()=>{
+ for(const action of ['VERIFY_WEBSITE','ENRICH_VERIFIED_VENUE']){
+  const f=await setup();try{
+   const file=fs.readdirSync('supabase/migrations').find(n=>n.endsWith('_resources_initial_inventory_phase.sql'))!;await f.db.exec(fs.readFileSync('supabase/migrations/'+file,'utf8'));
+   const inventory={snapshotSha256:'d'.repeat(64),total:10,remaining:2,byCountry:{GB:2,ZA:0}},day=new Date().toISOString().slice(0,10);
+   const open=async()=>(await f.db.query('select public.open_nexus_directory_run($1,$2,$3,10,140,$4) r',['p',hash,'worker',inventory])).rows[0].r;
+   const reserve=async(runId:string,key:string,venue='dead')=>(await f.db.query('select public.reserve_nexus_directory_run_work($1) r',[{policyId:'p',policySha256:hash,runId,day,host:venue+'.example',identityKey:venue,queueId:venue,reservationKey:key.repeat(64),country:'GB',action,requestBudget:6}])).rows[0].r;
+   const receipts=async()=>(await f.db.query("select reservation_key,state,request_count,next_attempt_at,receipt->>'error' error,extract(epoch from lease_until-reserved_at)::int lease,extract(epoch from next_attempt_at-now())::int wait from public.nexus_directory_work_receipt order by reserved_at")).rows as any[];
+   const spent=async()=>(await f.db.query('select reserved_venues v,reserved_requests r from public.nexus_directory_daily_budget')).rows[0] as any;
+
+   const first=await open();assert.equal((await reserve(first.runId,'a')).state,'RESERVED');
+   assert.equal((await receipts())[0].lease,600,'a run receipt is leased for ten minutes');
+   // Still held: the same send is a replay, a new key for the same venue is refused.
+   assert.equal((await reserve(first.runId,'a')).reason,'REPLAY');
+   assert.equal((await reserve(first.runId,'b')).reason,'IDENTITY_ACTIVE_OR_BACKOFF');
+   assert.deepEqual(await spent(),{v:1,r:6},'a refusal is not counted');
+
+   // An hour later: the lease and the run are over. Nothing has released it, only a reservation call does.
+   await f.db.exec("update public.nexus_directory_work_receipt set reserved_at=reserved_at-interval '1 hour',lease_until=lease_until-interval '1 hour';update public.nexus_directory_run set started_at=started_at-interval '1 hour',lease_until=now()-interval '30 minutes'");
+   assert.equal((await receipts())[0].state,'RESERVED');
+   const second=await open();assert.equal((await reserve(second.runId,'c')).reason,'IDENTITY_ACTIVE_OR_BACKOFF');
+   const [released]=await receipts();
+   assert.equal(released.state,'RETRYABLE');assert.equal(released.error,'WORKER_LEASE_EXPIRED');assert.equal(released.request_count,null,'what it spent stays unknown');
+   const backoff=policy.retryBackoffHours*3600;assert.ok(released.wait>backoff-120&&released.wait<=backoff,'waits the policy backoff from the release');
+   assert.deepEqual(await spent(),{v:1,r:6},'releasing neither refunds nor counts again');
+
+   // After the backoff: one new attempt, counted once more, and the dead one stays in the record.
+   await f.db.exec("update public.nexus_directory_work_receipt set next_attempt_at=now()-interval '1 second'");
+   assert.equal((await reserve(second.runId,'a')).reason,'REPLAY','the dead send can never be taken again');
+   assert.equal((await reserve(second.runId,'c')).state,'RESERVED');
+   assert.equal((await reserve(second.runId,'e')).reason,'IDENTITY_ACTIVE_OR_BACKOFF');
+   assert.equal((await receipts()).length,2);assert.deepEqual(await spent(),{v:2,r:12});
+  }finally{await f.db.close();}
+ }
+});
+
+test('a late write from an older attempt does not replace the newer result already stored',async()=>{
+ const f=await setup();try{
+  const files=fs.readdirSync('supabase/migrations'),apply=async(suffix:string)=>f.db.exec(fs.readFileSync('supabase/migrations/'+files.find(n=>n.endsWith(suffix))!,'utf8'));
+  await apply('_nexus_executor_results.sql').catch(()=>{});await apply('_resources_directory_store_result_v2_and_run_queue_isolation.sql');
+  const key='11111111-1111-5111-8111-111111111111';
+  const store=async(from:string,retryable=false)=>((await f.db.query('select public.store_nexus_directory_result($1,$2) r',[key,{contractVersion:'nexus.research-result.v1',requestId:'22222222-2222-4222-8222-222222222222',directoryRequestSha256:'same',status:retryable?'UNRESOLVED':'COMPLETED',researchErrors:[],from}])).rows[0] as any).r.state;
+  const held=async()=>(await f.db.query('select result_payload->>$1 v from public.nexus_executor_results where idempotency_key=$2',['from',key])).rows.map((r:any)=>r.v);
+  assert.equal(await store('newer'),'STORED');
+  assert.equal(await store('older, late'),'REUSED');assert.deepEqual(await held(),['newer']);
+ }finally{await f.db.close();}
+});

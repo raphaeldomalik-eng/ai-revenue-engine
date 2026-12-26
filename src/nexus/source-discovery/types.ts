@@ -127,6 +127,7 @@ export type CrawlObservability = {
   stopReason: CrawlStopReason;
   /** Contact-page candidates still queued when the crawl stopped. Zero means none remained. */
   contactPathsRemaining: number;
+  unreadByKind?: { hire: number; contact: number; other: number };
   finalStatus: CrawlStats["status"];
   subjectType: EntityType;
   extractors: SourceExtractor[];

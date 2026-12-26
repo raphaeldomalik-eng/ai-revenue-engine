@@ -55,3 +55,15 @@ export const PAGE_HAS_ALMOST_NO_CONTENT = "PAGE_HAS_ALMOST_NO_CONTENT";
 export function thinPageIsFinal(seenBefore: unknown, attempts: number, maxAttempts: number): boolean {
   return seenBefore === "THIN_PAGE" || attempts + 1 >= maxAttempts;
 }
+
+
+/** What the receipt keeps about how much of the site was read. No crawl status gives no mark: that visit is unknown, never complete. */
+export function visitMark(crawl:{status?:string;warnings?:string[];unreadPages?:string[];disposition?:{code?:string|null;category?:string};unreadByKind?:Record<string,number>}|null|undefined):{crawlStatus?:string;incompleteReason?:string;unreadByKind?:Record<string,number>}{
+  if(!crawl?.status)return {};
+  const unread=crawl.unreadByKind?{unreadByKind:crawl.unreadByKind}:{};
+  if(crawl.status==='COMPLETED')return {crawlStatus:crawl.status,...unread};
+  const warnings=(crawl.warnings??[]).join('\n'),code=crawl.disposition?.category==='SUCCESS'?undefined:crawl.disposition?.code;
+  const incompleteReason=crawl.unreadPages?.length?'TIME_LIMIT':/Required HTML source unavailable|Candidate page unavailable/.test(warnings)?'PAGE_UNAVAILABLE'
+    :/beyond the finite crawl budget/.test(warnings)?'PAGE_LIMIT':code??'UNKNOWN';
+  return {crawlStatus:crawl.status,incompleteReason,...unread};
+}

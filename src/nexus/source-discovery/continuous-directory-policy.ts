@@ -1,3 +1,4 @@
+import {withinDeadline,DEADLINE_EXCEEDED} from './directory-claim.ts';
 import {createHash} from 'node:crypto';
 export type DirectoryAction='ENRICH_VERIFIED_VENUE'|'VERIFY_WEBSITE'|'DISCOVER_WEBSITE';
 export type StandingPolicy={policyId:string;version:number;enabled:boolean;validFrom:string;validUntil:string|null;standing?:boolean;productPublicationAllowed?:boolean;providerLimits?:{brave:{monthlyUsd:number;dailyRequests:number;reserveUsd:number};serper:{allocationUsd:number;dailyRequests:number}};countries:string[];actions?:string[];allowedIdentityKeys?:string[];maxVenuesPerDay?:number;maxRequestsPerDay?:number;quotaMode?:'PER_RUN';maxVenuesPerRun?:number;maxRequestsPerRun?:number;braveMaxRequestsPerRun?:number;serperMaxRequestsPerRun?:number;maxRequestsPerVenue:number;maxBatchVenues:number;paidProviderBudgetUsd:number;minHostDelayMs:number;freshnessHours:number;maxAttempts:number;retryBackoffHours:number;stopAfterConsecutiveFailures:number;publicationAllowed:boolean;outreachAllowed:boolean};
@@ -6,9 +7,11 @@ export type StandingPolicy={policyId:string;version:number;enabled:boolean;valid
 export const ADAPTIVE_MAX_EXTRA_REQUESTS=26;
 export type DirectoryWork={queueId:string;identityKey:string;country:string;verifiedSourceUrl:string;verifiedAt:string|null;evidenceRef:string;entityType:string;gaps:string[];ownership:string;status:string;attempts:number;requestBudget:number;adaptiveExtraRequests?:number;runId?:string;cacheObservedAt?:string;cacheSatisfiedGaps?:string[];nextAttemptAt?:string;identityConflict?:boolean;suppressed?:boolean};
 export type Reservation={policyId:string;policySha256:string;queueId:string;identityKey:string;country:string;host:string;reservationKey:string;requestBudget:number;day:string;runId?:string;action?:DirectoryAction};
-export type ExecutionReceipt={requestCount:number;costUsd:number;status:string;retryable?:boolean;resultRef?:string;nextAttemptAt?:string;failureCode?:string};
-export type Completion=Reservation&{state:string;requestCount:number|null;costUsd:number|null;nextAttemptAt:string|null;error?:string;resultRef?:string};
-export type ContinuousLedger={reserve:(r:Reservation)=>Promise<boolean>;complete:(r:Completion)=>Promise<void>;denialReason?:(r:Reservation)=>Promise<string|null>;nextEligibleAt?:(r:Reservation)=>Promise<string|null>;isQuarantined?:(policyId:string,identityKey:string)=>Promise<boolean>};
+export type ExecutionReceipt={requestCount:number;costUsd:number;status:string;retryable?:boolean;resultRef?:string;nextAttemptAt?:string;failureCode?:string;crawlStatus?:string;incompleteReason?:string;unreadByKind?:Record<string,number>};
+/** The receipt's own word on the visit: absent when no crawl status is known. */
+export const incompleteness=(visit:{crawlStatus?:string;incompleteReason?:string;unreadByKind?:Record<string,number>})=>visit.crawlStatus?{crawlStatus:visit.crawlStatus,incomplete:visit.crawlStatus!=='COMPLETED',...(visit.incompleteReason?{incompleteReason:visit.incompleteReason}:{}),...(visit.unreadByKind?{unreadByKind:visit.unreadByKind}:{})}:{};
+export type Completion=Reservation&{state:string;requestCount:number|null;costUsd:number|null;nextAttemptAt:string|null;error?:string;resultRef?:string;crawlStatus?:string;incomplete?:boolean;incompleteReason?:string;unreadByKind?:Record<string,number>};
+export type ContinuousLedger={reserve:(r:Reservation)=>Promise<boolean>;complete:(r:Completion)=>Promise<void>;denialReason?:(r:Reservation)=>Promise<string|null>;nextEligibleAt?:(r:Reservation)=>Promise<string|null>;openReceipt?:(policyId:string,identityKey:string,queueId:string)=>Promise<{reservationKey:string;day:string}|null>;isQuarantined?:(policyId:string,identityKey:string)=>Promise<boolean>};
 const stable=(v:unknown):string=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='object'?'{'+Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>JSON.stringify(k)+':'+stable(x)).join(',')+'}':JSON.stringify(v)??'null';
 export const policyHash=(p:unknown)=>createHash('sha256').update(stable(p)).digest('hex');
 export const standingPolicyAllows=(p:StandingPolicy,action:DirectoryAction)=>(p.actions??['ENRICH_VERIFIED_VENUE']).includes(action);
@@ -46,31 +49,42 @@ export function selectContinuousWork(items:DirectoryWork[],p:StandingPolicy,now:
  }
  return {selected,reuseCache,quarantined,websiteResolution,deferred};
 }
+/** The one formula for a send's receipt key. */
+export const reservationKeyFor=(send:{policy:string;version:number;queue:string;attempt:number;day:string;runId:string|null;evidence:unknown;url:unknown})=>policyHash(send);
+export function reservationFor(item:DirectoryWork,p:StandingPolicy,approvedHash:string,day:string):Reservation{
+  return {...(item.runId?{runId:item.runId}:{}),policyId:p.policyId,policySha256:approvedHash,queueId:item.queueId,identityKey:item.identityKey,country:item.country,host:new URL(item.verifiedSourceUrl).hostname.toLowerCase(),requestBudget:item.requestBudget,day,action:(item as DirectoryWork&{action?:DirectoryAction}).action??'ENRICH_VERIFIED_VENUE',reservationKey:reservationKeyFor({policy:p.policyId,version:p.version,queue:item.queueId,attempt:item.attempts,day,runId:item.runId??null,evidence:item.evidenceRef,url:item.verifiedSourceUrl})};
+}
+/** What a finished visit writes on its receipt. */
+export function settlement(receipt:ExecutionReceipt,attempts:number,backoffHours:number,now:string){
+  const ok=!receipt.retryable&&['COMPLETED','PARTIAL'].includes(receipt.status);
+  const state=ok?'COMPLETED':receipt.status==='BLOCKED'||receipt.retryable===false?'QUARANTINED':'RETRYABLE';
+  const nextRetryAt=state==='RETRYABLE'?new Date(Math.max(Date.parse(now)+backoffHours*3600000*2**attempts,Number.isFinite(Date.parse(receipt.nextAttemptAt??''))?Date.parse(receipt.nextAttemptAt!):0)).toISOString():null;
+  return {state,nextRetryAt};
+}
 /** Uses the existing AIRE executor via a supplied adapter. No crawler/provider implementation here. */
-export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:StandingPolicy,approvedHash:string,ledger:ContinuousLedger,execute:(item:DirectoryWork,reservation:Reservation)=>Promise<ExecutionReceipt>,now=new Date().toISOString()){
+export async function runContinuousDirectoryTick(items:DirectoryWork[],policy:StandingPolicy,approvedHash:string,ledger:ContinuousLedger,execute:(item:DirectoryWork,reservation:Reservation)=>Promise<ExecutionReceipt>,now=new Date().toISOString(),deadlineAt?:number,resultUnderway?:()=>boolean){
  const p=validateStandingPolicy(policy,approvedHash,now),selection=selectContinuousWork(items,p,now),day=new Date(now).toISOString().slice(0,10);
  const result={selected:selection.selected.length,cacheReused:selection.reuseCache.length,quarantined:selection.quarantined.length,needsWebsiteResolution:selection.websiteResolution.length,deferred:selection.deferred.length,executed:0,denied:0,denialReasons:[] as string[],actualHttpRequestsKnown:0,actualRequestsUnknown:0,knownCostUsd:0,unknownCostReceipts:0,nextAttemptAt:null as string|null,stopped:null as string|null};let failures=0;
  const retainGuard=(value:string|null)=>{if(value&&Number.isFinite(Date.parse(value))&&Date.parse(value)>Date.parse(now)&&(!result.nextAttemptAt||Date.parse(value)>Date.parse(result.nextAttemptAt)))result.nextAttemptAt=value;};
  for(const item of selection.selected){
   if(p.quotaMode==='PER_RUN'&&!/^[a-f0-9-]{36}$/i.test(item.runId??''))throw Error('DIRECTORY_RUN_ID_REQUIRED');
-  const reservation:Reservation={...(item.runId?{runId:item.runId}:{}),policyId:p.policyId,policySha256:approvedHash,queueId:item.queueId,identityKey:item.identityKey,country:item.country,host:new URL(item.verifiedSourceUrl).hostname.toLowerCase(),requestBudget:item.requestBudget,day,action:(item as DirectoryWork&{action?:DirectoryAction}).action??'ENRICH_VERIFIED_VENUE',reservationKey:policyHash({policy:p.policyId,version:p.version,queue:item.queueId,attempt:item.attempts,day,runId:item.runId??null,evidence:item.evidenceRef,url:item.verifiedSourceUrl})};
+  const reservation=reservationFor(item,p,approvedHash,day);
   if(!await ledger.reserve(reservation)){result.denied++;const reason=await ledger.denialReason?.(reservation);if(reason)result.denialReasons.push(reason);retainGuard(await ledger.nextEligibleAt?.(reservation)??null);continue;}
   result.executed++;
   let receipt:ExecutionReceipt;
-  try{receipt=await execute(item,reservation)}catch(error){
+  try{receipt=await withinDeadline(execute(item,reservation),deadlineAt,resultUnderway)}catch(error){
    failures++;result.actualRequestsUnknown++;result.unknownCostReceipts++;
    const nextRetryAt=new Date(Date.parse(now)+p.retryBackoffHours*3600000*2**item.attempts).toISOString();retainGuard(nextRetryAt);
-   await ledger.complete({...reservation,state:'RETRYABLE',requestCount:null,costUsd:null,nextAttemptAt:nextRetryAt,error:error instanceof Error?error.message:'EXECUTION_FAILED'});
+   await ledger.complete({...reservation,state:'RETRYABLE',requestCount:null,costUsd:null,nextAttemptAt:nextRetryAt,error:error instanceof Error?error.message:'EXECUTION_FAILED',...(error instanceof Error&&error.message===DEADLINE_EXCEEDED?{incomplete:true,incompleteReason:DEADLINE_EXCEEDED}:{})});
    if(failures>=p.stopAfterConsecutiveFailures){result.stopped='CONSECUTIVE_FAILURE_LIMIT';break;}continue;
   }
   if(!Number.isSafeInteger(receipt.requestCount)||receipt.requestCount<0||receipt.requestCount>item.requestBudget||!Number.isFinite(receipt.costUsd)||receipt.costUsd<0||result.knownCostUsd+receipt.costUsd>p.paidProviderBudgetUsd){
    await ledger.complete({...reservation,state:'QUARANTINED',requestCount:Number.isFinite(receipt.requestCount)?receipt.requestCount:null,costUsd:Number.isFinite(receipt.costUsd)?receipt.costUsd:null,nextAttemptAt:null,error:'EXECUTOR_BUDGET_VIOLATION'});result.stopped='EXECUTOR_BUDGET_VIOLATION';break;
   }
   result.actualHttpRequestsKnown+=receipt.requestCount;result.knownCostUsd+=receipt.costUsd;
-  const ok=!receipt.retryable&&['COMPLETED','PARTIAL'].includes(receipt.status);failures=0;
-  const state=ok?'COMPLETED':receipt.status==='BLOCKED'||receipt.retryable===false?'QUARANTINED':'RETRYABLE';
-  const nextRetryAt=state==='RETRYABLE'?new Date(Math.max(Date.parse(now)+p.retryBackoffHours*3600000*2**item.attempts,Number.isFinite(Date.parse(receipt.nextAttemptAt??''))?Date.parse(receipt.nextAttemptAt!):0)).toISOString():null;retainGuard(nextRetryAt);
-  await ledger.complete({...reservation,state,requestCount:receipt.requestCount,costUsd:receipt.costUsd,resultRef:receipt.resultRef,nextAttemptAt:nextRetryAt,...(receipt.failureCode?{error:receipt.failureCode}:{})});
+  failures=0;
+  const {state,nextRetryAt}=settlement(receipt,item.attempts,p.retryBackoffHours,now);retainGuard(nextRetryAt);
+  await ledger.complete({...reservation,state,requestCount:receipt.requestCount,costUsd:receipt.costUsd,resultRef:receipt.resultRef,nextAttemptAt:nextRetryAt,...(receipt.failureCode?{error:receipt.failureCode}:{}),...incompleteness(receipt)});
    if(receipt.failureCode&&['TERMINAL_URL_HISTORY_READ_FAILED','TERMINAL_URL_HISTORY_WRITE_FAILED'].includes(receipt.failureCode)){result.stopped=receipt.failureCode;break;}
   if(failures>=p.stopAfterConsecutiveFailures){result.stopped='CONSECUTIVE_FAILURE_LIMIT';break;}
  }
