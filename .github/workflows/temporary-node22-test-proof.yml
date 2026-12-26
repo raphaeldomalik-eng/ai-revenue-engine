@@ -1,0 +1,46 @@
+# Temporary proof for one corrected test on Node 22.24.0. Not to be merged.
+name: temporary-node22-test-proof
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rounds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.24.0
+      - run: npm ci --ignore-scripts
+      - name: src and scripts equal d3d04ec
+        run: git diff --exit-code d3d04eca012731f89d2d1a545120643e16195b36 HEAD -- src scripts
+      - name: old test once, expecting 62 pass and 3 cancelled
+        shell: bash
+        run: |
+          echo "TESTS=tests/directory-deadline.test.ts tests/directory-deadline-wiring.test.ts tests/directory-outcome.test.ts tests/directory-render-server.test.ts tests/group-operator-venue-pages.test.ts tests/venue-discovery-stage2.test.ts tests/venue-identity-stage1.test.ts" >> "$GITHUB_ENV"
+          git show d3d04eca012731f89d2d1a545120643e16195b36:tests/directory-outcome.test.ts > tests/directory-outcome.test.ts
+          nice -n 19 timeout 150 node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-reporter=tap tests/directory-deadline.test.ts tests/directory-deadline-wiring.test.ts tests/directory-outcome.test.ts tests/directory-render-server.test.ts tests/group-operator-venue-pages.test.ts tests/venue-discovery-stage2.test.ts tests/venue-identity-stage1.test.ts > old.tap || true
+          git checkout -- tests/directory-outcome.test.ts
+          grep -E '^not ok|^# (tests|pass|fail|cancelled|skipped) ' old.tap
+          grep -qx '# tests 65' old.tap && grep -qx '# pass 62' old.tap && grep -qx '# cancelled 3' old.tap
+      - name: corrected test, 20 rounds
+        shell: bash
+        run: |
+          node -e 'const {performance}=require("node:perf_hooks");const d0=Date.now(),p0=performance.now();setInterval(()=>console.log(new Date().toISOString(),"date",Date.now()-d0,"monotonic",Math.round(performance.now()-p0)),1000)' > clock.log &
+          clock=$!
+          trap 'kill $clock; echo "last clock lines:"; tail -n 5 clock.log' EXIT
+          for i in $(seq 1 20); do
+            echo "=== round $i ($(date -u +%H:%M:%S))"
+            free -m | sed -n 2p
+            if ! nice -n 19 timeout 150 node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=round.tap $TESTS; then
+              echo "round $i FAILED or was cut off"; tail -n 200 clock.log; exit 1
+            fi
+            grep -qx '# pass 65' round.tap && grep -qx '# cancelled 0' round.tap && grep -qx '# skipped 0' round.tap || { echo "round $i counts differ"; grep '^# ' round.tap; exit 1; }
+          done
+          awk '{d=$3-$5; if(d<0)d=-d; if(d>m)m=d} END{print "clock samples",NR,"largest Date-monotonic difference ms",m}' clock.log
+          echo "20 of 20 rounds: 65 pass, 0 cancelled, 0 skipped"
