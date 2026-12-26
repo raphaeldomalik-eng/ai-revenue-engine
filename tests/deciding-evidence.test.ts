@@ -32,3 +32,14 @@ test("the stored record matches names as the reason does, and reads South Africa
   assert.deepEqual(page("ZA", "Bar Yonder", "address", "12 Quay Road, tel 082\u2013555\u20131234").postcodes, []);
   assert.deepEqual(page("ZA", "Bar Yonder", "address", "12 Quay Road, tel 082/555/1234").postcodes, []);
 });
+
+test("a longer or different name is not the venue's, and no other four figures are kept as a postcode", () => {
+  const url = "https://example.co.za/";
+  const page = (venueName: string, fieldName: string, value: string) => decidingEvidence({ venueName, country: "ZA", observedAt: "2026-12-26T00:00:00.000Z",
+    documents: [{ url, sourceHash: "d".repeat(64) }], identityFacts: [{ fieldName, value, sourceUrl: url }] }).pages[0]!;
+  for (const [held, stated] of [["The Crown", "The Rose and Crown"], ["The Bell", "The Bell Jar Cafe"], ["\u00d8l", "L Bar"], ["\u0411\u0430\u0440 1", "Studio 1"]] as const)
+    assert.equal(page(held, "siteName", stated).statesVenueName, false, `${held} / ${stated}`);
+  for (const address of ["12 Main Road, Tel 021 555, 1234", "Since 1987 South Africa", "Exampleton, sam.lee.1987", "Exampleton, PO Box 4821", "Exampleton, ext 4321"])
+    assert.deepEqual(page("Bar Yonder", "address", address).postcodes, [], address);
+  assert.deepEqual(page("Bar Yonder", "address", "460 President Street, Silverton, Pretoria, 0184 South Africa").postcodes, ["0184"]);
+});

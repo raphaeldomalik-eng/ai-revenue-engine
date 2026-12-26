@@ -144,7 +144,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   let crawlReceipt:Record<string,unknown>|null=null;
   let underway=false;
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
-   const observation:{crawl:CrawlOutput|null}={crawl:null};
+   const observation:{crawl:CrawlOutput|null;identityFacts?:Parameters<typeof decidingEvidence>[0]['identityFacts']}={crawl:null};
     const auditConfig=activeDirectoryAuditConfig(options.auditCapture,input.requestId,options.now?.()??Date.now());
     const audit=auditConfig?await prepareDirectoryAudit({config:auditConfig,binding:{requestId:input.requestId,requestSha256:fingerprint,identityKey:identity,queueId:context.queueId,policySha256:options.approvedPolicyHash,runId:context.runId??null,attempt:context.attempts+1,reservationKey:reservation.reservationKey},store:options.store.privateAuditStore,now:options.now??Date.now}):null;
    let directoryAudit=cached?.directoryAudit;
@@ -162,7 +162,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
     const value=await provider(args),crawl=observation.crawl;
     if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
     const allExtracted=extractFromFetchedDocuments(crawl.documents,['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],research.targetName!);
-    const observed=allExtracted.publicContacts;
+    const observed=allExtracted.publicContacts;observation.identityFacts=allExtracted.identityFacts;
     const contactConflict=allExtracted.warnings.find(w=>w.startsWith("MAILTO_LABEL_CONFLICT:"));
     const warnings=boundCrawlWarnings(contactConflict?[contactConflict,...crawl.stats.warnings]:crawl.stats.warnings);
     // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
@@ -227,7 +227,7 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
    // The independent corpus was sealed before extraction/identity acceptance in onCrawl.
     await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt,
-      directoryDecidingEvidence:decidingEvidence({venueName:research.targetName!,country:context.country,observedAt:now,documents:crawl.documents,identityFacts:extractFromFetchedDocuments(crawl.documents,['IDENTITY'],research.targetName!).identityFacts})});
+      directoryDecidingEvidence:decidingEvidence({venueName:research.targetName!,country:context.country,observedAt:now,documents:crawl.documents,identityFacts:observation.identityFacts??[]})});
    const retryable=retryableProviderFailure(result);
    return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code,...visitMark(crawlReceipt as Parameters<typeof visitMark>[0])};
   },now,options.deadlineAt,()=>underway);
