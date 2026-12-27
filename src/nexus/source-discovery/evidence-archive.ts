@@ -82,8 +82,6 @@ export class FileEvidenceArchive implements DocumentCache {
   private readonly counters = { hits: 0, misses: 0, writes: 0, renderedWrites: 0, deduplicated: 0, expired: 0, integrityFailures: 0, quotaRefusals: 0, writeFailures: 0, removedForSpace: 0 };
   private objects: number;
   private bytes: number;
-  private measuredAt: number;
-  private cursor = { file: "", line: 0 };
 
   constructor(options: EvidenceArchiveOptions) {
     if (!options.root || !Number.isFinite(options.quotaBytes) || options.quotaBytes <= 0) throw new Error("EVIDENCE_ARCHIVE_CONFIG_INVALID");
@@ -98,7 +96,6 @@ export class FileEvidenceArchive implements DocumentCache {
     const usage = storedBytes(this.root);
     this.objects = usage.objects;
     this.bytes = usage.bytes;
-    this.measuredAt = this.now().getTime();
   }
 
   private urlPath(url: string) { const key = sha256(url); return join(this.root, "urls", shard(key), `${key}.json`); }
@@ -152,6 +149,7 @@ export class FileEvidenceArchive implements DocumentCache {
 
   /** The kept page for one reading of one address, from the write log; null when it was not kept or has been removed. */
   findReading(url: string, sourceHash: string): CachedDocument | null {
+    let plainReading: CachedDocument | null = null;
     const dir = join(this.root, "manifest");
     for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort().reverse()) {
       for (const line of readFileSync(join(dir, name), "utf8").split("\n").reverse()) {
@@ -161,36 +159,40 @@ export class FileEvidenceArchive implements DocumentCache {
         if (r.url !== url || r.sourceHash !== sourceHash) continue;
         const payload = this.readObject(r.objectDigest);
         if (!payload) continue;
-        return {
+        const reading: CachedDocument = {
           url, body: payload.body, contentType: r.contentType ?? null, bytes: Buffer.byteLength(payload.body, "utf8"), sourceHash, observedAt: r.observedAt,
           ...(r.kind ? { kind: r.kind } : {}), ...(payload.pdfPages ? { pdfPages: payload.pdfPages } : {}),
           ...(payload.derivedMarkup !== undefined ? { derivedMarkup: payload.derivedMarkup } : {}), ...(payload.shellSignals ? { shellSignals: payload.shellSignals } : {}),
           etag: null, lastModified: null, retrieval: r.retrieval ?? "STATIC",
         };
+        // The same page may also be kept without its added page data (research lane); a visit decided with it.
+        if (reading.derivedMarkup !== undefined) return reading;
+        plainReading ??= reading;
       }
     }
-    return null;
+    return plainReading;
   }
 
   /**
    * Removes the longest-unread pages until `needed` more bytes fit, following the write log from its oldest line, so
-   * the cost follows what is removed and not what is stored. Sizes are re-read at most daily: the nightly prune runs elsewhere.
+   * the cost follows what is removed and not what was ever written: the place reached is kept on disk. Sizes are
+   * re-read first, because the nightly prune runs in another process.
    */
   private makeRoom(needed: number): void {
-    if (this.now().getTime() - this.measuredAt > 86_400_000) {
-      const usage = storedBytes(this.root);
-      this.objects = usage.objects;
-      this.bytes = usage.bytes;
-      this.measuredAt = this.now().getTime();
-    }
+    const usage = storedBytes(this.root);
+    this.objects = usage.objects;
+    this.bytes = usage.bytes;
     if (this.bytes + needed <= this.quotaBytes || needed > this.quotaBytes) return;
     const target = Math.min(this.quotaBytes - needed, Math.floor(this.quotaBytes * EVICT_TO));
     const dir = join(this.root, "manifest");
+    const cursorPath = join(this.root, "evict-cursor.json");
+    let cursor = { file: "", line: 0 };
+    try { cursor = JSON.parse(readFileSync(cursorPath, "utf8")) as typeof cursor; } catch { /* first removal: from the oldest line */ }
     let objectsRemoved = 0, bytesRemoved = 0;
-    for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n >= this.cursor.file).sort()) {
+    for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl") && n >= cursor.file).sort()) {
       if (this.bytes <= target) break;
       const lines = readFileSync(join(dir, name), "utf8").split("\n");
-      let index = name === this.cursor.file ? this.cursor.line : 0;
+      let index = name === cursor.file ? cursor.line : 0;
       for (; index < lines.length && this.bytes > target; index += 1) {
         let r: ManifestLine;
         try { r = JSON.parse(lines[index]!) as ManifestLine; } catch { continue; }
@@ -210,8 +212,9 @@ export class FileEvidenceArchive implements DocumentCache {
         } catch { /* no record, or already replaced */ }
       }
       // The last split piece is the empty end of the file; lines appended later start there.
-      this.cursor = { file: name, line: Math.min(index, lines.length - 1) };
+      cursor = { file: name, line: Math.min(index, lines.length - 1) };
     }
+    atomicWrite(cursorPath, JSON.stringify(cursor));
     this.counters.removedForSpace += objectsRemoved;
     this.log(JSON.stringify({ event: "evidence_archive_removed", reason: "QUOTA", objectsRemoved, bytesRemoved }));
   }
@@ -301,7 +304,7 @@ function removeUrlRecords(root: string, drop: (record: UrlRecord) => boolean, ke
 }
 
 /** Removes URL records archived before the retention cut-off, then pages read by nothing since the cut-off. The write log stays. */
-export function pruneEvidenceArchive(root: string, retentionDays: number, now = new Date()): { urlRecordsRemoved: number; objectsRemoved: number; bytesRemoved: number } {
+export function pruneEvidenceArchive(root: string, retentionDays: number, now = new Date()): { urlRecordsRemoved: number; urlRecordsWithoutPage: number; objectsRemoved: number; bytesRemoved: number } {
   if (!Number.isInteger(retentionDays) || retentionDays < 1) throw new Error("EVIDENCE_ARCHIVE_CONFIG_INVALID");
   const cutoff = now.getTime() - retentionDays * 86_400_000;
   const live = new Set<string>();
@@ -327,7 +330,9 @@ export function pruneEvidenceArchive(root: string, retentionDays: number, now = 
     unlinkSync(path);
     objectsRemoved += 1;
   }
-  return { urlRecordsRemoved, objectsRemoved, bytesRemoved };
+  // Two addresses can share one stored page; removing it for space clears only one of their records.
+  const urlRecordsWithoutPage = removeUrlRecords(root, (record) => !existsSync(join(objectsDir, shard(record.objectDigest), `${record.objectDigest}.json.gz`)));
+  return { urlRecordsRemoved, urlRecordsWithoutPage, objectsRemoved, bytesRemoved };
 }
 
 /** Archive configuration from the SA service environment; null (off) unless AIRE_EVIDENCE_ARCHIVE_DIR is set. */

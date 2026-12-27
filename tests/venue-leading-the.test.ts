@@ -25,6 +25,11 @@ test("a different business of the same name in the same town is not accepted", (
   assert.equal(decide("The Lantern Hall", "Bristol", site("Lantern Hall", "BS1 1AA")).verified, false, "no held postcode");
 });
 
+test("a longer name at the same postcode is another business", () => {
+  const dental = site("Lantern Hall Dental Practice", "BS1 1AA", "https://lanternhalldental.example/");
+  assert.equal(decide("The Lantern Hall", "1 Test Row, Bristol BS1 1AA", dental).verified, false);
+});
+
 test("one remaining word is too little to drop The", () => {
   assert.equal(decide("The Lantern", "1 Test Row, Bristol BS1 1AA", site("Lantern", "BS1 1AA", "https://somewhere.example/")).verified, false);
 });

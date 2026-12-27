@@ -100,6 +100,35 @@ test("the pages are kept as the decision saw them: added page data, and a render
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("one page under two addresses: removal for space leaves nothing dangling after the prune", async () => {
+  const root = temp();
+  try {
+    const clock = { now: new Date(T0.getTime() - 5 * DAY) };
+    const archive = archiveAt(root, clock, 2_500);
+    const shared = randomBytes(700).toString("base64");
+    await archive.set(doc(`${url}a`, shared));
+    clock.now = new Date(T0.getTime() - 4 * DAY);
+    await archive.set(doc(`${url}b`, shared));
+    for (const i of [1, 2, 3]) { clock.now = new Date(T0.getTime() - (3 - i) * DAY); await archive.set(doc(`${url}${i}`, randomBytes(700).toString("base64"))); }
+    assert.equal(archive.findReading(`${url}a`, hash(shared)), null);
+    pruneEvidenceArchive(root, 30, T0);
+    assert.equal(verifyEvidenceArchive(root).danglingUrlRecords, 0);
+    await archive.set(doc(`${url}4`, randomBytes(700).toString("base64")));
+    assert.ok(archive.stats().bytesStored <= 2_500);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("replay takes the reading that has the added page data", async () => {
+  const root = temp();
+  try {
+    const archive = archiveAt(root, { now: T0 });
+    const shell = doc(url, "<div id=app></div>");
+    await archive.set({ ...shell, derivedMarkup: "<h1>Lantern Hall</h1>" });
+    await archive.set(shell);
+    assert.equal(archive.findReading(url, shell.sourceHash)?.derivedMarkup, "<h1>Lantern Hall</h1>");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("a venue decision is re-taken from kept pages, and refused when a page is missing", async () => {
   const root = temp();
   try {

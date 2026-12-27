@@ -31,7 +31,17 @@ function statesHeldPostcode(page:VenuePage,extraction:Extraction){
 /** "The Lantern Hall" held, "Lantern Hall" on its own site. Only when two other words of the name remain. */
 function withoutLeadingThe(name:string){
  const rest=name.replace(/^\s*the\s+/i,'');
- return rest!==name&&rest.split(/[^\p{L}\p{N}]+/u).filter(word=>word.length>2).length>=2?rest:null;
+ return rest!==name&&plain(rest).split(' ').filter(word=>word.length>2&&word!=='and').length>=2?rest:null;
+}
+
+const plain=(value:string)=>value.toLowerCase().replace(/['\u2019]/g,'').replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
+/** A whole part of a title or site name on this site is the name: "Corn Exchange Dental Practice" is not "Corn Exchange". */
+function namesItself(name:string,page:VenuePage,extraction:Extraction){
+ const wanted=plain(name);
+ return extraction.identityFacts.some(fact=>['siteName','explicitVenueName','placeName','pageTitle'].includes(fact.fieldName)
+  &&typeof fact.value==='string'&&Boolean(fact.sourceUrl)&&host(fact.sourceUrl!)===host(page.finalUrl)
+  &&fact.value.split(/\s*[|\u2013\u2014:\u00b7]\s*|\s+-\s+/).some(part=>plain(part)===wanted||plain(part)==='the '+wanted));
 }
 
 /** Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
@@ -43,7 +53,7 @@ export function assessVenue(venueName:string,page:VenuePage,
  const open=()=>!assessment.verified&&!assessment.reason.includes('CONFLICT');
  if(open()&&tradingName!==venueName)assessment=assessVenuePage(tradingName,page);
  const shorter=withoutLeadingThe(tradingName);
- if(open()&&shorter&&statesHeldPostcode(page,heldExtraction)){
+ if(open()&&shorter&&statesHeldPostcode(page,heldExtraction)&&namesItself(shorter,page,heldExtraction)){
   const second=assessVenuePage(shorter,page);
   if(second.verified)assessment=second;
  }
