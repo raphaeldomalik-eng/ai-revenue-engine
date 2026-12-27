@@ -81,10 +81,11 @@ The archive is turned on with these variables:
 | Name | Notes |
 | --- | --- |
 | `AIRE_EVIDENCE_ARCHIVE_DIR` | Archive root, e.g. `/var/lib/aire-render/evidence`. It must sit under the unit's `ReadWritePaths`, mode 0700. When unset, the archive is off and `/healthz` reports `evidenceArchive:{enabled:false}`. |
-| `AIRE_EVIDENCE_ARCHIVE_QUOTA_MB` | Optional, default `10240`, range 1–102400. Once the quota is reached, new pages are not archived and the crawl is unaffected. |
-| `AIRE_EVIDENCE_ARCHIVE_RETENTION_DAYS` | Optional, default `30`, range 1–365. Expired pages are not served. |
+| `AIRE_EVIDENCE_ARCHIVE_QUOTA_MB` | Optional, default `10240`, range 1–102400. At the quota the longest-unread pages are removed to make room (log event `evidence_archive_removed`); a page that still cannot be stored is counted in `quotaRefusals`. |
+| `AIRE_EVIDENCE_ARCHIVE_RETENTION_DAYS` | Optional, default `30`, range 1–365. Expired pages are not served. Venue visits need `90`, and the host's prune run must pass the same number. |
 
-**Scope.** The archive is used only by the research-job lane; directory-execute and directory-verify never use it. It
+**Scope.** The research-job lane reads and writes the archive. directory-execute and directory-verify only write to it
+(a visit never reads an old copy), so a venue decision can be re-taken later with `evidence-archive.ts verdict`. It
 holds only public first-party pages the crawler is already allowed to fetch (robots.txt honoured). It never holds
 provider or Chartmetric content, and nothing in it is published.
 

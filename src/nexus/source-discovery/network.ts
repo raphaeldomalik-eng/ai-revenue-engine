@@ -1,3 +1,4 @@
+import { listedDomainLabels } from "../public-suffix.ts";
 import { lookup, Resolver } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
@@ -131,7 +132,7 @@ const SECOND_LEVEL = new Set(["co", "org", "ac", "gov", "ltd", "plc", "net", "me
 /** Registered domain without a public-suffix dependency: example.co.uk, example.london, example.com. */
 export function registeredDomain(hostname: string) {
   const labels = hostname.toLowerCase().replace(/\.$/, "").split(".");
-  const n = labels.length >= 3 && labels.at(-1)!.length === 2 && SECOND_LEVEL.has(labels.at(-2)!) ? 3 : 2;
+  const n = listedDomainLabels(labels) ?? (labels.length >= 3 && labels.at(-1)!.length === 2 && SECOND_LEVEL.has(labels.at(-2)!) ? 3 : 2);
   return labels.slice(-n).join(".");
 }
 export type DnsConfirmer = (hostname: string) => Promise<boolean>;

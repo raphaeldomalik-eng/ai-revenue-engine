@@ -16,6 +16,8 @@ export type ListKind = "roster" | "lineup" | "releases";
 export type ListedName = { kind: ListKind; name: string; url: string | null; sourceUrl: string };
 
 export const MAX_LISTED_NAMES = 500;
+/** Raise when the reading of list pages changes, so names read by an older reader can be found and checked again. */
+export const LISTED_NAMES_VERSION = "listed-names@1";
 // Fewer repeats than this is as likely a few teaser cards or buttons as a list.
 const MIN_ITEMS = 4;
 const MAX_GROUP = 1_500;
@@ -347,7 +349,8 @@ function readPage(document: { url: string; body?: string | null }): ListedName[]
       for (const item of acts.filter((item) => ownPage(item) && !sold(item))) {
         const key = item.name.toLowerCase();
         if (found.has(key)) continue;
-        if (found.size >= MAX_LISTED_NAMES) return [...found.values()];
+        // One past the limit is kept, so that the caller can say the list was cut.
+        if (found.size > MAX_LISTED_NAMES) return [...found.values()];
         const url = resolved(item.href ?? null, document.url);
         found.set(key, { kind, name: item.name, url: url!.href, sourceUrl: document.url });
       }

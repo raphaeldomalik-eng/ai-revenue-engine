@@ -1253,7 +1253,9 @@ export async function crawlVerifiedSource(args: CrawlInput): Promise<CrawlOutput
     ctx.obs.blockedPages.push({ url: verifiedUrl, reason: "ROBOTS_DISALLOW" });
     return finish(ctx, { verifiedUrl, finalUrl: verifiedUrl, documents: [] }, "ROBOTS_BLOCKED");
   }
-  return await (gapPlanned(profiles) ? gapPlannedCrawl(ctx, args, verifiedUrl, new ProfileSet(profiles)) : legacyLinkFollowing(ctx, args, verifiedUrl));
+  const output = await (gapPlanned(profiles) ? gapPlannedCrawl(ctx, args, verifiedUrl, new ProfileSet(profiles)) : legacyLinkFollowing(ctx, args, verifiedUrl));
+  for (const document of output.documents) await args.documentCache?.keep?.(document);
+  return output;
   } catch (error) {
     if (!(error instanceof TerminalUrlHistoryFailure)) throw error;
     stats.status = "BLOCKED";

@@ -10,8 +10,9 @@ import {createHash} from 'node:crypto';
 import {validateResearchRequest,validateResearchResult} from '../contracts.ts';
 import {boundCrawlWarnings,boundStoredCrawlWarnings,executeResearchRequest,InMemoryNexusResultStore,retryableProviderFailure,type NexusResultStore,type ProviderResult} from '../executor.ts';
 import {createPublicWebProvider,withVerifiedNexusOrigin} from '../public-web.ts';
-import {assessWebsiteIdentity,candidateRejection} from '../official-website-discovery.ts';
-import {cleanVenueName} from '../search/discovery-ladder.ts';
+import {candidateRejection} from '../official-website-discovery.ts';
+import {assessVenue,assessVenuePage} from './venue-verdict.ts';
+import {decidingEvidence} from './deciding-evidence.ts';
 import {visibleText} from './html.ts';
 import {withoutVisitorText} from './extractors/address-safety.ts';
 import {acceptVenueEmail} from '../venue-email.ts';
@@ -20,12 +21,13 @@ import {extractFromFetchedDocuments,type CrawlOutput,type FetchLike,type Resolve
 import {incompleteness,policyHash,validateStandingPolicy,standingPolicyAllows,runContinuousDirectoryTick,type ContinuousLedger,type DirectoryWork} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery,type RecoveryPolicy,type RecoveryEntry} from './continuous-directory-recovery.ts';
 import type {RenderAdapter} from './render.ts';
+import type {DocumentCache} from './types.ts';
 
 type ContinuationEntry={queueId:string;requestId:string;identityKey:string;host:string};
 type Continuation={sourcePolicyId:string;sourcePolicySha256:string;originalRequestBudget:number;priorRequestCount:number;additionalRequestBudget:number;entries:ContinuationEntry[]};
 export type VerificationPolicy=RecoveryPolicy&{continuation?:Continuation};
 /** renderAdapter: injected only by the private SA render service; Vercel passes none (JavaScript-only pages stay unrendered). */
-export type DirectoryVerificationOptions={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;deadlineAt?:number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;renderAdapter?:RenderAdapter;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
+export type DirectoryVerificationOptions={auditCapture?:unknown;policy:VerificationPolicy;approvedPolicyHash:string;secret:string;store:NexusResultStore;ledger:ContinuousLedger;now?:()=>number;deadlineAt?:number;fetchImpl?:FetchLike;resolveHost?:ResolveHost;renderAdapter?:RenderAdapter;documentCache?:DocumentCache;continuationReady?:(entry:ContinuationEntry,now:string)=>Promise<boolean>;recoveryReady?:(entry:RecoveryEntry,now:string)=>Promise<boolean>};
 export function validatedVerificationContinuation(policy:VerificationPolicy):Continuation|null{
  const c=policy.continuation;if(!c)return null;
  const window=Date.parse(policy.validUntil??'')-Date.parse(policy.validFrom);
@@ -143,33 +145,24 @@ export async function handleDirectoryVerificationRequest(request:Request,options
   let crawlReceipt:Record<string,unknown>|null=null;
   let underway=false;
   const receipt=await runContinuousDirectoryTick([item],options.policy,options.approvedPolicyHash,options.ledger,async(_work,reservation)=>{
-   const observation:{crawl:CrawlOutput|null}={crawl:null};
+   const observation:{crawl:CrawlOutput|null;identityFacts?:Parameters<typeof decidingEvidence>[0]['identityFacts']}={crawl:null};
     const auditConfig=activeDirectoryAuditConfig(options.auditCapture,input.requestId,options.now?.()??Date.now());
     const audit=auditConfig?await prepareDirectoryAudit({config:auditConfig,binding:{requestId:input.requestId,requestSha256:fingerprint,identityKey:identity,queueId:context.queueId,policySha256:options.approvedPolicyHash,runId:context.runId??null,attempt:context.attempts+1,reservationKey:reservation.reservationKey},store:options.store.privateAuditStore,now:options.now??Date.now}):null;
    let directoryAudit=cached?.directoryAudit;
    const address=research.existingFacts?.find(f=>f.fieldName==='formattedAddress')?.value;
-   const assessPage=(venueName:string,documents:CrawlOutput['documents'],finalUrl:string,
-     extraction=extractFromFetchedDocuments(documents,['IDENTITY','SOURCE_CLASSIFICATION','PUBLIC_CONTACT'],venueName))=>{
-    return assessWebsiteIdentity({venueName,country:context.country,heldAddress:typeof address==='string'?address:null,
-      context:withVerifiedNexusOrigin(input,research),finalUrl,identityFacts:extraction.identityFacts,contactObservations:extraction.publicContacts,
-      requireOperatedSite:/^directory-search:/.test(String(context.evidenceRef??'')),documents});
-   };
+   const venuePage=(documents:CrawlOutput['documents'],finalUrl:string)=>({country:context.country,heldAddress:typeof address==='string'?address:null,
+     context:withVerifiedNexusOrigin(input,research),evidenceRef:context.evidenceRef??null,documents,finalUrl});
    const provider=createPublicWebProvider({
-     directoryIdentity:docs=>assessPage(research.targetName!,docs,docs[0]!.url).verified,
-     auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,renderAdapter:options.renderAdapter,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
+     directoryIdentity:docs=>assessVenuePage(research.targetName!,venuePage(docs,docs[0]!.url)).verified,
+     auditCapture:audit?.sink,emailGoal:true,venueContent:true,terminalUrlHistory:options.store.terminalUrlHistory??resultStoreTerminalUrlHistory(options.store),fetchImpl:options.fetchImpl,resolveHost:options.resolveHost,renderAdapter:options.renderAdapter,documentCache:options.documentCache,now:()=>now,budget:{maxPages:4,maxRequests:executionBudget,maxBytesPerResponse:1_000_000,maxRedirects:2,maxRetries:0,timeoutMs:8000,minRequestDelayMs:options.policy.minHostDelayMs},onCrawl:async crawl=>{observation.crawl=crawl;if(audit)directoryAudit=await audit.finish(crawl)}});
    const adapted=async(args:Parameters<typeof provider>[0]):Promise<ProviderResult>=>{
     const value=await provider(args),crawl=observation.crawl;
     if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
     const allExtracted=extractFromFetchedDocuments(crawl.documents,['IDENTITY','PUBLIC_CONTACT','VENUE_FACTS','IMAGE_CANDIDATES','EVENTS','SOURCE_CLASSIFICATION'],research.targetName!);
-    const observed=allExtracted.publicContacts;
+    const observed=allExtracted.publicContacts;observation.identityFacts=allExtracted.identityFacts;
     const contactConflict=allExtracted.warnings.find(w=>w.startsWith("MAILTO_LABEL_CONFLICT:"));
     const warnings=boundCrawlWarnings(contactConflict?[contactConflict,...crawl.stats.warnings]:crawl.stats.warnings);
-    // Inventory names often carry descriptors ("ANRÁN : Luxury Boutique Wedding Venue"). The trading name is tried
-    // only when the held name fails; location, operator and conflict checks are unchanged.
-    const assess=(venueName:string)=>assessPage(venueName,crawl.documents,crawl.finalUrl,
-      venueName===research.targetName ? allExtracted : undefined);
-    const tradingName=cleanVenueName(research.targetName!);let assessment=assess(research.targetName!);
-    if(!assessment.verified&&!assessment.reason.includes('CONFLICT')&&tradingName!==research.targetName)assessment=assess(tradingName);
+    let assessment=assessVenue(research.targetName!,venuePage(crawl.documents,crawl.finalUrl),allExtracted);
     const siteEvidence=value.evidence.find(e=>(e.payload as {kind?:string})?.kind==='FIRST_PARTY_WEBSITE');
     // Keep the literal retrieved URL for Nexus's exact first-pass binding.
     // The path grant stays in the signals and is recomputed for acquisition.
@@ -225,7 +218,8 @@ export async function handleDirectoryVerificationRequest(request:Request,options
    const crawl=observation.crawl as CrawlOutput|null;
    if(!crawl)throw Error('VERIFICATION_REQUEST_USAGE_UNKNOWN');
    // The independent corpus was sealed before extraction/identity acceptance in onCrawl.
-    await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt});
+    await (options.deadlineAt===undefined?options.store:deadlineStore(options.store,options.deadlineAt,()=>{underway=true;})).set(key,{...result,...(directoryAudit?{directoryAudit}:{}),directoryRequestSha256:fingerprint,directoryVerification:verification,directoryReservation:reservation,directoryRequestCount:crawl.stats.requestCount,directoryCrawlReceipt:crawlReceipt,
+      directoryDecidingEvidence:decidingEvidence({venueName:research.targetName!,country:context.country,observedAt:now,documents:crawl.documents,identityFacts:observation.identityFacts??[]})});
    const retryable=retryableProviderFailure(result);
    return {requestCount:crawl.stats.requestCount,costUsd:0,status:retryable?'FAILED':verification?.state==='VERIFIED'?'COMPLETED':'BLOCKED',retryable,resultRef:input.requestId,nextAttemptAt:crawlReceipt?.disposition?((crawlReceipt.disposition as {retryNotBefore?:string}).retryNotBefore??undefined):undefined,failureCode:(crawlReceipt?.disposition as {code?:string}|undefined)?.code,...visitMark(crawlReceipt as Parameters<typeof visitMark>[0])};
   },now,options.deadlineAt,()=>underway);

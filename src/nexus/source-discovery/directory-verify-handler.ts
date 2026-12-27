@@ -5,6 +5,7 @@ import {handleDirectoryVerificationRequest,validatedVerificationContinuation,typ
 import {policyHash} from './continuous-directory-policy.ts';
 import {validatedVerificationRecovery} from './continuous-directory-recovery.ts';
 import type {RenderAdapter} from './render.ts';
+import type {DocumentCache} from './types.ts';
 
 /**
  * Environment read by the standing directory-verify endpoint (values are never logged or echoed):
@@ -15,6 +16,8 @@ export type DirectoryVerifyEnv=Readonly<Record<string,string|undefined>>;
 export type DirectoryVerifyDeps={
  /** Injected only by the private SA render service. Vercel passes none. */
  renderAdapter?:RenderAdapter;
+ /** The SA render service's write-only page archive. Vercel passes none. */
+ documentCache?:DocumentCache;
  /** Set where nothing else ends a visit: past it no result is stored and the receipt is closed. */
  deadlineAt?:number;
  /** Test seams; production uses the Supabase client and the existing verification handler. */
@@ -54,7 +57,7 @@ export async function handleDirectoryVerify(request:Request,env:DirectoryVerifyE
  try{recovery=validatedVerificationRecovery(policy)}catch{return Response.json({code:'DIRECTORY_RECOVERY_SCOPE_INVALID'},{status:404})}
  return (deps.handleVerification??handleDirectoryVerificationRequest)(request,{auditCapture:directoryAuditConfigFromEnvironment(env),policy,approvedPolicyHash:selectedHash,secret,
   ledger:new SupabaseContinuousDirectoryLedger(client),store:new SupabaseDirectoryResultStore(client),
-  ...(deps.renderAdapter?{renderAdapter:deps.renderAdapter}:{}),...(deps.deadlineAt===undefined?{}:{deadlineAt:deps.deadlineAt}),
+  ...(deps.renderAdapter?{renderAdapter:deps.renderAdapter}:{}),...(deps.documentCache?{documentCache:deps.documentCache}:{}),...(deps.deadlineAt===undefined?{}:{deadlineAt:deps.deadlineAt}),
   recoveryReady:recovery?async(entry,now)=>{
    const {data:prior,error:priorError}=await client.from('nexus_directory_work_receipt')
     .select('state,request_count,next_attempt_at,identity_key,host')

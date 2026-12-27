@@ -103,7 +103,9 @@ test('a database that does not answer ends the outcome request with a refusal to
  const body=JSON.stringify({payload,directoryContext:context}),timestamp=String(Math.floor(Date.now()/1000));
  const req=new Request('https://aire.example/api/integrations/nexus/directory-outcome',{method:'POST',headers:{'x-nexus-timestamp':timestamp,'x-nexus-signature':nexusSignatureFor(timestamp,body,secret)},body});
  const started=Date.now();
- const response=await handleDirectoryOutcome(req,env,{fetch:hangs,readLimitMs:200});
+ // The read limit's timer does not hold the event loop open; a listening server does. Stand in for it here.
+ const held=setInterval(()=>{},1_000);
+ const response=await handleDirectoryOutcome(req,env,{fetch:hangs,readLimitMs:200}).finally(()=>clearInterval(held));
  assert.equal(response.status,503);
  assert.equal((await response.json()).code,'DIRECTORY_OUTCOME_UNAVAILABLE');
  assert.ok(Date.now()-started<8_000);

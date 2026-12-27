@@ -1,3 +1,4 @@
+import { listedDomainLabels } from "../../public-suffix.ts";
 import { createHash } from "node:crypto";
 import type { SourceExtractor } from "../../contracts.ts";
 import { byTag, closestAncestor, elements, parseHtml, precedingHeading, textContent, type DomElement } from "../dom.ts";
@@ -83,6 +84,8 @@ const withoutEdition = (name: string | null | undefined) => {
 // The registered name in a host: "harbourrooms" in events.harbourrooms.co.uk. A subdomain never names anything.
 function registeredLabel(host: string): string {
   const parts = host.toLowerCase().replace(/^www\./, "").split(".");
+  const listed = listedDomainLabels(parts);
+  if (listed) return parts.at(-listed) ?? parts[0] ?? "";
   const second = parts.length > 2 && parts.at(-1)!.length === 2 && /^(?:co|org|com|net|ac|gov|me|ltd|plc)$/.test(parts.at(-2)!);
   return parts.at(second ? -3 : -2) ?? parts[0] ?? "";
 }

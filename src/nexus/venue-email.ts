@@ -1,3 +1,4 @@
+import { listedDomainLabels } from "./public-suffix.ts";
 import { VENUE_EMAIL_RELATIONSHIPS } from "./contracts.ts";
 
 /**
@@ -84,6 +85,8 @@ export function candidateRejection(value: string): RejectionCategory | "INVALID_
 
 export function registrableDomain(host: string) {
   const labels = host.toLowerCase().replace(/\.$/, "").replace(/^www\./, "").split(".");
+  const listed = listedDomainLabels(labels);
+  if (listed) return labels.slice(-listed).join(".");
   const tail = labels.slice(-2).join(".");
   return SECOND_LEVEL_SUFFIX.test(tail) ? labels.slice(-3).join(".") : tail;
 }
