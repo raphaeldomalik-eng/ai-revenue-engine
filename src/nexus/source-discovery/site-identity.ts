@@ -1,5 +1,6 @@
 import { canonicalHttpsUrl } from "./network.ts";
 import { sharedOperatorPath, withinPropertyScope } from "./property-scope.ts";
+import { listedDomainLabels } from "../public-suffix.ts";
 
 function sharedKey(value: string) {
   try { const url = new URL(value); url.hash = ""; return `${url.hostname.toLowerCase().replace(/^www\./, "")}${url.pathname.replace(/\/+$/, "")}${url.search}`; } catch { return value; }
@@ -29,6 +30,8 @@ export function registrableDomain(host: string): string | null {
     const suffix = labels.slice(-size).join(".");
     if (PLATFORM_SUFFIXES.has(suffix)) return labels.length > size ? labels.slice(-(size + 1)).join(".") : null;
   }
+  const listed = listedDomainLabels(labels);
+  if (listed) return labels.length >= listed ? labels.slice(-listed).join(".") : null;
   const tld = labels[labels.length - 1]!;
   const second = labels[labels.length - 2]!;
   if (tld.length === 2 && GENERIC_SECOND_LEVEL.has(second)) return labels.length >= 3 ? labels.slice(-3).join(".") : null;
