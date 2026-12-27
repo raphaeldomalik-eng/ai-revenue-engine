@@ -8,6 +8,10 @@
  *                                        pageRequests must be 0 for the job to be recoverable without re-acquisition.
  *                                        Exit 1 if any page request was needed or no document was served.
  *                                        <url> may be "latest": the newest archived HTML page (exit 0 if the archive is empty).
+ *   verdict <root> <case.json>           re-take one venue visit's identity decision from the kept pages, no network.
+ *                                        case.json: {venueName,country,heldAddress,context,evidenceRef,finalUrl,
+ *                                        pages:[{url,sourceHash}]} with pages and finalUrl from the stored result.
+ *                                        Exit 1 if any page was not kept: a decision on part of a visit proves nothing.
  * Run: node --experimental-strip-types scripts/evidence-archive.ts <command> ...
  */
 import {readdirSync,readFileSync} from 'node:fs';
@@ -15,8 +19,9 @@ import {join} from 'node:path';
 import {crawlVerifiedSource,type CrawlBudget} from '../src/nexus/source-discovery/crawler.ts';
 import {FileEvidenceArchive,pruneEvidenceArchive,verifyEvidenceArchive} from '../src/nexus/source-discovery/evidence-archive.ts';
 import {OriginPoliteness} from '../src/nexus/source-discovery/politeness.ts';
+import {assessVenue} from '../src/nexus/source-discovery/venue-verdict.ts';
 
-const USAGE=['verify <root>','prune <root> <days>','list <root>','replay <root> <url> [maxAgeHours]'];
+const USAGE=['verify <root>','prune <root> <days>','list <root>','replay <root> <url> [maxAgeHours]','verdict <root> <case.json>'];
 const [command,root,arg3,arg4]=process.argv.slice(2);
 if(!root){console.error(JSON.stringify({event:'usage',commands:USAGE}));process.exit(64);}
 
@@ -81,6 +86,18 @@ async function replay(dir:string,requested:string,maxAgeHours:number){
  return pageRequests===0&&docs.length>0&&!error;
 }
 
+/** Counts, reason codes and hash prefixes only. */
+function verdict(dir:string,casePath:string){
+ const c=JSON.parse(readFileSync(casePath,'utf8')) as {venueName:string;country:Parameters<typeof assessVenue>[1]['country'];heldAddress:string|null;context:Parameters<typeof assessVenue>[1]['context'];evidenceRef:string|null;finalUrl:string;pages:Array<{url:string;sourceHash:string}>};
+ const archive=new FileEvidenceArchive({root:dir,quotaBytes:Number.MAX_SAFE_INTEGER,retentionDays:365});
+ const documents=[],notKept:string[]=[];
+ for(const page of c.pages){const doc=archive.findReading(page.url,page.sourceHash);if(doc)documents.push(doc);else notKept.push(page.sourceHash.slice(0,12));}
+ const assessment=documents.length&&!notKept.length?assessVenue(c.venueName,{country:c.country,heldAddress:c.heldAddress,context:c.context,evidenceRef:c.evidenceRef,documents,finalUrl:c.finalUrl}):null;
+ console.log(JSON.stringify({event:'evidence_archive_verdict',pages:c.pages.length,kept:documents.length,notKept,
+  verified:assessment?.verified??null,reason:assessment?.reason??null,signals:assessment?.signals.length??null}));
+ return Boolean(assessment);
+}
+
 if(command==='verify'){
  const result=verifyEvidenceArchive(root);
  console.log(JSON.stringify({event:'evidence_archive_verify',objects:result.objects,verified:result.verified,failed:result.failed.length,failedDigests:result.failed.slice(0,20),urlRecords:result.urlRecords,danglingUrlRecords:result.danglingUrlRecords}));
@@ -89,6 +106,8 @@ if(command==='verify'){
  console.log(JSON.stringify({event:'evidence_archive_prune',...pruneEvidenceArchive(root,Number(arg3))}));
 }else if(command==='list'){
  console.log(JSON.stringify({event:'evidence_archive_list',...list(root)}));
+}else if(command==='verdict'&&arg3){
+ process.exit(verdict(root,arg3)?0:1);
 }else if(command==='replay'&&arg3){
  const hours=arg4===undefined?12:Number(arg4);
  if(!Number.isFinite(hours)||hours<=0){console.error(JSON.stringify({event:'usage',commands:USAGE}));process.exit(64);}

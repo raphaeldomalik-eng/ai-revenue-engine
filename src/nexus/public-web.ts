@@ -23,6 +23,7 @@ export type PublicWebProviderOptions = {
   directoryIdentity?: CrawlInput['directoryIdentity'];
   terminalUrlHistory?: CrawlInput['terminalUrlHistory'];
   renderAdapter?: CrawlInput['renderAdapter'];
+  documentCache?: CrawlInput['documentCache'];
   renderPolicy?: CrawlInput['renderPolicy'];
   placeDetails?: typeof getGooglePlaceDetails;
   organisationSeed?:Pick<OrganisationSeedOptions,"searchProvider"|"reserveSearch">;
@@ -453,6 +454,7 @@ export function createPublicWebProvider(options: PublicWebProviderOptions = {}) 
         emailGoal: options.emailGoal === true,
         directoryIdentity: options.directoryIdentity,
         renderAdapter: options.renderAdapter,
+        documentCache: options.documentCache,
         renderPolicy: options.renderPolicy,
         venueName: targetName(request, context) ?? '',
         // A venue page on a multi-property operator site is crawled only inside its own path prefix.

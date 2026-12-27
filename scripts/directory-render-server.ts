@@ -22,6 +22,7 @@ import {directoryBudgetAccountingRequired} from '../src/nexus/http.ts';
 import {NEXUS_MAX_BODY_BYTES} from '../src/nexus/transport.ts';
 import type {SourceDiscoveryExecutorOptions} from '../src/nexus/executor.ts';
 import type {RenderAdapter} from '../src/nexus/source-discovery/render.ts';
+import type {DocumentCache} from '../src/nexus/source-discovery/types.ts';
 import {evidenceArchiveFromEnv,type FileEvidenceArchive} from '../src/nexus/source-discovery/evidence-archive.ts';
 
 export type EnvLike=Readonly<Record<string,string|undefined>>;
@@ -69,11 +70,11 @@ export type RenderServerOptions={
  browserStats?:()=>BrowserStats;
  /** Test seams; default to the shared route handlers and host probes. */
  handle?:(request:Request,env:DirectoryExecuteEnv,sourceDiscoveryOptions:SourceDiscoveryExecutorOptions,deadlineAt:number)=>Promise<Response>;
- handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter,deadlineAt:number)=>Promise<Response>;
+ handleVerify?:(request:Request,env:DirectoryExecuteEnv,renderAdapter:RenderAdapter,deadlineAt:number,documentCache?:DocumentCache)=>Promise<Response>;
  handleResearchJob?:(request:Request,env:EnvLike,renderAdapter:RenderAdapter)=>Promise<Response>;
  handleOutcome?:(request:Request,env:EnvLike)=>Promise<Response>;
  diskFreeMb?:()=>number|null;
- /** MI-18 SA raw-evidence archive for the music research lane only (absent/null = off). Never used by directory-execute/verify. */
+ /** MI-18 SA raw-evidence archive (absent/null = off). The music research lane reads and writes it; directory-execute/verify only write. */
  evidenceArchive?:FileEvidenceArchive|null;
  log?:(line:string)=>void;
 };
@@ -130,7 +131,7 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
  const limit=options.maxBodyBytes??NEXUS_MAX_BODY_BYTES;
  const timeoutMs=options.requestTimeoutMs??DEFAULT_REQUEST_TIMEOUT_MS;
  const handleExecute=options.handle??((request,env,sourceDiscoveryOptions,deadlineAt)=>handleDirectoryExecute(request,env,{sourceDiscoveryOptions,deadlineAt}));
- const handleVerify=options.handleVerify??((request,env,renderAdapter,deadlineAt)=>handleDirectoryVerify(request,env,{renderAdapter,deadlineAt}));
+ const handleVerify=options.handleVerify??((request,env,renderAdapter,deadlineAt,documentCache)=>handleDirectoryVerify(request,env,{renderAdapter,deadlineAt,...(documentCache?{documentCache}:{})}));
  const handleResearchJob=options.handleResearchJob??((request,env,renderAdapter)=>{
   const enabled=env.AIRE_NEXUS_RESEARCH_JOB_ENABLED?.trim()==='true';
   const secret=env.NEXUS_HMAC_SECRET?.trim()??'';
@@ -146,7 +147,8 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
  const handleOutcome=options.handleOutcome??((request,env)=>handleDirectoryOutcome(request,env));
  const log=options.log??(line=>console.log(line));
  const diskFreeMb=options.diskFreeMb??defaultDiskFreeMb;
- const sourceDiscoveryOptions:SourceDiscoveryExecutorOptions={renderAdapter:options.renderAdapter};
+ const visitArchive=options.evidenceArchive?.writeOnly();
+ const sourceDiscoveryOptions:SourceDiscoveryExecutorOptions={renderAdapter:options.renderAdapter,...(visitArchive?{documentCache:visitArchive}:{})};
  const version=releaseVersion(options.env);
  const startedAt=Date.now();
  const counters={total:0,ok:0,busy503:0,errors:0,lastDurationMs:null as number|null};
@@ -194,7 +196,7 @@ export function createDirectoryRenderServer(options:RenderServerOptions):Server{
    const work=route==='directory-execute'
     ?handleExecute(request,options.env,sourceDiscoveryOptions,started+timeoutMs)
     :route==='directory-verify'
-     ?handleVerify(request,options.env,options.renderAdapter,started+timeoutMs)
+     ?handleVerify(request,options.env,options.renderAdapter,started+timeoutMs,visitArchive)
      :handleResearchJob(request,options.env,options.renderAdapter);
    work.catch(()=>{});// an abandoned (timed-out) request must not raise an unhandled rejection
    const timeout=new Promise<typeof TIMED_OUT>(resolve=>{timer=setTimeout(()=>resolve(TIMED_OUT),timeoutMs);});

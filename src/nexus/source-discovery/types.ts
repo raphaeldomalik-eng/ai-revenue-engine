@@ -161,6 +161,8 @@ export type CachedDocument = FetchedDocument & { etag: string | null; lastModifi
 export type DocumentCache = {
   get(url: string): Promise<CachedDocument | null>;
   set(document: CachedDocument): Promise<void>;
+  /** Given each final document of a crawl, as the extractors saw it. Only a cache that serves replays needs it. */
+  keep?(document: FetchedDocument): Promise<void>;
 };
 
 export type TerminalUrlObservation = { url: string; status: 404 | 410; observedAt: string; source: "DIRECT_HTTP_RESPONSE" };
