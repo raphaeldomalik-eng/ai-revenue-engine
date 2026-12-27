@@ -6,7 +6,7 @@
  * "gb.com" is no longer in that bundled list; it is kept because treating its names as separate sites is the safe side.
  */
 const SUFFIXES = new Set([
-  "uk.com", "gb.com", "uk.net", "gb.net", "eu.com", "co.com", "za.com",
+  "uk.com", "gb.com", "uk.net", "gb.net", "eu.com", "co.com", "za.com", "za.net", "za.org", "za.bz",
   "ac.uk", "co.uk", "gov.uk", "ltd.uk", "me.uk", "net.uk", "nhs.uk", "org.uk", "plc.uk", "police.uk",
   "ac.za", "agric.za", "alt.za", "co.za", "edu.za", "gov.za", "grondar.za", "law.za", "mil.za", "net.za", "ngo.za", "nic.za", "nis.za", "nom.za", "org.za", "school.za", "tm.za", "web.za",
 ]);

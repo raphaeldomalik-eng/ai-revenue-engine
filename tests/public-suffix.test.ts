@@ -6,7 +6,7 @@ import { registrableDomain as siteDomain } from "../src/nexus/source-discovery/s
 import { acceptVenueEmail, registrableDomain as venueDomain } from "../src/nexus/venue-email.ts";
 
 test("names under a shared second level are separate sites in every domain rule", () => {
-  for (const [host, own] of [["hlt.uk.com", "hlt.uk.com"], ["www.hlt.uk.com", "hlt.uk.com"], ["tickets.hlt.uk.com", "hlt.uk.com"], ["hall.gb.net", "hall.gb.net"], ["band.za.com", "band.za.com"], ["choir.school.za", "choir.school.za"], ["office.hall.co.uk", "hall.co.uk"], ["shop.hall.com", "hall.com"]]) {
+  for (const [host, own] of [["hlt.uk.com", "hlt.uk.com"], ["www.hlt.uk.com", "hlt.uk.com"], ["tickets.hlt.uk.com", "hlt.uk.com"], ["hall.gb.net", "hall.gb.net"], ["band.za.com", "band.za.com"], ["choir.school.za", "choir.school.za"], ["hall.za.net", "hall.za.net"], ["hall.za.org", "hall.za.org"], ["office.hall.co.uk", "hall.co.uk"], ["shop.hall.com", "hall.com"]]) {
     assert.deepEqual([venueDomain(host), siteDomain(host), registeredDomain(host)], [own, own, own], host);
   }
   assert.equal(siteDomain("uk.com"), null);
