@@ -27,19 +27,24 @@ const uuidFrom = (value: string) => {
 const web = (value: string | null | undefined) => (value && /^https?:\/\/\S+$/i.test(value) && value.length <= 2048 ? value : null);
 const nameKey = (name: string) => name.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
+/** One address for one page: with or without www or a closing slash it is the same list. */
+const pageKey = (pageUrl: string) => {
+  const url = new URL(pageUrl);
+  return { host: url.hostname.toLowerCase().replace(/^www\./, ""), rest: url.pathname.replace(/\/+$/, "") + url.search };
+};
+
 /** Every list once, from its latest reading, in id order. */
 export function listedItems(rows: StoredListing[]): ListedItem[] {
   const lists = new Map<string, ListedItem>();
-  for (const { source, storedAt } of [...rows].sort((a, b) => Date.parse(a.source.listedReadAt ?? "") - Date.parse(b.source.listedReadAt ?? "") || Date.parse(a.storedAt) - Date.parse(b.storedAt))) {
+  for (const { source } of [...rows].sort((a, b) => Date.parse(a.storedAt) - Date.parse(b.storedAt))) {
     const read = new Map<string, ListedItem>();
-    const readAt = Date.parse(source.listedReadAt ?? "");
-    if (Number.isNaN(readAt)) continue;
     for (const listed of source.listed ?? []) {
       const pageUrl = web(listed.sourceUrl), name = listed.name.trim();
-      // No contact value is served: a name that reads as an address is left out.
-      if (!pageUrl || !name || name.length > 120 || name.includes("@")) continue;
-      const key = new URL(pageUrl).hostname.toLowerCase().replace(/^www\./, "");
-      const id = uuidFrom(`${key}\n${listed.kind}\n${pageUrl}`);
+      const readAt = Date.parse(source.listedPageReadAt?.[listed.sourceUrl] ?? "");
+      // No contact value is served: a name that reads as an address is left out. No read time, no date to show.
+      if (!pageUrl || Number.isNaN(readAt) || !name || name.length > 120 || name.includes("@")) continue;
+      const { host: key, rest } = pageKey(pageUrl);
+      const id = uuidFrom(`${key}\n${listed.kind}\n${rest}`);
       let item = read.get(id);
       if (!item) {
         item = {
@@ -50,11 +55,12 @@ export function listedItems(rows: StoredListing[]): ListedItem[] {
         read.set(id, item);
       }
       const entryKey = sha(`${id}\n${nameKey(name)}`);
-      if (item.entries.length < LISTED_ENTRIES_PER_LIST && !item.entries.some((entry) => entry.key === entryKey)) {
-        item.entries.push({ key: entryKey, name, url: web(listed.url) });
-      }
+      if (item.entries.some((entry) => entry.key === entryKey)) continue;
+      if (item.entries.length >= LISTED_ENTRIES_PER_LIST) item.truncated = true;
+      else item.entries.push({ key: entryKey, name, url: web(listed.url) });
     }
-    for (const [id, item] of read) lists.set(id, item);
+    // Stored later does not mean read later: a reused page never replaces a newer read.
+    for (const [id, item] of read) if (!lists.has(id) || item.observedAt >= lists.get(id)!.observedAt) lists.set(id, item);
   }
   return [...lists.values()].sort((a, b) => a.id.localeCompare(b.id));
 }

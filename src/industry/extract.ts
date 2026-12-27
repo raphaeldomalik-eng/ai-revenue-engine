@@ -507,10 +507,12 @@ export function extractIndustryMentions(params: {
   // The stored extraction has a hard size limit in the database. Listed names take only the room that is left, so
   // adding them can never make a record that would have been stored fail to store. Indented JSON over-counts.
   const listedBy = sourceLabel.slice(0, 200);
-  let room = RETAINED_EXTRACTION_ROOM - JSON.stringify({ source: { ...profile, listedBy, listedVersion: LISTED_NAMES_VERSION }, mentions, truncated }, null, 1).length;
+  const pageReadAt = Object.fromEntries([...new Set(read.map((item) => item.sourceUrl))]
+    .map((url) => [url, params.documents.find((document) => document.url === url)?.observedAt ?? params.observedAt]));
+  let room = RETAINED_EXTRACTION_ROOM - JSON.stringify({ source: { ...profile, listedBy, listedVersion: LISTED_NAMES_VERSION, listedPageReadAt: pageReadAt }, mentions, truncated }, null, 1).length;
   const listed = read.slice(0, MAX_LISTED_NAMES).filter((item) => (room -= JSON.stringify(item, null, 1).length + 8) >= 0);
   const listedDropped = read.length - listed.length;
-  return { source: { ...profile, ...(listed.length ? { listed, listedBy, listedVersion: LISTED_NAMES_VERSION, listedReadAt: params.observedAt } : {}), ...(listedDropped ? { listedDropped } : {}) }, mentions, truncated };
+  return { source: { ...profile, ...(listed.length ? { listed, listedBy, listedVersion: LISTED_NAMES_VERSION, listedPageReadAt: pageReadAt } : {}), ...(listedDropped ? { listedDropped } : {}) }, mentions, truncated };
 }
 
 // The table refuses an extraction over 200,000 characters.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extractIndustryMentions } from "../src/industry/extract.ts";
 import { listedPage, type StoredListing } from "../src/industry/listed-read.ts";
+import { supabaseListedReader } from "../src/industry/listed-store.ts";
 import { CATALOGUE_READ_REQUEST, handleCatalogueReadRequest } from "../src/industry/nexus-read.ts";
 import { buildNexusEnvelope } from "../src/nexus/transport.ts";
 
@@ -30,7 +31,7 @@ test("a source's list is served whole, with stable ids, and only when it can be 
   assert.equal(listedPage(stored, list.id, 100).items.length, 0);
   // Dated by when the pages were read: storing it again later does not move the date, and one without a read time is not served.
   assert.deepEqual([list.state, list.observedAt, again.observedAt], ["NAMES", "2026-12-04T10:00:00.000Z", "2026-12-04T10:00:00.000Z"]);
-  const undated = source(); delete undated.listedReadAt;
+  const undated = source(); delete undated.listedPageReadAt;
   assert.equal(listedPage([{ source: undated, storedAt: "2026-12-10T10:00:00.000Z" }], null, 100).total, 0);
 
   const secret = "test-secret", now = Date.parse("2026-12-05T00:00:00.000Z");
@@ -46,4 +47,32 @@ test("a source's list is served whole, with stable ids, and only when it can be 
   assert.equal(before, "2026-12-04T23:50:00.000Z");
   const answer = await served.json();
   assert.deepEqual([answer.section, answer.total, answer.nextAfter, answer.items.length], ["LISTED", 1, null, 1]);
+});
+
+test("a reused page keeps its first read date, a cut list says so, and www and a closing slash are one list", () => {
+  const read = (url: string, body: string, pageReadAt?: string) => extractIndustryMentions({
+    documents: [{ url, status: 200, contentType: "text/html", body, ...(pageReadAt ? { observedAt: pageReadAt } : {}) } as never],
+    source: { subjectKey: "domain:harbourpine.example", entityType: "ORGANISATION", label: "Harbour Pine Agency", sourceUrl: "https://harbourpine.example/", locality: null },
+    result: { eventCandidates: [], publicContacts: [] }, resultRef: "fixture:listed", observedAt: "2026-12-06T10:00:00.000Z",
+  }).source;
+  const newer = read("https://harbourpine.example/roster", roster, "2026-12-04T10:00:00.000Z");
+  const reused = read("https://www.harbourpine.example/roster/", roster.replace("Tin Orchard", "Old Act"), "2026-12-01T10:00:00.000Z");
+  const page = listedPage([{ source: newer, storedAt: "2026-12-04T10:00:00.000Z" }, { source: reused, storedAt: "2026-12-06T10:00:00.000Z" }], null, 100);
+  assert.equal(page.total, 1);
+  assert.equal(page.items[0]!.observedAt, "2026-12-04T10:00:00.000Z");
+  assert.ok(page.items[0]!.entries.some((entry) => entry.name === "Tin Orchard"));
+  const words = ["amber", "birch", "cedar", "delta", "ember", "flint", "grove", "heron", "iris", "juniper", "kestrel", "larch", "moss", "nettle", "onyx", "pebble", "quartz", "rowan", "sorrel", "thistle", "umber", "violet", "willow", "yarrow"];
+  const many = words.flatMap((a) => words.map((b) => `${a} ${b}`));
+  const big = `<html><body><main><h1>Our Roster</h1><ul>${many.map((act) => `<li><a href="/roster/${slug(act)}"><h3>${act}</h3></a></li>`).join("")}</ul></main></body></html>`;
+  const cut = listedPage([{ source: read("https://harbourpine.example/roster", big), storedAt: "2026-12-06T10:00:00.000Z" }], null, 100).items[0]!;
+  assert.deepEqual([cut.entries.length, cut.truncated], [500, true]);
+});
+
+test("the stored reader walks by key, one batch at a time", async () => {
+  const all = Array.from({ length: 1_100 }, (_, i) => ({ result_ref: `r${String(i).padStart(5, "0")}`, created_at: "2026-12-04T10:00:00.000Z", source: i % 400 === 0 ? { listed: [] } : { roles: [] } }));
+  const asked: string[] = [];
+  const client = { from: () => { let after = "", size = 0; const query = { select: () => query, order: () => query, limit: (n: number) => { size = n; return query; }, gt: (_: string, v: string) => { after = v; return query; },
+    then: (done: (value: unknown) => void) => { asked.push(after); done({ data: all.filter((row) => row.result_ref > after).slice(0, size), error: null }); } }; return query; } };
+  const rows = await supabaseListedReader(client as never)("2026-12-05T00:00:00.000Z");
+  assert.deepEqual([rows.length, asked.length], [3, 3]);
 });

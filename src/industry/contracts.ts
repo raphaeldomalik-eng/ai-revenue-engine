@@ -70,8 +70,8 @@ export type SourceProfile = {
   /** Set with `listed`: what the source is called, and which reader read the names. */
   listedBy?: string;
   listedVersion?: string;
-  /** When the pages that held the names were read: the read time of the result, never the time of storing. */
-  listedReadAt?: string;
+  /** Set with `listed`: when each listed page was read. A page read earlier and reused keeps its first date. */
+  listedPageReadAt?: Record<string, string>;
 };
 
 export type ExtractionResult = { source: SourceProfile; mentions: IndustryMention[]; truncated: number };

@@ -349,7 +349,8 @@ function readPage(document: { url: string; body?: string | null }): ListedName[]
       for (const item of acts.filter((item) => ownPage(item) && !sold(item))) {
         const key = item.name.toLowerCase();
         if (found.has(key)) continue;
-        if (found.size >= MAX_LISTED_NAMES) return [...found.values()];
+        // One past the limit is kept, so that the caller can say the list was cut.
+        if (found.size > MAX_LISTED_NAMES) return [...found.values()];
         const url = resolved(item.href ?? null, document.url);
         found.set(key, { kind, name: item.name, url: url!.href, sourceUrl: document.url });
       }
